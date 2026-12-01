@@ -14,6 +14,11 @@
 - Usage is collected per Claude Code session. From a terminal nothing is current: pick a session from `--list` and
   pass it as `--session <id>`; `--session none` shows the runs and manual tasks logged with no session (a manual
   task closed from a terminal, an `orch run` outside a session). No data is not an error.
+- The project is the main working tree of a git repository: the sessions and runs in its linked worktrees
+  (`git worktree add`, `orch worktree`, `orch run --cd <worktree>`) count toward it, in `--list` and `--daily` alike,
+  so a report from the repository or any of its worktrees covers them all; no need to search other projects for a
+  worktree's paths. A folder outside any repository (even one that holds the repository) and a separate clone are
+  projects of their own: `--all-projects` lists them.
 - Tokens: "input" — uncached (for Claude including cache writes), "cache" — cache reads, "output". Totals — per
   model. For Claude Code, also its own cost estimate at API prices (nominal on a subscription).
   A forked session's copied history is not counted again.

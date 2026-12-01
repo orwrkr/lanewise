@@ -13,6 +13,11 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Next
 
+- **The daily totals of every project under one folder.** *product* One piece of work can span several projects:
+  a repository (its linked worktrees already count toward it), a parent folder that is not a repository, a separate
+  clone. `orch usage --daily` gains a way to sum every project under one folder, so one command gives the spend of
+  that work, with the per-project split still shown.
+
 - **The early-exhaustion warning and the status line agree on the projection.** *product* The warning that a limit
   runs out before its reset (the pause question, `orch watch`) can show other figures than the status line's
   `→ ≈N%` for the same window. Likely sources:

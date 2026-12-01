@@ -44,11 +44,33 @@ def transcript_for(session):
     return hits[0] if hits else None
 
 
+def project_worktrees(project):
+    """The linked worktrees of the repository whose main working tree is `project`, from its git files alone: each
+    <project>/.git/worktrees/<name>/gitdir names that worktree's .git file (relative to that folder when git writes
+    relative paths). Unreadable entries are skipped; no repository, no worktrees."""
+    out = []
+    try:
+        entries = sorted((Path(project) / ".git" / "worktrees").iterdir())
+    except OSError:
+        return out
+    for d in entries:
+        try:
+            text = (d / "gitdir").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if text:
+            p = Path(local_path(text))
+            out.append((p if p.is_absolute() else d / p).parent)
+    return out
+
+
 def project_transcripts(project):
-    """Transcripts of the project's sessions, newest first (Claude Code names the folder after the path)."""
+    """Transcripts of the project's sessions, newest first. Claude Code names the folder after the path the session
+    started in, so the folders of the repository's linked worktrees count too: their sessions belong to the project."""
     base = claude_dir() / "projects"
-    name = re.sub(r"[^A-Za-z0-9]", "-", str(project)).lower()
-    dirs = [d for d in base.iterdir() if d.is_dir() and d.name.lower() == name] if base.is_dir() else []
+    paths = [Path(project)] + project_worktrees(project)
+    names = {re.sub(r"[^A-Za-z0-9]", "-", str(q)).lower() for p in paths for q in (p, p.resolve())}
+    dirs = [d for d in base.iterdir() if d.is_dir() and d.name.lower() in names] if base.is_dir() else []
     files = [f for d in dirs for f in d.glob("*.jsonl")]
     return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 

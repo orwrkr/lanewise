@@ -154,6 +154,24 @@ contains "$out" "(outside a session)" "usage --list has a row for records made o
 out=$( cd "$REPO" && env -u CLAUDE_CODE_SESSION_ID $ORCH usage --session none )
 contains "$out" "outside a session" "usage --session none shows them"
 contains "$out" "outside a session · OK" "usage --session none keeps the usual rows"
+# a session started in a linked worktree belongs to the project: its transcript folder is named after the worktree
+UWT="$T/proj-usage-wt"
+git -C "$REPO" worktree add -q "$UWT" -b usage-wt 2>/dev/null || die "cannot create the usage worktree fixture"
+UWCFG="$T/claude-cfg/projects/$(native "$UWT" | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$UWCFG"
+$PY - "$UWCFG" <<'EOF'
+import json, os, sys
+c = lambda o: json.dumps(o, separators=(",", ":"))
+ev = {"type": "assistant", "timestamp": "2026-10-31T09:00:00.000Z", "message": {"id": "w1", "model": "claude-sonnet-5-5",
+      "usage": {"input_tokens": 7, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 3}}}
+open(os.path.join(sys.argv[1], "sess-wtree.jsonl"), "w", encoding="utf-8").write(
+    c(ev) + "\n" + c({"type": "ai-title", "aiTitle": "Worktree session"}) + "\n")
+EOF
+out=$( cd "$REPO" && env -u CLAUDE_CODE_SESSION_ID $ORCH usage --list )
+contains "$out" "sess-wtr *Worktree session" "usage --list shows a live session started in a linked worktree"
+out=$( cd "$UWT" && env -u CLAUDE_CODE_SESSION_ID $ORCH usage --list )
+contains "$out" "sess-wtr *Worktree session" "usage --list from the worktree shows the same project's sessions"
+git -C "$REPO" worktree remove --force "$UWT" && git -C "$REPO" branch -q -D usage-wt && rm -rf "$UWCFG" \
+  || die "cannot remove the usage worktree fixture"
 
 # ───────────────────────── daily totals: orch usage --daily ─────────────────────────
 echo "── daily totals: orch usage --daily"

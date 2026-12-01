@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.40.2
+
+- **A usage report says what a project is, and `orch usage --list` sees worktree sessions.** The sessions and runs
+  in a repository's linked worktrees already counted toward the repository, but nothing said so, and an agent asked
+  for one project's spend went searching every project for its worktrees' paths. The guide (`orch guide usage`) and
+  the README now define the project: the main working tree of a git repository, its linked worktrees included; a
+  folder outside any repository and a separate clone are projects of their own, listed by `--all-projects`. And
+  `orch usage --list` (and `orch usage` with no session) now also reads the transcript folders of the repository's
+  linked worktrees, found from its git files, so a session started in one shows up while it runs, not only after
+  its SessionEnd snapshot reaches the usage log.
+
 ## 0.40.1
 
 - **The DeepSeek executor is told how to read a PDF.** On DeepSeek's endpoint Read without `pages` answers

@@ -361,6 +361,9 @@ def build_parser():
     u.add_argument("--days", type=int, metavar="N",
                    help="--daily: the last N days including today (default %d)" % DAILY_DEFAULT_DAYS)
     u.add_argument("--project", metavar="PATH", help="--daily: another project (default: this one)")
+    u.add_argument("--under", metavar="PATH",
+                   help="--daily: every project in this folder (the folder itself, repositories and other folders "
+                        "inside it), summed, with the per-project split")
     u.add_argument("--all-projects", action="store_true", help="--daily: every project, with the per-project split")
     u.add_argument("--by", choices=("day",), help="--daily: also print the table day by day")
     u.add_argument("--provider", action="append", metavar="PROVIDER", help="--daily: only this provider (repeatable)")

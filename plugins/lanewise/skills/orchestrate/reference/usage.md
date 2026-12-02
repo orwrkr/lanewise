@@ -18,7 +18,9 @@
   (`git worktree add`, `orch worktree`, `orch run --cd <worktree>`) count toward it, in `--list` and `--daily` alike,
   so a report from the repository or any of its worktrees covers them all; no need to search other projects for a
   worktree's paths. A folder outside any repository (even one that holds the repository) and a separate clone are
-  projects of their own: `--all-projects` lists them.
+  projects of their own: `--all-projects` lists them, and `--daily --under <folder>` sums every project in one
+  folder (the folder itself, the repositories and other folders inside it) with the per-project split, so one
+  command gives the spend of work spread over several of them.
 - Tokens: "input" — uncached (for Claude including cache writes), "cache" — cache reads, "output". Totals — per
   model. For Claude Code, also its own cost estimate at API prices (nominal on a subscription).
   A forked session's copied history is not counted again.
@@ -30,8 +32,8 @@
   takeaways (what cost the most, what could have gone to a cheaper slot).
 - The operator asks "how much did each provider spend on this project last week / this month", or wants a spend
   figure when the provider's console is out of reach → `orch usage --daily --days 7` (`--since YYYY-MM-DD` /
-  `--until YYYY-MM-DD`, `--by day`, `--provider` / `--model` / `--key`, `--project PATH`, `--all-projects` for every
-  project with its split, `--json` / `--csv`); the account is the profile label (the key's variable name also
+  `--until YYYY-MM-DD`, `--by day`, `--provider` / `--model` / `--key`, `--project PATH`, `--under PATH` for every
+  project in a folder, summed with its split, `--all-projects` for every project with its split, `--json` / `--csv`); the account is the profile label (the key's variable name also
   matches `--key`). Totals are kept for 60 days; an executor run counts on the day it ended, a session by each
   message's day. For a subscription (Claude login, Codex account) the report adds the project's estimated share of
   the weekly and 5-hour limits by tokens and cost, with separate coverage for each window (only days with tokens

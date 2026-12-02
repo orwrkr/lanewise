@@ -503,6 +503,37 @@ d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert d["since"] == sys.argv[3] and d["until"] == sys.argv[2] and d["totals"]["input"] == 1157, d
 EOF
 ( cd "$DA" && ORCH_HOME="$DSN" $ORCH usage --daily --days 2 --since "$D1" 2>&1 ); expect_rc 2 $? "--days and --since together are refused"
+# daily totals: every project under one folder (a copy of the store with a sibling that shares A's name as a prefix)
+DU="$T/daily-under"; DUN="$(native "$DU")"
+mkdir -p "$DU" && cp "$DS/daily_usage.json" "$DU/" || die "cannot copy the daily store for --under"
+$PY - "$(native "$DU/daily_usage.json")" "$PROJ_A" "$T0" <<'EOF' || die "cannot add the --under fixture"
+import json, sys
+path, a, t0 = sys.argv[1], sys.argv[2], sys.argv[3]
+store = json.load(open(path, encoding="utf-8"))
+store["runs"][t0][a + "x|claude|claude-opus-5-5|claude|subscription"] = {"runs": 1, "in": 5, "cr": 0, "cw": 0, "out": 0,
+                                                                        "cost": 0.5}
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    json.dump(store, f)
+EOF
+( cd "$DB" && ORCH_HOME="$DUN" $ORCH usage --daily --under "$(native "$DA")" --since "$D1" --until "$T0" --json ) > "$T/daily-under-a.json"
+( cd "$DA" && ORCH_HOME="$DUN" $ORCH usage --daily --under "$(native "$T")" --since "$D1" --until "$T0" --json ) > "$T/daily-under-t.json"
+$PY - "$(native "$T/daily-under-a.json")" "$(native "$T/daily-under-t.json")" "$PROJ_A" <<'EOF' && ok "--under sums the projects in a folder, not a sibling that shares its name as a prefix" || bad "--under of the daily report"
+import json, sys
+one, every = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
+a = sys.argv[3]
+assert one["under"] == a and one["project"] is None and not one["all_projects"], one
+assert one["totals"]["input"] == 1100 and [p["project"] for p in one["projects"]] == [a], one
+assert every["totals"]["input"] == 1162 and len(every["projects"]) == 3, every
+for k in ("runs", "input", "cost_usd"):
+    assert round(sum(p[k] for p in every["projects"]), 6) == round(every["totals"][k], 6), k
+EOF
+( cd "$DA" && ORCH_HOME="$DUN" $ORCH usage --daily --under "$(native "$T")" --since "$T0" --until "$T0" ) > "$T/daily-under-t.txt"
+contains "$(cat "$T/daily-under-t.txt")" "projects under " "--under: the header names the folder"
+contains "$(cat "$T/daily-under-t.txt")" "By project:" "--under: the per-project split is shown"
+contains "$(cat "$T/daily-under-t.txt")" "^daily-ax  *1 " "--under: a project is named relative to the folder"
+contains "$(cat "$T/daily-under-t.txt")" "^  daily-ax: 3% of the tokens" "--under: the subscription share names it the same way"
+contains "$(cat "$T/daily-under-t.txt")" "All 3 projects under .*: 100% of the tokens (100% by cost), about 30–30 weekly points" "--under: the subscription share of the folder is summed"
+( cd "$DA" && ORCH_HOME="$DUN" $ORCH usage --daily --under "$(native "$T")" --project "$(native "$DA")" 2>&1 ); expect_rc 2 $? "--under and --project together are refused"
 # daily totals: filters and CSV
 $PY - "$(native "$DH/daily_usage.json")" "$PROJ_A" "$T0" <<'EOF' || die "cannot add the daily filter fixture"
 import json, sys
@@ -543,7 +574,7 @@ contains "$(cat "$T/daily-empty.txt")" "No daily totals for these days with thes
 $PY - "$(native "$T/daily-f-provider.json")" <<'EOF' && ok "--json keeps a stable structure" || bad "the structure of --json"
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
-assert set(d) == {"since", "until", "days", "project", "all_projects", "notes", "filters", "totals",
+assert set(d) == {"since", "until", "days", "project", "all_projects", "under", "notes", "filters", "totals",
                   "providers", "projects", "balances", "subscriptions"}, set(d)
 assert set(d["totals"]) == {"runs", "sessions", "input", "cache_read", "cache_write", "output", "cost_usd"}, d["totals"]
 assert "daily" not in d, "daily comes only with --by day"

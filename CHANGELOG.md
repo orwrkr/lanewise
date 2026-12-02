@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.41.0
+
+- **`orch usage --daily --under PATH`: the daily totals of every project in one folder.** One piece of work can
+  span several projects: a repository (its linked worktrees already count toward it), a parent folder that is not a
+  repository, a separate clone. `--under` sums every project that is the folder or lies inside it, at a path
+  boundary (`/work/a` does not hold `/work/ab`), and shows the per-project split; a path inside a repository or one
+  of its worktrees names the repository, as `--project` does. Projects are named relative to the folder, the
+  subscription block lists each project's share and adds their sum, and `--json` carries the folder as `under` (null
+  otherwise). `--under` goes with neither `--project` nor `--all-projects`.
+- **A long project path in the per-project split is cut from the left.** `--all-projects` cut it from the right, so
+  projects in one parent folder all read `c:/users/…/clients/…`; the end of the path now shows.
+
 ## 0.40.2
 
 - **A usage report says what a project is, and `orch usage --list` sees worktree sessions.** The sessions and runs

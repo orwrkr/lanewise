@@ -575,6 +575,22 @@ def daily_project_of(value):
         return canon_path(p)
 
 
+def daily_under(folder, project):
+    """True when the canonical `project` is the canonical `folder` or lies inside it (a path boundary, not a prefix:
+    /work/a does not hold /work/ab)."""
+    return project == folder or project.startswith(folder.rstrip("/") + "/")
+
+
+def daily_project_label(project, folder=None, width=None):
+    """A project as a report names it: relative to the `--under` folder ('.' for the folder itself), else in full;
+    cut from the left to `width`, since the end of a path tells projects apart and their start is often shared."""
+    if folder and daily_under(folder, project):
+        project = project[len(folder.rstrip("/")):].lstrip("/") or "."
+    if width and len(project) > width:
+        project = "…" + project[-(width - 1):]
+    return project
+
+
 def daily_available(store):
     """Every local day the store holds anything for, oldest first."""
     days = set()
@@ -697,7 +713,9 @@ def daily_subscriptions(store, days, leaves, project, all_projects):
     return out
 
 
-def daily_subscription_lines(subs, since, until, project, all_projects):
+def daily_subscription_lines(subs, since, until, project, all_projects, folder=None):
+    """The subscription block: every project's share (--all-projects), each project under `folder` and their sum
+    (--under), or this project's own."""
     lines = []
     for s in subs:
         if s["no_token_data"] and s["no_limit_data"]:
@@ -728,14 +746,26 @@ def daily_subscription_lines(subs, since, until, project, all_projects):
             if w["no_limit_data"]:
                 lines.append("    no %s data for these days." % ("limit" if window == "seven_day" else "5-hour"))
                 continue
-            rows = w["projects"] if all_projects else [p for p in w["projects"] if p["project"] == project]
+            if all_projects:
+                rows = w["projects"]
+            elif folder:
+                rows = [p for p in w["projects"] if daily_under(folder, p["project"])]
+            else:
+                rows = [p for p in w["projects"] if p["project"] == project]
             if not rows and not all_projects:
-                lines.append("  This project: no tokens on this subscription's covered %s days." % label)
+                lines.append("  %s: no tokens on this subscription's covered %s days."
+                             % ("Under " + folder if folder else "This project", label))
             for p in rows:
                 lo, hi = sorted((p["points_by_tokens"], p["points_by_cost"]))
                 lines.append("  %s: %d%% of the tokens (%d%% by cost), about %s–%s %s points." % (
-                    p["project"] if all_projects else "This project", pct(p["token_share"] * 100),
+                    daily_project_label(p["project"], folder) if all_projects or folder else "This project",
+                    pct(p["token_share"] * 100),
                     pct(p["cost_share"] * 100), daily_points(lo), daily_points(hi), label))
+            if folder and len(rows) > 1:
+                lo, hi = sorted((sum(p["points_by_tokens"] for p in rows), sum(p["points_by_cost"] for p in rows)))
+                lines.append("  All %d projects under %s: %d%% of the tokens (%d%% by cost), about %s–%s %s points." % (
+                    len(rows), folder, pct(sum(p["token_share"] for p in rows) * 100),
+                    pct(sum(p["cost_share"] for p in rows) * 100), daily_points(lo), daily_points(hi), label))
     if lines:
         lines.append("  Lanewise sees only this machine's sessions and runs: other devices, claude.ai and sessions "
                      "without the plugin are not in the denominator, so a share can come out too high.")
@@ -862,8 +892,11 @@ def cmd_usage_daily(a):
     except ValueError as ex:
         print("orch: %s" % ex, file=sys.stderr)
         return 2
-    if getattr(a, "all_projects", False) and getattr(a, "project", None):
-        print("orch: use either --project or --all-projects, not both", file=sys.stderr)
+    scopes = [flag for flag, given in (("--project", getattr(a, "project", None)),
+                                       ("--under", getattr(a, "under", None)),
+                                       ("--all-projects", getattr(a, "all_projects", False))) if given]
+    if len(scopes) > 1:
+        print("orch: use one of --project, --under and --all-projects, not %s" % " and ".join(scopes), file=sys.stderr)
         return 2
     if getattr(a, "json", False) and getattr(a, "csv", False):
         print("orch: use either --json or --csv, not both", file=sys.stderr)
@@ -883,8 +916,15 @@ def cmd_usage_daily(a):
         notes.append("the stored totals begin on %s" % available[0])
     project = daily_project_of(getattr(a, "project", None))
     all_projects = bool(getattr(a, "all_projects", False))
+    # --under: the folder as the usage log keys it (a path inside a repository or a worktree names the repository)
+    folder = daily_project_of(a.under) if getattr(a, "under", None) else None
     every = daily_leaves(store, days)
-    leaves = every if all_projects else [r for r in every if r["project"] == project]
+    if all_projects:
+        leaves = every
+    elif folder:
+        leaves = [r for r in every if daily_under(folder, r["project"])]
+    else:
+        leaves = [r for r in every if r["project"] == project]
     accounts = daily_key_labels(getattr(a, "key", None) or [])
     providers = getattr(a, "provider", None) or []
     models = getattr(a, "model", None) or []
@@ -904,7 +944,8 @@ def cmd_usage_daily(a):
         return 0
     if getattr(a, "json", False):
         data = {"since": since.isoformat(), "until": until.isoformat(), "days": len(days),
-                "project": None if all_projects else project, "all_projects": all_projects,
+                "project": None if all_projects or folder else project, "all_projects": all_projects,
+                "under": folder,
                 "notes": notes, "filters": filters,
                 "totals": totals, "providers": daily_groups_json(groups), "projects": projects,
                 "balances": balances, "subscriptions": subs}
@@ -922,8 +963,9 @@ def cmd_usage_daily(a):
                 data["daily"].append(item)
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0
-    print("Daily usage, %s–%s (%d days) · %s" % (since.isoformat(), until.isoformat(), len(days),
-                                                "all projects" if all_projects else "project " + project))
+    print("Daily usage, %s–%s (%d days) · %s" % (
+        since.isoformat(), until.isoformat(), len(days),
+        "all projects" if all_projects else "projects under " + folder if folder else "project " + project))
     for note in notes:
         print("  %s." % note)
     if not chosen:
@@ -931,14 +973,14 @@ def cmd_usage_daily(a):
     else:
         for line in daily_table(groups, totals):
             print(line)
-    if all_projects and projects:
+    if (all_projects or folder) and projects:
         print()
         print("By project:")
         print(DAILY_ROW % ("project", "runs", "input", "cache read", "cache write", "output", "est. cost"))
         for p in projects:
             t = {"runs": p["runs"], "sessions": p["sessions"], "input": p["input"], "cache_read": p["cache_read"],
                  "cache_write": p["cache_write"], "output": p["output"], "cost_usd": p["cost_usd"]}
-            print(daily_group_row(p["project"], t))
+            print(daily_group_row(daily_project_label(p["project"], folder, 48), t))
     if getattr(a, "by", None) == "day":
         for day in days:
             day_leaves = [r for r in chosen if r["day"] == day]
@@ -955,7 +997,7 @@ def cmd_usage_daily(a):
                 print(limits)
                 day_subs = daily_subscriptions(store, [day], every, project, all_projects)
                 for line in daily_subscription_lines(day_subs, day_start(day).date(), day_start(day).date(),
-                                                       project, all_projects):
+                                                       project, all_projects, folder):
                     print(line)
             if balance:
                 print(balance)
@@ -964,7 +1006,7 @@ def cmd_usage_daily(a):
         print()
         for line in lines:
             print(line)
-    lines = daily_subscription_lines(subs, since, until, project, all_projects)
+    lines = daily_subscription_lines(subs, since, until, project, all_projects, folder)
     if lines:
         print()
         for line in lines:
@@ -978,7 +1020,7 @@ def usage_daily_requested(a):
         return True
     if getattr(a, "since", None) or getattr(a, "until", None) or getattr(a, "project", None):
         return True
-    if getattr(a, "days", None) is not None or getattr(a, "all_projects", False):
+    if getattr(a, "days", None) is not None or getattr(a, "all_projects", False) or getattr(a, "under", None):
         return True
     return bool(getattr(a, "provider", None) or getattr(a, "model", None) or getattr(a, "key", None))
 

@@ -179,7 +179,9 @@ decided on, left out only while it cannot be computed (too early in the window) 
 old measurement keeps it, followed by its age. The
 usage numbers are account-wide, so every session on the account is included. The pace is the higher of the window
 average and the last 30–60 minutes, which tracks every instance that is consuming right now (neither is projected
-during the first hour of the window; a used share already at the reserve counts at once). A reserve (10% of the
+during the first hour of the window; a used share already at the reserve counts at once). The week's pace is that of
+the last 7 days, across the weekly reset, so a new week is projected from the week before and not from its first
+hours; it follows a change of habits over several days. A reserve (10% of the
 window and 10% of the week by default) is kept for your other sessions and as a safety margin:
 
 - **surplus** — at least 30% of the window would expire unused beyond the reserve, and the weekly limit has room.

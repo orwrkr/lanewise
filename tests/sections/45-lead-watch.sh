@@ -261,6 +261,17 @@ check(limit["projected_percent_at_reset"] is None and not limit["risk"],
       "weekly low: 96% used without enough pace data is no risk", p.stdout)
 no_question("weekly low: no hook event without a projection", week_no_pace.hook("user-prompt", "wp1"))
 
+week_first_day = Scene("week-first-day")
+write_snapshot(week_first_day, week=96, week_reset_min=9600)      # eight hours into the week, no samples before it
+p = week_first_day.hook("session-start", "fd1")
+has("first day without samples: the question gives the pace but no projection", p.stdout,
+    "⚠ Lanewise: the Claude weekly limit may run out before it resets: 96% used, at this pace (the week's average) "
+    "exhausted around ")
+p = week_first_day.run("statusline", stdin="{}")
+check("week 96%" in p.stdout and "→" not in p.stdout, "first day without samples: the status line has none either", p.stdout)
+p = week_first_day.run("watch")
+check("— RISK." in p.stdout and "projected" not in p.stdout, "first day without samples: nor has orch watch", p.stdout)
+
 week_far = Scene("week-far")
 write_snapshot(week_far, week=70, week_history=[(1800, 40)], week_reset_min=2400)
 p = week_far.run("watch", "--json")

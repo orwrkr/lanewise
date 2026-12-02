@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.42.0
+
+- **The week is projected from the last 7 days, across its reset.** The weekly pace used only the current week's own
+  samples (the last three days, or the average so far), so the first days of a week were projected from a few hours of
+  work: 4% used in the morning read `≈262%`. The pace is now what was spent in the last 7 days, the days before the
+  reset included, for Claude and Codex alike. On three logged weeks (which ended at 94–97%) the projection's mean error
+  fell from 51–121 to 2–21 points in the first day and from 30–47 to 14–15 on the second, and from the third day on it
+  is 3–9 instead of 4–12; TIGHT was no more frequent (20 of 51 checks, 22 before).
+  - Hours a past week stood at 100% until its reset are left out; a stretch before the first sample is not taken for
+    idle time; a reset time reported a little differently is still the same week.
+  - `week_history` is kept for 8 days instead of 80 hours (a sample is written only when the share changes), so after
+    the update the pace covers about three days and grows to seven.
+  - In the first 24 hours of a week the projection still raises no TIGHT. With under 24 hours of samples (a new
+    installation, a long break) there is none to show, in the status line or in the pause question.
+  - After a change of habits the projection follows over several days, more slowly than with three.
+
 ## 0.41.1
 
 - **The pause question quotes the status line's projection.** Both took the same pace, but the question gave only

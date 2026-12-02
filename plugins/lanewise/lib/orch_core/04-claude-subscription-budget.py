@@ -4,7 +4,8 @@
 # are account-wide: every session on the account is already in them. `orch statusline`, running in every session,
 # adds them to a shared snapshot with a short history; the operator can report the same numbers (`orch budget set`).
 # The pace is the higher of the window average and the last 30–60 minutes, so the projection follows every instance
-# consuming right now. A reserve is kept for other sessions and safety (profile claude: reserve, week_reserve):
+# consuming right now. The week's pace is that of the last 7 days, across its reset (week_recent_pace).
+# A reserve is kept for other sessions and safety (profile claude: reserve, week_reserve):
 # SURPLUS — the window would expire with a lot left beyond the reserve (shared between the active sessions);
 # TIGHT — it would reach the reserve before the reset. A five-hour projection (either mode) needs at least
 # PROJECTION_MIN_ELAPSED minutes of the window behind it; a used share that has reached the reserve needs none.
@@ -21,11 +22,14 @@ RECENT_PACE = (30, 60)     # the recent pace: the oldest sample 30–60 minutes 
 ACTIVE_MIN = 15            # a session seen within this many minutes is active
 HEARTBEAT_MIN_SECONDS = 60  # heartbeat writes a session's "seen" at most this often
 HISTORY_KEEP_H = 6
-WEEK_HISTORY_KEEP_H = 80   # hours a weekly sample is kept (a pace base about 72 h old must still be there)
-WEEK_HISTORY_CAP = 400     # most weekly samples kept (one per 15 min over 80 h is 320)
+WEEK_HISTORY_KEEP_H = 192  # hours a weekly sample is kept (the pace looks back 168 h and needs the share held then)
+WEEK_HISTORY_CAP = 800     # most weekly samples kept (one per 15 min over 192 h is 768; a sample needs a change)
 WEEK_HISTORY_MIN_GAP = 15  # minutes between weekly samples
-WEEK_PACE_MAX_AGE = 72     # hours back a weekly base sample may sit
-WEEK_PACE_MIN_GAP = 6      # hours a weekly base sample must be before the measurement
+WEEK_PACE_MAX_AGE = 168    # hours the weekly pace looks back, across resets: every day of the week is in it once
+WEEK_PACE_MIN_GAP = 6      # hours a pace must rest on
+WEEK_PROJECTION_MIN_H = 24     # hours of samples, or of the week, before a weekly projection counts
+WEEK_NEW_WINDOW_H = 24     # hours: a reset time that moved by less is the same week, reported more or less exactly
+SPEND_PACE_MAX_AGE = 72    # hours back the recent pace of a spend limit looks
 
 
 def epoch_iso(v):
@@ -215,37 +219,51 @@ def window_projection(snap, name, hours):
     return max(used, projected_at_reset(used, reset, rate, measured))
 
 
-def week_base_sample(history, reset, measured, used=None):
-    """The earliest week_history sample from the last 72 hours (three days) with the same reset (within 10 minutes)
-    and at least 6 hours before the measurement — the longest recent baseline: one heavy or light day does not swing
-    the pace. Without one, the newest older sample with the same reset stands in for a flat week: if its used equals
-    the current one, the recent pace is zero and the base is (measured - 72 h, used), so the basis reads 'the last
-    3 d'. Malformed entries are skipped, never fatal."""
+def week_recent_pace(history, used, reset, measured):
+    """(%/min, minutes back, minutes counted) over the last 168 hours up to the measurement, across resets, or None
+    while under 6 hours can be counted. What was spent before a reset says as much about the days ahead as what came
+    after it, so the first days of a week are projected from the week before. Each window counts its rise: from the
+    share it held when the 168 hours began, or from 0 for one that started since. That first share is the newest older
+    sample's, if its window was still open then; else the pace starts at the first sample inside (time nobody measured
+    is not idle time). The hours a window stood at 100% until its reset are left out: nothing could be spent, which
+    says nothing about the pace. Malformed entries are skipped, never fatal."""
     if reset is None or measured is None:
         return None
     lo = measured - dt.timedelta(hours=WEEK_PACE_MAX_AGE)
-    best = None
-    newest_older = None
+    older, samples = None, []
     for h in history or []:
         if not (isinstance(h, list) and len(h) == 3):
             continue
-        ts = parse_iso(str(h[0]))
-        r = parse_iso(str(h[2] or ""))
-        if not (ts and r) or abs((r - reset).total_seconds()) >= 600:
-            continue
+        ts, r = parse_iso(str(h[0])), parse_iso(str(h[2] or ""))
         try:
-            u0 = float(h[1])
+            u = float(h[1])
         except (TypeError, ValueError):
             continue
-        if ts < lo and (newest_older is None or ts > newest_older[0]):
-            newest_older = (ts, u0)
-        if not (lo <= ts <= measured) or (measured - ts).total_seconds() < WEEK_PACE_MIN_GAP * 3600:
+        if not (ts and r) or ts > measured:
             continue
-        if best is None or ts < best[0]:
-            best = (ts, u0)
-    if best is None and newest_older is not None and used is not None and newest_older[1] == used:
-        return (measured - dt.timedelta(hours=WEEK_PACE_MAX_AGE), used)
-    return best
+        if ts >= lo:
+            samples.append((ts, u, r))
+        elif r > lo and (older is None or ts > older[0]):
+            older = (ts, u, r)
+    samples.sort(key=lambda s: s[0])
+    if older:
+        samples.insert(0, (lo, older[1], older[2]))
+    samples.append((measured, float(used), reset))
+    windows = []                                       # [(reset, [(time, share)])]
+    for ts, u, r in samples:
+        if not windows or abs((r - windows[-1][0]).total_seconds()) >= WEEK_NEW_WINDOW_H * 3600:
+            windows.append((r, []))
+        windows[-1][1].append((ts, u))
+    spent = blocked = 0.0
+    for i, (r, rows) in enumerate(windows):
+        spent += max(rows[-1][1] - (rows[0][1] if i == 0 else 0.0), 0.0)
+        full = next((ts for ts, u in rows if u >= 100), None)
+        if full is not None:
+            end = min(r, windows[i + 1][1][0][0] if i + 1 < len(windows) else measured)
+            blocked += max((end - full).total_seconds(), 0.0) / 60.0
+    back = (measured - samples[0][0]).total_seconds() / 60.0
+    counted = back - blocked
+    return (spent / counted, back, counted) if counted >= WEEK_PACE_MIN_GAP * 60 else None
 
 
 def week_recent_basis(mins):
@@ -267,16 +285,13 @@ def week_recent_basis(mins):
 
 
 def week_rates(history, used, reset, measured, window_minutes=10080):
-    """[(%/min, basis, minutes of samples)] of the week: the recent pace from week_history when a base sample exists,
-    then the window average when it is computable — the recent pace first, so a caller that wants the one current
+    """[(%/min, basis, minutes of samples)] of the week: the pace of the last 7 days from week_history when there is
+    one, then the window average when it is computable — the recent pace first, so a caller that wants the one current
     estimate (week_rate) takes it and not the higher of the two."""
     out = []
-    base = week_base_sample(history, reset, measured, used)
-    if base is not None:
-        ts0, u0 = base
-        mins = (measured - ts0).total_seconds() / 60.0
-        if mins > 0:
-            out.append((max(used - u0, 0) / mins, week_recent_basis(mins), mins))
+    recent = week_recent_pace(history, used, reset, measured)
+    if recent is not None:
+        out.append((recent[0], week_recent_basis(recent[1]), recent[2]))
     if reset is None or measured is None:
         return out
     elapsed = (measured - (reset - dt.timedelta(minutes=window_minutes))).total_seconds() / 60.0
@@ -285,12 +300,21 @@ def week_rates(history, used, reset, measured, window_minutes=10080):
     return out
 
 
+def week_thin(rates, reset, measured, window_minutes=10080):
+    """True while the week's first estimate is too thin for a projection: under 24 hours of samples behind it, in the
+    first 24 hours of the week (a new installation, or a long break before this week)."""
+    if not rates or reset is None or measured is None:
+        return True
+    elapsed = (measured - (reset - dt.timedelta(minutes=window_minutes))).total_seconds() / 60.0
+    return max(rates[0][2], elapsed) < WEEK_PROJECTION_MIN_H * 60
+
+
 def week_rate(history, used, reset, measured, window_minutes=10080):
-    """(%/min, basis) of the week: the recent pace from week_history when a base sample exists, else the
-    window average; (None, None) when neither is computable. The recent pace is used when it is available,
-    not the higher of the two — the weekly alarm must not stay on because of an old burst."""
+    """(%/min, basis) of the week: the pace of the last 7 days from week_history when there is one, else the window
+    average; (None, None) when neither is computable or the estimate is too thin (week_thin). The recent pace is used
+    when it is available, not the higher of the two — the weekly alarm must not stay on because of an old burst."""
     rates = week_rates(history, used, reset, measured, window_minutes)
-    return (rates[0][0], rates[0][1]) if rates else (None, None)
+    return (None, None) if week_thin(rates, reset, measured, window_minutes) else (rates[0][0], rates[0][1])
 
 
 def week_reserve(reserve, reset, measured, window_minutes=10080):
@@ -316,10 +340,13 @@ def week_reserve_text(reserve, effective):
 def week_history_update(hist, week, t):
     """Retained week_history ([ts, used, resets_at]), plus a sample when `week` is a new measurement (used or
     reset changed) and at least WEEK_HISTORY_MIN_GAP minutes have passed. Malformed entries are dropped; the
-    series is kept for WEEK_HISTORY_KEEP_H hours and capped at WEEK_HISTORY_CAP entries."""
+    series is kept for WEEK_HISTORY_KEEP_H hours and capped at WEEK_HISTORY_CAP entries. The newest older sample
+    stays while its window was still open at that cutoff: after a quiet spell it says where the pace starts from."""
     keep = t - dt.timedelta(hours=WEEK_HISTORY_KEEP_H)
-    out = [h for h in hist or [] if isinstance(h, list) and len(h) == 3
-           and (parse_iso(str(h[0])) or keep) > keep]
+    dated = [(parse_iso(str(h[0])), h) for h in hist or [] if isinstance(h, list) and len(h) == 3]
+    out = [h for ts, h in dated if ts and ts > keep]
+    older = [h for ts, h in dated if ts and ts <= keep and (parse_iso(str(h[2] or "")) or keep) > keep]
+    out = older[-1:] + out
     if week and week.get("resets_at"):
         last = out[-1] if out else None
         last_ts = parse_iso(str(last[0])) if last else None
@@ -684,7 +711,7 @@ def watch_week(snap, week, cfg):
     used = float(used)
     measured = measured_at(snap, "seven_day")
     rates = week_rates(snap.get("week_history"), used, reset, measured)
-    rate, basis = (rates[0][0], rates[0][1]) if rates else (None, None)
+    rate, basis = (rates[0][0], rates[0][1]) if rates else (None, None)     # a thin estimate warns too
     projected = projected_at_reset(used, reset, rate, measured) if rate is not None and measured and reset else None
     remaining = max(100.0 - used, 0.0)
     low = used >= 100 or remaining <= cfg["watch_low"]
@@ -696,7 +723,8 @@ def watch_week(snap, week, cfg):
             "used": used, "used_text": "%d%% used%s" % (pct(used), watch_age(measured)), "projected": projected,
             "rate": rate, "basis": basis, "exhaust_at": exhaust, "reset": reset, "tie": iso(reset),
             "conservative_rate": rate, "conservative_projected": projected,
-            "conservative_risk": risk, "risk": risk, "early": False, "levels": []}
+            "conservative_risk": risk, "risk": risk, "early": False, "levels": [],
+            "thin": week_thin(rates, reset, measured)}        # the status line shows no projection, so neither do we
     early = watch_early(used, reset, measured, rates, cfg, WATCH_WEEK_MINUTES)
     if early:
         item.update(early)
@@ -726,7 +754,7 @@ def spend_rates(lead, where, config, start, records=None):
 
     spent = current_spend(lead, where, records)
     if start is not None:
-        base = max(start, t - dt.timedelta(hours=WEEK_PACE_MAX_AGE))
+        base = max(start, t - dt.timedelta(hours=SPEND_PACE_MAX_AGE))
         mins = (t - base).total_seconds() / 60.0
         if mins >= WEEK_PACE_MIN_GAP * 60:
             recent = max(spent - spent_until(base), 0.0)
@@ -914,12 +942,13 @@ def watch_pace_text(l):
     """How a question puts a limit's pace after its used share: ' → ≈137% by the reset at this pace (window average),
     exhausted around 15:20'. The projection is the figure the status line shows for the window (projection_part on the
     same pace: rounded, never below the used share), so the two read alike, and the basis names the pace. Without a
-    reset there is no projection (', at this pace (the last 8 h) exhausted around …'); without a pace only the
-    exhaustion time, as of a limit already reached (', at this pace exhausted around …'), or nothing."""
+    reset, or on a thin estimate (the status line then shows none), there is no projection (', at this pace (the last
+    8 h) exhausted around …'); without a pace only the exhaustion time, as of a limit already reached (', at this pace
+    exhausted around …'), or nothing."""
     exhaust = (" exhausted around %s" % watch_clock(l["exhaust_at"])) if l.get("exhaust_at") is not None else ""
     if l.get("rate") is None or not l.get("basis"):
         return ", at this pace" + exhaust if exhaust else ""
-    if l.get("projected") is not None and l.get("reset"):
+    if l.get("projected") is not None and l.get("reset") and not l.get("thin"):
         return "%s at this pace (%s)%s" % (projection_part(l["projected"], l["used"], "the reset"), l["basis"],
                                            "," + exhaust if exhaust else "")
     return ", at this pace (%s)%s" % (l["basis"], exhaust) if exhaust else ""
@@ -1160,7 +1189,7 @@ def watch_limit_line(l):
         parts.append("projection unavailable")
     else:
         parts.append("at this pace (%s)" % l.get("basis"))
-        if l.get("projected") is not None:      # the status line's figure for the window: the same pace and rounding
+        if l.get("projected") is not None and not l.get("thin"):     # the status line's figure: the same pace, rounding
             parts.append("projected %d%% at the reset" % pct(max(float(l["projected"]), float(l["used"]))))
         if l.get("exhaust_at") is not None:
             parts.append("exhausted around %s" % watch_clock(l["exhaust_at"]))

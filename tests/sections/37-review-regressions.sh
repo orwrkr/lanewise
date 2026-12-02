@@ -287,7 +287,7 @@ def weekly_pace():
     assert m.week_reserve_text(10, 10) == "10%"
     assert m.week_reserve_text(10, 1.85) == "2% (10% at the start of the week)"
 
-    # week_history sampling: at most one per 15 min, kept for 80 h, capped at 400, malformed entries dropped.
+    # week_history sampling: at most one per 15 min, kept for 192 h, capped at 800, malformed entries dropped.
     t0 = fixed
     hist = m.week_history_update([], {"used": 80.0, "resets_at": m.iso(reset)}, t0)
     hist = m.week_history_update(hist, {"used": 81.0, "resets_at": m.iso(reset)}, t0 + dt.timedelta(minutes=5))
@@ -297,36 +297,63 @@ def weekly_pace():
     hist = m.week_history_update([["garbage", 80.0, m.iso(reset)]], {"used": 90.0, "resets_at": m.iso(reset)},
                                  t0 + dt.timedelta(hours=1))
     assert len(hist) == 1 and hist[0][1] == 90.0      # the malformed entry is skipped, never fatal
-    many = [[m.iso(t0 + dt.timedelta(minutes=5 * i)), 1.0, m.iso(reset)] for i in range(450)]
-    assert len(m.week_history_update(many, None, t0 + dt.timedelta(hours=72))) == 400   # the cap
-    # a sample about 72 h old must survive the 80 h retention; one past it is dropped
-    three_days = [[m.iso(t0 - dt.timedelta(hours=78)), 1.0, m.iso(reset)]]
-    assert len(m.week_history_update(three_days, None, t0)) == 1
-    assert m.week_history_update([[m.iso(t0 - dt.timedelta(hours=82)), 1.0, m.iso(reset)]], None, t0) == []
+    many = [[m.iso(t0 + dt.timedelta(minutes=5 * i)), 1.0, m.iso(reset)] for i in range(850)]
+    assert len(m.week_history_update(many, None, t0 + dt.timedelta(hours=72))) == 800   # the cap
 
-    # The weekly base sample: earliest within 72 h (three days), same reset (10 min), at least 6 h before the
-    # measurement.
-    hist8 = [[m.iso(fixed - dt.timedelta(hours=8)), 82.0, m.iso(reset)]]
-    assert m.week_base_sample(hist8, reset, fixed) == (fixed - dt.timedelta(hours=8), 82.0)
-    old = reset - dt.timedelta(days=7)                 # a sample from the previous week
-    assert m.week_base_sample([[m.iso(fixed - dt.timedelta(hours=8)), 50.0, m.iso(old)]], reset, fixed) is None
-    assert m.week_base_sample([[m.iso(fixed - dt.timedelta(hours=5)), 82.0, m.iso(reset)]], reset, fixed) is None
+    def at(hours_ago, used, window_reset):
+        return [m.iso(fixed - dt.timedelta(hours=hours_ago)), float(used), m.iso(window_reset)]
+    # Past the 192 h only the newest sample stays, and only while its window was open at the cutoff.
+    open_then = [at(230, 1, fixed - dt.timedelta(hours=150)), at(200, 2, fixed - dt.timedelta(hours=150)),
+                 at(190, 3, fixed - dt.timedelta(hours=150))]
+    assert [h[1] for h in m.week_history_update(open_then, None, fixed)] == [2.0, 3.0]
+    assert m.week_history_update([at(200, 2, fixed - dt.timedelta(hours=195))], None, fixed) == []
+
+    # The pace of the last 7 days inside one week: the earliest sample is the base, 6 hours are the least.
     rw = fixed + dt.timedelta(hours=24)                 # a week with 24 h still to its reset
-    assert m.week_base_sample([[m.iso(fixed - dt.timedelta(hours=75)), 82.0, m.iso(rw)]], rw, fixed) is None
-    # three days back is the point: the earliest within 72 h wins over a nearer sample
-    mixed = [[m.iso(fixed - dt.timedelta(hours=60)), 60.0, m.iso(rw)],
-             [m.iso(fixed - dt.timedelta(hours=20)), 70.0, m.iso(rw)]]
-    assert m.week_base_sample(mixed, rw, fixed) == (fixed - dt.timedelta(hours=60), 60.0)
+    assert m.week_recent_pace([at(5, 82, rw)], 84, rw, fixed) is None
+    assert m.week_recent_pace([], 84, rw, fixed) is None and m.week_recent_pace([at(8, 82, rw)], 84, None, fixed) is None
+    mixed = [at(60, 60, rw), at(20, 70, rw), ["garbage", 1, m.iso(rw)], at(30, 65, rw)[:2], "x"]
     rate, basis = m.week_rate(mixed, 80.0, rw, fixed)
     assert basis == "the last 2d 12h" and abs(rate - 20.0 / 3600) < 1e-12, (rate, basis)
-    # After the window, the newest older sample with the same reset stands in for a flat week: zero pace,
-    # basis "the last 3 d" — only while the used value is unchanged (a change means the recent pace is unknown).
-    rr2 = fixed + dt.timedelta(hours=48)
-    idle = [[m.iso(fixed - dt.timedelta(hours=75)), 70.0, m.iso(rr2)]]
-    assert m.week_base_sample(idle, rr2, fixed, 70.0) == (fixed - dt.timedelta(hours=72), 70.0)
-    assert m.week_base_sample(idle, rr2, fixed, 71.0) is None
-    rate, basis = m.week_rate(idle, 70.0, rr2, fixed)
-    assert basis == "the last 3 d" and rate == 0.0, (rate, basis)
+    flat = [at(75, 70, rw)]                             # an idle stretch counts as one: no rise, no pace
+    assert m.week_rate(flat, 70.0, rw, fixed) == (0.0, "the last 3d 3h")
+
+    # Across the reset: 9 hours into a new week the week before gives the pace, not the first hours' burst.
+    new, last = fixed + dt.timedelta(hours=159), fixed - dt.timedelta(hours=9)      # this week's reset, the last one's
+    before = [at(180, 8, last), at(150, 20, last), at(80, 60, last), at(10, 96, last)]
+    crossing = before + [at(8.5, 1, new), at(4, 5, new)]
+    rate, basis = m.week_rate(crossing, 8.0, new, fixed)         # 96 - 8 held 168 h ago, plus 8 since the reset
+    assert basis == "the last 7 d" and abs(rate - 96.0 / (168 * 60)) < 1e-12, (rate, basis)
+    assert abs(m.projected_at_reset(8, new, rate, fixed) - (8 + 96.0 / 168 * 159)) < 1e-6
+    # A share nobody measured is not idle time: without an older sample the pace starts at the first one inside.
+    rate, basis = m.week_rate(crossing[1:], 8.0, new, fixed)
+    assert basis == "the last 6d 6h" and abs(rate - 84.0 / (150 * 60)) < 1e-12, (rate, basis)
+    # ... nor does a sample count whose window had ended by then.
+    ended = [at(190, 50, fixed - dt.timedelta(hours=177))] + crossing[1:]
+    assert m.week_rate(ended, 8.0, new, fixed) == (rate, basis)
+    # A reset time told a little differently (an operator's report) is the same week: its share is not counted twice.
+    told = crossing[:-1] + [at(4, 5, new + dt.timedelta(hours=2))]
+    assert m.week_rate(told, 8.0, new, fixed)[0] == m.week_rate(crossing, 8.0, new, fixed)[0]
+    # An exhausted week: the 40 hours at 100% until the reset say nothing about the pace.
+    spent = [at(180, 4, last), at(49, 100, last), at(8.5, 1, new)]
+    rate, basis = m.week_rate(spent, 8.0, new, fixed)
+    assert basis == "the last 7 d" and abs(rate - 104.0 / (128 * 60)) < 1e-12, (rate, basis)
+
+    # The first day of a week with under 24 h of samples has no projection; TIGHT by the used share stays.
+    young = fixed + dt.timedelta(hours=159)
+    assert m.week_rate([], 8.0, young, fixed) == (None, None)
+    assert m.week_rate([at(8, 1, young)], 8.0, young, fixed) == (None, None)
+    assert m.week_rate([], 18.0, fixed + dt.timedelta(hours=143), fixed)[1] == "the week's average"
+    snap = {"updated": m.iso(fixed), "source": "test", "seven_day": {"used": 8.0, "resets_at": m.iso(young)}}
+    assert m.window_projection(snap, "seven_day", 7) is None
+    assert m.window_projection(dict(snap, week_history=crossing), "seven_day", 7) is not None
+    assert "seven_day" not in m.codex_projections({"seven_day": dict(snap["seven_day"], measured=m.iso(fixed))})
+    # The last week's pace shows from the first hours but raises no TIGHT before 24 hours of this one.
+    heavy = [at(180, 0, last), at(10, 99, last), at(8.5, 1, new)]
+    m.write_json(m.USAGE_SNAPSHOT, dict(snap, week_history=heavy))
+    mode, line = m.claude_budget()
+    assert mode != "tight" and "week 8% (≈" in line, line
+    assert m.week_recent_basis(7 * 24 * 60) == "the last 7 d"
     assert m.week_recent_basis(3 * 24 * 60) == "the last 3 d"
     assert m.week_recent_basis(8 * 60) == "the last 8 h"
     assert m.week_recent_basis(6 * 60 + 30) == "the last 6h 30m"

@@ -9,11 +9,14 @@ already in them. `orch` projects the 5-hour window at the **current pace**: the 
 pace of the last 30–60 minutes, measured back from the same snapshot (the base sample is at least 30 minutes old, so a
 short burst is not extrapolated). A five-hour projection needs at least 60 minutes of the window behind it, at the
 measurement, for Claude and Codex alike: before that only a used share that has reached the reserve counts, and
-neither TIGHT nor SURPLUS is projected. The week is projected from its **recent pace**: the earliest of the week's
-own samples (`week_history`, at most one per 15 minutes, kept for 80 hours) from the last three days with the same
-reset and at least 6 hours before the measurement; while there is no such sample (not enough history yet, or just
-after a reset) the week falls back to its window average, as before. Three days, not one: a single heavy or light
-day no longer swings the projection, while a burst still shows in the five-hour window. Each window has its own
+neither TIGHT nor SURPLUS is projected. The week is projected from its **recent pace**: what was spent in the last 7
+days, across the reset, over those 7 days (`week_history`: at most one sample per 15 minutes, kept for 8 days). The
+days before a reset say as much about the days ahead as those after it, so a new week is projected from the week
+before instead of from its first hours, and every day of the week is in the pace once. With a shorter history the pace
+covers what there is, from 6 hours up; with none it is the week's average. Hours a past week stood at 100% until its
+reset are left out: nothing could be spent. The price of 7 days is a slower turn: after a change of habits the
+projection follows over several days, while a burst still shows in the five-hour window. In the first 24 hours of a
+week with under 24 hours of samples (a new installation, a long break) there is no projection. Each window has its own
 measurement time; projections are anchored to it and do not improve merely as the numbers age. A
 **reserve** is kept for sessions orch doesn't know about and as a safety margin: 10% of the 5-hour window, and for
 the week a reserve that shrinks with the time left to the reset — `reserve × (time left / 7 days)`, floored at
@@ -43,12 +46,12 @@ a key): what stays unused at a reset is lost, and a balance is money. The modes 
   effective reserve, or the weekly projection reaches it after at least 24 hours of the week have been measured.
   Weekly TIGHT works even without current five-hour numbers; without a weekly reset only the used share counts. The
   line names the weekly limit, the basis the projection used (`N% projected from the week's average` or `N% projected
-  from the last 8 h`) and the effective reserve, shown with what it comes from when it has shrunk (`reserve 2% (10%
+  from the last 7 d`) and the effective reserve, shown with what it comes from when it has shrunk (`reserve 2% (10%
   at the start of the week)`). The status line's mode part says `tight: week` (or `tight: week over reserve` for the
   used share, `tight: 5h` for a five-hour-only squeeze); the projection itself is shown beside the window, and only
   when it cannot be shown there does the mode text keep it (`tight: week N% projected`). Treat Claude as `low`: it goes after the
-  API-billed executors, so work moves to another subscription with room, then to them. A weekly projection from the first
-  24 hours is too thin to count: it neither raises TIGHT nor blocks SURPLUS.
+  API-billed executors, so work moves to another subscription with room, then to them. In the first 24 hours of a
+  week its projection is shown but neither raises TIGHT nor blocks SURPLUS: it speaks of the week before, not of this one.
 - **no mode in the line / no line** — the default order (too early in the window to tell — the first 60 minutes of a
   five-hour window — or no numbers).
 

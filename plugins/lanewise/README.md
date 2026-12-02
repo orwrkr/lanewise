@@ -214,7 +214,9 @@ week, spend limit or balance would run out within two hours or with under 5% lef
 each session — pause this session until the reset, continue and ask again later (after an hour or ten points of
 growth), or continue without questions in this session (`orch watch answer …`). It uses the budget's own pace and
 projection; for the week and a monthly spend limit it also warns early, when both pace estimates exhaust the limit
-well before the reset. `orch watch` shows every limit projected, and the status line marks a paused session.
+well before the reset. The question quotes the status line's projection and names its pace (`70% used → ≈118% by the
+reset at this pace (the last 1d 6h)`). `orch watch` shows every limit projected, and the status line marks a paused
+session.
 Thresholds are `--opt` settings of the `claude` profile (`watch_horizon_h=2`, `watch_low=5`, `watch_early_share=15`,
 `watch_early_min_data_h=24`, `watch_ask_again_min=60`, `watch_ask_again_step=10`), `watch_early=off` turns off only
 the early warning, and `watch=off` silences the watcher — `orch guide budget`.

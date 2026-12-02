@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.41.1
+
+- **The pause question quotes the status line's projection.** Both took the same pace, but the question gave only
+  when the limit runs out (an early one, two such times), while the status line gave the share at the reset: `week
+  70% → ≈118% by Sat` beside `at the last 1d 6h exhausted around Dec 04 09:32, at the week's average around Dec 04
+  05:41`, with nothing to match them up. The question now gives the status line's figure from the same pace and
+  rounding, names that pace, and says when it runs the limit out: `70% used → ≈118% by the reset at this pace (the
+  last 1d 6h), exhausted around Dec 04 09:32`; an early one then adds the other estimate (`; at the week's average
+  around Dec 04 05:41`). `orch watch` gives the projection for an early limit too, rounded like the status line.
+
 ## 0.41.0
 
 - **`orch usage --daily --under PATH`: the daily totals of every project in one folder.** One piece of work can

@@ -7,6 +7,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -118,6 +119,15 @@ def is_asked(proc):
     return "⚠ Lanewise:" in proc.stdout
 
 
+def same_figure(name, scene, window, question):
+    """The question quotes the projection the status line shows for the window ('week 70% → ≈118% by Sat' and
+    '70% used → ≈118% by the reset'): one figure in both places."""
+    line = scene.run("statusline", stdin="{}").stdout
+    found = re.search(r"\b%s (\d+)%% → ≈(\d+)%% by " % window, line)
+    check(found is not None and ("%s%% used → ≈%s%% by the reset at this pace (" % found.groups()) in question,
+          name, "status line:\n%s\nquestion:\n%s" % (line, question))
+
+
 def no_question(name, proc):
     check(not is_asked(proc), name, proc.stdout + proc.stderr)
 
@@ -165,9 +175,11 @@ has("5-hour risk: the window average projects 137% at the reset", p.stdout,
     "at this pace (window average), projected 137% at the reset")
 has("5-hour risk: watch marks it RISK", p.stdout, "— RISK.")
 p = five.hook("session-start", "s1")
-has("5-hour risk: session-start asks with real numbers",
-    p.stdout, "⚠ Lanewise: the Claude 5-hour window may run out before it resets: 82% used, at this pace exhausted around ")
+has("5-hour risk: session-start asks with real numbers, the projection and its pace",
+    p.stdout, "⚠ Lanewise: the Claude 5-hour window may run out before it resets: 82% used → ≈137% by the reset at "
+              "this pace (window average), exhausted around ")
 has("5-hour risk: the question names the reset", p.stdout, ", resets at ")
+same_figure("5-hour risk: the question and the status line show one projection", five, "5h", p.stdout)
 has("5-hour risk: the question says to ask once with these options",
     p.stdout, "Ask the user (one question with these options), then record the answer: pause this session until ")
 has("5-hour risk: the pause answer", p.stdout, "`orch watch answer pause`")
@@ -234,7 +246,8 @@ week_low = Scene("week-low")
 write_snapshot(week_low, week=96, week_reset_min=2880)
 p = week_low.hook("session-start", "w1")
 has("weekly low: 4% left asks", p.stdout,
-    "⚠ Lanewise: the Claude weekly limit may run out before it resets: 96% used, at this pace exhausted around ")
+    "⚠ Lanewise: the Claude weekly limit may run out before it resets: 96% used → ≈134% by the reset at this pace "
+    "(the week's average), exhausted around ")
 has("weekly low: the question names the reset", p.stdout, ", resets at ")
 p = week_low.run("watch")
 has("weekly low: watch marks the weekly limit RISK", p.stdout, "Claude weekly limit: 96% used")
@@ -262,7 +275,9 @@ profile(week_horizon, "noearly", ["watch_early=off"])
 write_snapshot(week_horizon, week=85, week_history=[(420, 20)], week_reset_min=2880)   # 15% left, exhausted in ~1.6 h
 p = week_horizon.hook("user-prompt", "h1")
 has("weekly horizon: exhausted within watch_horizon_h asks", p.stdout,
-    "⚠ Lanewise: the Claude weekly limit may run out before it resets: 85% used, at this pace exhausted around ")
+    "⚠ Lanewise: the Claude weekly limit may run out before it resets: 85% used → ≈531% by the reset at this pace "
+    "(the last 7 h), exhausted around ")
+same_figure("weekly horizon: the question and the status line show one projection", week_horizon, "week", p.stdout)
 lacks("weekly horizon: watch_early=off keeps the question regular", p.stdout, "well before")
 p = week_horizon.run("watch")
 has("weekly horizon: early off in the settings", p.stdout, "Settings: watch on, early off")
@@ -273,12 +288,16 @@ lacks("weekly horizon: early off leaves no EARLY line", p.stdout, "EARLY")
 week_early = Scene("week-early")
 write_snapshot(week_early, week=70, week_history=[(1800, 50)], week_reset_min=4320)
 p = week_early.hook("session-start", "w2")
-has("weekly early: the question says it runs out well before the reset", p.stdout,
-    "⚠ Lanewise: the Claude weekly limit may run out well before it resets: 70% used; at the last 1d 6h exhausted around ")
-has("weekly early: the question names the week's average too", p.stdout, ", at the week's average around ")
+has("weekly early: the question says it runs out well before the reset, with the projection and its pace", p.stdout,
+    "⚠ Lanewise: the Claude weekly limit may run out well before it resets: 70% used → ≈118% by the reset at this "
+    "pace (the last 1d 6h), exhausted around ")
+has("weekly early: the question names the week's average too", p.stdout, "; at the week's average around ")
 has("weekly early: the question names the reset", p.stdout, "; it resets at ")
+same_figure("weekly early: the question and the status line show one projection", week_early, "week", p.stdout)
 p = week_early.run("watch")
-has("weekly early: watch shows EARLY", p.stdout, "EARLY")
+has("weekly early: watch shows EARLY with the status line's projection", p.stdout,
+    "EARLY, at this pace (the last 1d 6h), projected 118% at the reset, exhausted around ")
+has("weekly early: watch names the week's average too", p.stdout, ", at the week's average around ")
 has("weekly early: watch marks it RISK", p.stdout, "— RISK.")
 
 week_young = Scene("week-young")

@@ -77,6 +77,12 @@ that model's spend limit and account balance at its spend pace instead of Claude
   `watch_early_min_data_h` hours of samples. The question says it is early and names both projected exhaustion times
   and the reset.
 
+A question gives the limit's projection at the reset as the status line shows it, from the same pace with the same
+rounding, names that pace and says when it runs the limit out: `70% used → ≈118% by the reset at this pace (the last
+1d 6h), exhausted around Dec 04 09:32` beside the status line's `week 70% → ≈118% by Sat`. An early question then adds
+the other estimate, which the status line does not show (`; at the week's average around Dec 04 05:41`); `orch watch`
+gives the same figures.
+
 Hooks ask per session. SessionStart and UserPromptSubmit print the question; PostToolUse adds it as context (at most
 once per 2 minutes per session, a marker file); an unanswered question repeats after 15 minutes, not before. The operator
 answers in that session with `orch watch answer …`:

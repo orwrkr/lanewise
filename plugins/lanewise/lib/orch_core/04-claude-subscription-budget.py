@@ -574,8 +574,10 @@ def cmd_budget(a):
 # and a monthly spend limit; not a balance or a manual counter): both pace estimates run out before the reset and the
 # lower one at least watch_early_share % of the window length before it, on at least watch_early_min_data_h hours of
 # samples. A non-Claude lead watches its spend limit and account balance, using the spend pace, instead of Claude's
-# windows. The answer is per session (`orch watch answer`): pause until the reset, continue (ask again after
-# watch_ask_again_min minutes or watch_ask_again_step points), or continue without asking in this session. Hooks ask,
+# windows. The question and `orch watch` quote a window's projection at its reset as the status line shows it (the same
+# pace and rounding) and name that pace; the early rule adds when the other estimate runs out. The answer is per
+# session (`orch watch answer`): pause until the reset, continue (ask again after watch_ask_again_min minutes or
+# watch_ask_again_step points), or continue without asking in this session. Hooks ask,
 # at most once per 15 minutes while no answer comes; PostToolUse checks at most once per 2 minutes (a marker file).
 # Its only state is watch.json next to the snapshot; a hook swallows its failures as the hook entry point does.
 
@@ -908,23 +910,37 @@ def watch_pause_target(risks):
     return min(with_reset, key=lambda r: r["reset"]) if with_reset else None
 
 
+def watch_pace_text(l):
+    """How a question puts a limit's pace after its used share: ' → ≈137% by the reset at this pace (window average),
+    exhausted around 15:20'. The projection is the figure the status line shows for the window (projection_part on the
+    same pace: rounded, never below the used share), so the two read alike, and the basis names the pace. Without a
+    reset there is no projection (', at this pace (the last 8 h) exhausted around …'); without a pace only the
+    exhaustion time, as of a limit already reached (', at this pace exhausted around …'), or nothing."""
+    exhaust = (" exhausted around %s" % watch_clock(l["exhaust_at"])) if l.get("exhaust_at") is not None else ""
+    if l.get("rate") is None or not l.get("basis"):
+        return ", at this pace" + exhaust if exhaust else ""
+    if l.get("projected") is not None and l.get("reset"):
+        return "%s at this pace (%s)%s" % (projection_part(l["projected"], l["used"], "the reset"), l["basis"],
+                                           "," + exhaust if exhaust else "")
+    return ", at this pace (%s)%s" % (l["basis"], exhaust) if exhaust else ""
+
+
 def watch_question(risks):
     """The question a hook asks: the limit that runs out first, real numbers and times, and the three answers."""
     primary = risks[0]
     name = primary["name"]
     if primary.get("early"):
-        levels = primary.get("levels") or []
-        first = "the %s may run out well before it resets: %s" % (name, primary["used_text"])
-        if len(levels) >= 2:
-            first += "; at %s exhausted around %s, at %s around %s" % (
-                levels[0][1], watch_clock(levels[0][2]), levels[1][1], watch_clock(levels[1][2]))
+        first = "the %s may run out well before it resets: %s%s" % (
+            name, primary["used_text"], watch_pace_text(primary))
+        for _, basis, at in primary.get("levels") or []:     # the other estimate, the one the status line does not show
+            if basis != primary.get("basis"):
+                first += "; at %s around %s" % (basis, watch_clock(at))
         if primary.get("reset"):
             first += "; it resets at %s" % watch_clock(primary["reset"])
     else:
         first = ("the %s may run out before it resets: %s" % (name, primary["used_text"])
                  if primary.get("reset") else "the %s may run out: %s" % (name, primary["used_text"]))
-        if primary.get("exhaust_at") is not None:
-            first += ", at this pace exhausted around %s" % watch_clock(primary["exhaust_at"])
+        first += watch_pace_text(primary)
         if primary.get("reset"):
             first += ", resets at %s" % watch_clock(primary["reset"])
     others = [r["name"] for r in risks[1:]]
@@ -1139,21 +1155,17 @@ def watch_limit_line(l):
     text = "%s: %s" % (l["name"], l["used_text"])
     if l.get("reset"):
         text += ", resets at %s" % watch_clock(l["reset"])
-    parts = []
-    if l.get("early"):
-        parts.append("EARLY")
-        levels = l.get("levels") or []
-        if len(levels) >= 2:
-            parts.append("at %s exhausted around %s, at %s around %s" % (
-                levels[0][1], watch_clock(levels[0][2]), levels[1][1], watch_clock(levels[1][2])))
-    elif l.get("rate") is None:
+    parts = ["EARLY"] if l.get("early") else []
+    if l.get("rate") is None:
         parts.append("projection unavailable")
     else:
         parts.append("at this pace (%s)" % l.get("basis"))
-        if l.get("projected") is not None:
-            parts.append("projected %d%% at the reset" % pct(l["projected"]))
+        if l.get("projected") is not None:      # the status line's figure for the window: the same pace and rounding
+            parts.append("projected %d%% at the reset" % pct(max(float(l["projected"]), float(l["used"]))))
         if l.get("exhaust_at") is not None:
             parts.append("exhausted around %s" % watch_clock(l["exhaust_at"]))
+        parts += ["at %s around %s" % (basis, watch_clock(at)) for _, basis, at in l.get("levels") or []
+                  if basis != l.get("basis")]
     return text + "; " + ", ".join(parts) + " — " + ("RISK" if l.get("risk") else "no risk") + "."
 
 

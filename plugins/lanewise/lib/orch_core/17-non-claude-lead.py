@@ -172,15 +172,128 @@ def detected_lead_spend_line():
     return spend_lead_start(scope, project_dir())[1] if scope else None
 
 
+# The window opened by `orch launch --window` is not part of this session: besides the session's CLAUDE* variables
+# (KEEP_CLAUDE_VARS apart) these describe the old terminal or the project, and the new one works them out itself.
+WINDOW_DROP = ("CLAUDECODE", "AI_AGENT", "ORCH_PROJECT_DIR", "TERM", "COLORTERM", "TERM_PROGRAM",
+               "TERM_PROGRAM_VERSION", "WT_SESSION", "WT_PROFILE_ID")
+# What a terminal that does not inherit this environment is given on its command line, with the ORCH_* settings.
+WINDOW_PASS = ("PATH", "CLAUDE_CONFIG_DIR", "API_TIMEOUT_MS")
+
+
+def window_env():
+    """This environment without the session's own variables and a non-Claude lead's endpoint, token and marks."""
+    lead = lead_vars()
+    return {k: v for k, v in os.environ.items()
+            if k in KEEP_CLAUDE_VARS or not (k in lead or k in WINDOW_DROP or k.startswith(("CLAUDE_", "ORCH_LEAD")))}
+
+
+def window_pass_env():
+    """['NAME=value'] for such a terminal: what makes the launch there resolve as it did here, never a key or token."""
+    env = window_env()
+    names = [k for k in WINDOW_PASS if env.get(k)]
+    names += sorted(k for k in env if k.startswith("ORCH_") and env[k] and not SECRET_VAR_RE.search(k))
+    return ["%s=%s" % (k, env[k]) for k in names]
+
+
+def shell_only_keys(names):
+    """Key variables whose value is in this environment but not, or not the same, in secrets.env: a terminal that does
+    not inherit the environment would find no key there, or another one."""
+    stored = load_secrets()
+    return [n for n in names if os.environ.get(n) and stored.get(n) != os.environ[n]]
+
+
+def window_launch_args(a):
+    """The `orch launch` the new window runs: the same options, with --hold in place of --window."""
+    args = [sys.executable, str(Path(__file__).resolve()), "launch", a.provider.lower(), "--hold"]
+    for flag, value in (("--profile", a.profile), ("--model", a.model)):
+        if value:
+            args += [flag, value]
+    for spec in a.use or []:
+        args += ["--use", spec]
+    args += ["--no-claude"] if a.no_claude else []
+    args += ["--force"] if a.force else []
+    return args + (["--"] + list(a.claude_args) if a.claude_args else [])
+
+
+def window_command(args, where):
+    """(command that opens a terminal window running `args` in `where`, extra Popen options, whether the window
+    inherits the environment). ORCH_TERMINAL — a command the launch is appended to (`x-terminal-emulator -e`) — wins
+    over the platform's own terminal. None when this machine offers none."""
+    import shlex
+    import shutil
+    custom = (os.environ.get("ORCH_TERMINAL") or "").strip()
+    if custom:
+        parts = [p.strip('"') for p in shlex.split(custom, posix=not IS_WINDOWS)]
+        return exe_command(parts[0]) + parts[1:] + args, {}, True
+    if IS_WINDOWS:
+        return args, {"creationflags": 0x00000010}, True         # CREATE_NEW_CONSOLE: the user's default terminal
+    plain = ["env"] + window_pass_env() + args
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    if distro and shutil.which("wt.exe"):
+        inner = ["wsl.exe", "-d", distro, "--cd", str(where), "--exec"] + plain
+        # wt reads an unescaped ; as the end of a command
+        return [shutil.which("wt.exe"), "-w", "new"] + [x.replace(";", "\\;") for x in inner], {}, False
+    if sys.platform == "darwin" and shutil.which("osascript"):
+        line = "cd %s && %s" % (shlex.quote(str(where)), " ".join(shlex.quote(x) for x in plain))
+        script = line.replace("\\", "\\\\").replace('"', '\\"')
+        return ["osascript", "-e", 'tell application "Terminal" to do script "%s"' % script,
+                "-e", 'tell application "Terminal" to activate'], {}, False
+    if (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and shutil.which("x-terminal-emulator"):
+        return ["x-terminal-emulator", "-e"] + plain, {}, True
+    return None
+
+
+def open_window(found, where, label):
+    """Start the terminal and return at once: the window belongs to the operator, not to this session."""
+    import subprocess
+    cmd, options, _ = found
+    if not IS_WINDOWS:
+        options = dict(options, start_new_session=True)
+    if not options.get("creationflags"):       # a new console brings its own stdio
+        options.update(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(where), env=window_env(), close_fds=True, **options)
+        rc = proc.wait(timeout=2)              # a terminal that could not start says so at once
+    except subprocess.TimeoutExpired:
+        rc = 0
+    except OSError as ex:
+        raise SystemExit("orch: cannot open a terminal window: %s" % ex)
+    if rc:
+        raise SystemExit("orch: the terminal exited with code %s: %s" % (rc, cmd[0]))
+    print("Opened a terminal window in %s: %s leads there." % (canon_path(where), scope_name(label)))
+    return 0
+
+
+def launch_held(a):
+    """`--hold`, what --window runs: on a failure the window stays open until Enter, so the reason can be read."""
+    try:
+        rc = start_lead(a)
+    except SystemExit as ex:
+        if ex.code and not isinstance(ex.code, int):
+            print(ex.code)
+        rc = ex.code if isinstance(ex.code, int) else 1 if ex.code else 0
+    if rc:
+        try:
+            input("\norch launch ended with code %s. Press Enter to close this window. " % rc)
+        except (EOFError, KeyboardInterrupt):
+            pass
+    return rc
+
+
 def cmd_launch(a):
+    return launch_held(a) if a.hold else start_lead(a)
+
+
+def start_lead(a):
     """Start an interactive Claude Code session whose every model request goes to another provider (the lead)."""
     import shutil
     import subprocess
     if os.environ.get("ORCH_WORKER"):
         raise SystemExit("orch: you are an executor (ORCH_WORKER=%s) — an executor does not start lead sessions"
                          % os.environ["ORCH_WORKER"])
-    if os.environ.get("CLAUDECODE") and not a.dry_run:
-        raise SystemExit("orch: run `orch launch` from a terminal, not inside a Claude Code session")
+    if os.environ.get("CLAUDECODE") and not (a.dry_run or a.window):
+        raise SystemExit("orch: run `orch launch` from a terminal, not inside a Claude Code session; --window opens "
+                         "one in this project")
     provider = a.provider.lower()
     adapter = find_adapter(provider)
     if adapter is None:
@@ -259,22 +372,38 @@ def cmd_launch(a):
         claude_off = resolve_profile("claude", cwd, choices=selected).name == "off"
     except ProfileError as ex:
         raise SystemExit("orch: PROFILE_ERROR claude — %s" % ex)
-    print("Lead: %s · %s (background calls: %s) — every model request of this session goes to %s"
+    session = "the new window's session" if a.window else "this session"
+    print("Lead: %s · %s (background calls: %s) — every model request of %s goes to %s"
           % (scope_name(prof.label), display_name(lead["ORCH_LEAD_MODEL"]),
-             display_name(spec.get("fast_model")) or "?", display_name(spec.get("endpoint") or provider)))
-    print("Claude: %s" % ("off — no Claude model is used in this session" if claude_off else
+             display_name(spec.get("fast_model")) or "?", session, display_name(spec.get("endpoint") or provider)))
+    print("Claude: %s" % ("off — no Claude model is used in %s" % session if claude_off else
                           "only as an executor (orch run claude, on your Claude login)"))
     for n in notes:
         print("profile %s: %s" % (scope_name(prof.label), n))
     if unset:
-        print("Dropped for this session: %s" % ", ".join(sorted(unset)))
+        print("Dropped for %s: %s" % (session, ", ".join(sorted(unset))))
+    args = window_launch_args(a)
+    window = window_command(args, cwd) if a.window else None
     if a.dry_run:
+        if a.window:
+            print("Window: %s" % (" ".join(window[0]) if window else "none — no terminal to open here"))
         print("Command: %s" % " ".join(cmd))
         for name in sorted(n for n in lead if os.environ.get(n) != lead[n]):
             print("  %s=%s" % (name, masked(name, lead[name])))
         return 0
     sys.stdout.flush()
-    if not IS_WINDOWS:
+    if a.window and not window:                     # POSIX only: Windows always has a console to open
+        import shlex
+        raise SystemExit("orch: no terminal to open here (set ORCH_TERMINAL, e.g. 'x-terminal-emulator -e'). In a "
+                         "terminal outside any Claude Code session: cd %s && orch %s" % (
+                             shlex.quote(str(cwd)), " ".join(shlex.quote(x) for x in args[2:4] + args[5:])))
+    if window:
+        missing = [] if window[2] else shell_only_keys(([str(prof.data["key"])] if secret_env else []) + secret_names)
+        if missing:
+            raise SystemExit("orch: %s is set in this shell only, and the new terminal does not inherit it: put the "
+                             "line %s=… in %s, or set ORCH_TERMINAL" % (", ".join(missing), missing[0], SECRETS_FILE))
+        return open_window(window, cwd, prof.label)
+    if not IS_WINDOWS and not a.hold:
         os.execve(cmd[0], cmd, lead)                # the session replaces orch
     proc = subprocess.Popen(cmd, env=lead)
     while True:

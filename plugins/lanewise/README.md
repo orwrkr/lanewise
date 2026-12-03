@@ -166,6 +166,7 @@ command, storage and scope.
 | `/lanewise:done AG-0003` | a manual task is done (if the agent did not write RESULT.md) |
 | `/lanewise:away until 19:00` / `back` | close or reopen the manual channel |
 | `/lanewise:usage` · `list` | session usage: which model did what and how many tokens it spent |
+| `/lanewise:lead` · `no claude` | a new terminal window where DeepSeek leads in this project ([below](#deepseek-as-the-lead)) |
 
 You can also report limits without commands, in plain words: "Sol is out until 9 am tomorrow", "Argon's weekly quota ran out, it resets on Wednesday", "Opus is running low — go easy on it". Restrictions with a stated time lift on their own. If Codex hits a limit or DeepSeek runs out of balance, exit code 75 signals it: the block is set automatically and the task goes to a fallback.
 
@@ -262,8 +263,20 @@ DeepSeek as the orchestrator — from a terminal, in the project:
 orch launch deepseek                       # DeepSeek leads; Claude is still available as an executor
 orch launch deepseek --no-claude           # no Claude models at all in this session
 orch launch deepseek --profile work --model deepseek-v4-pro --use codex=alt -- --resume   # Pro on purpose
+orch launch deepseek --window              # the same in a new terminal window; works inside a session too
 orch launch deepseek --dry-run             # show the command and the environment (key masked)
 ```
+
+The key, the models and the limits are the project's: each project uses the `deepseek` profile bound to it or to a
+directory above it (`orch profile show`), and a project where DeepSeek is off refuses.
+
+`--window`, or `/lanewise:lead` in a session, checks all that first and then opens the window, so a refusal shows
+where you asked. The new window resolves the key itself, so no key is on its command line, and it gets neither the
+current session's `CLAUDE*` variables (your config directory apart) nor a DeepSeek lead's endpoint and token. It opens
+your default terminal on Windows, Windows Terminal under WSL, Terminal on macOS and `x-terminal-emulator` on Linux;
+`ORCH_TERMINAL` names another one, as a command the launch is appended to (`ORCH_TERMINAL='kitty --'`). Under WSL and
+on macOS the new terminal does not inherit your shell's environment, so the key must be in `secrets.env`: `--window`
+refuses when it is only exported in the shell. If the launch fails, the window stays open until Enter.
 
 This is the same Claude Code with your settings and plugins, but every model request goes to DeepSeek's
 Anthropic-compatible API: the main thread and all subagents run on the lead model (default `deepseek-flash`), and

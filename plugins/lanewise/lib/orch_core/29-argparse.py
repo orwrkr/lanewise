@@ -168,6 +168,9 @@ def build_parser():
     x.add_argument("--no-claude", action="store_true", help="no Claude models at all in this session (claude=off)")
     x.add_argument("--use", action="append", metavar="PROVIDER=PROFILE",
                    help="session-wide profile choice, e.g. codex=alt (repeatable)")
+    x.add_argument("--window", action="store_true",
+                   help="open a new terminal window in the project for it (works inside a Claude Code session)")
+    x.add_argument("--hold", action="store_true", help=argparse.SUPPRESS)      # what --window runs in its window
     x.add_argument("--dry-run", action="store_true", help="print the command and environment (secrets masked)")
     x.add_argument("--force", action="store_true", help="start even if the lead's quota is marked exhausted")
     x.set_defaults(fn=cmd_launch, claude_args=[])      # orch launch deepseek … -- <claude arguments>, see below

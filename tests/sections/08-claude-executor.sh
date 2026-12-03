@@ -55,6 +55,103 @@ $ORCH profile use deepseek off >/dev/null
 out=$($ORCH launch deepseek --dry-run 2>&1); expect_rc 1 $? "no launch while the lead's profile is off"
 $ORCH profile use deepseek inherit >/dev/null
 rm -f "$ORCH_HOME/profiles.json"
+# --window: the same launch in a new terminal, allowed inside a session. A fake terminal logs what it was given and
+# runs it. The project's own profile picks the key, which the window reads for itself.
+cat > "$T/fakebin/fake_term.py" <<'PYEOF'
+import json, os, subprocess, sys
+log = os.environ["FAKE_TERM_LOG"]
+rec = {"args": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}
+if os.environ.get("FAKE_TERM") == "broken":
+    sys.exit(3)
+p = subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+rec.update(rc=p.returncode, out=p.stdout.decode("utf-8", "replace"))
+json.dump(rec, open(log + ".tmp", "w", encoding="utf-8"))
+os.replace(log + ".tmp", log)
+PYEOF
+export FAKE_TERM_LOG; FAKE_TERM_LOG="$(native "$T/term.json")"
+term() { rm -f "$T/term.json"; CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=parent CLAUDE_CODE_MESSAGING_TOKEN=secret \
+         ORCH_TERMINAL="$(native "$T/fakebin/fake_term.py") -e" $ORCH launch deepseek --window "$@" 2>&1; }
+term_done() { local i; for i in $(seq 1 100); do [[ -f "$T/term.json" ]] && return 0; sleep 0.2; done; return 1; }
+term_check() { $PY -c '
+import json, os, sys
+t = json.load(open(os.environ["FAKE_TERM_LOG"], encoding="utf-8")); a, e = t["args"], t["env"]
+sys.exit(0 if eval(sys.argv[1]) else 1)' "$1" && ok "$2" || { bad "$2"; cut -c1-1500 "$T/term.json"; echo; }; }
+cp "$T/home/secrets.env" "$T/secrets.before"
+printf 'DEEPSEEK_API_KEY_WORK=sk-work-window\n' >> "$T/home/secrets.env"
+$ORCH profile set deepseek work --key DEEPSEEK_API_KEY_WORK >/dev/null
+$ORCH profile use deepseek work >/dev/null
+out=$(FAKE_CLAUDE=ok term --no-claude -- --resume "a b"); rc=$?
+expect_rc 0 $rc "launch --window inside a Claude Code session"
+contains "$out" "Opened a terminal window in .*: DeepSeek@work leads there" "--window names the folder and the project's profile"
+term_done && ok "the window ran its launch" || bad "the window never finished"
+term_check 'a[0] == "-e" and a[3:] == ["launch", "deepseek", "--hold", "--no-claude", "--", "--resume", "a b"] and t["rc"] == 0' "the window runs the same launch with --hold"
+term_check 'not [k for k in e if k.startswith(("CLAUDE_", "ORCH_LEAD")) and k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH") or k in ("CLAUDECODE", "TERM_PROGRAM")] and e["CLAUDE_CONFIG_DIR"]' "the session's own variables stay out of the window, your config dir goes in"
+term_check '"sk-work-window" not in " ".join(a) and "sk-work-window" not in "".join(e.values())' "no key on the window's command line or in its environment"
+check 'e["ANTHROPIC_AUTH_TOKEN"] == "sk-work-window" and e["ORCH_LEAD"] == "deepseek@work" and e["ORCH_PROFILES"] == "claude=off" and a[-2:] == ["--resume", "a b"]' "the lead in the window runs on the project's key"
+contains "$out" "every model request of the new window's session goes to" "--window speaks of the new session, not of this one"
+out=$(FAKE_CLAUDE=ok ORCH_LEAD=deepseek ORCH_LEAD_MODEL=deepseek-flash ORCH_LEAD_ENV=ANTHROPIC_AUTH_TOKEN,ANTHROPIC_BASE_URL \
+      ANTHROPIC_AUTH_TOKEN=lead-token ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic term); expect_rc 0 $? "--window from a DeepSeek-led session"
+term_done || bad "the window of a DeepSeek-led session never finished"
+term_check 'not [k for k in e if k.startswith(("ANTHROPIC_", "ORCH_LEAD"))]' "a lead's endpoint, token and marks stay out of the window"
+check 'e["ANTHROPIC_AUTH_TOKEN"] == "sk-work-window"' "…and the lead there still runs on the project's key"
+out=$(FAKE_TERM=broken term); expect_rc 1 $? "a terminal that fails at once is reported"
+contains "$out" "the terminal exited with code 3" "…with its exit code"
+$ORCH profile use deepseek off >/dev/null
+out=$(term); expect_rc 1 $? "--window refuses while DeepSeek is off for the project"
+contains "$out" "PROFILE_OFF deepseek" "…with the reason in this session"
+[[ -f "$T/term.json" ]] && bad "a refused launch opened a window" || ok "a refused launch opens no window"
+out=$(env -u CLAUDECODE $ORCH launch deepseek --hold </dev/null 2>&1); expect_rc 1 $? "--hold keeps the launch's exit code"
+contains "$out" "PROFILE_OFF deepseek" "--hold prints the reason"
+contains "$out" "Press Enter to close this window" "--hold waits before the window closes"
+rm -f "$ORCH_HOME/profiles.json"; mv "$T/secrets.before" "$T/home/secrets.env"
+if ! command -v cygpath >/dev/null 2>&1 && [[ "$(uname)" != Darwin ]]; then      # WSL's terminal does not inherit the environment
+  printf '#!/bin/sh\ntouch "$FAKE_TERM_LOG"\n' > "$T/fakebin/wt.exe"; chmod +x "$T/fakebin/wt.exe"
+  rm -f "$T/term.json"
+  out=$(CLAUDECODE=1 WSL_DISTRO_NAME=D DEEPSEEK_API_KEY=sk-shell-only $ORCH launch deepseek --window 2>&1); expect_rc 1 $? "WSL: a key set only in the shell is refused"
+  contains "$out" "DEEPSEEK_API_KEY is set in this shell only" "…and the message says where to put it"
+  lacks "$out" "sk-shell-only" "…without the key"
+  [[ -f "$T/term.json" ]] && bad "WSL: a window opened without its key" || ok "WSL: no window without its key"
+  rm -f "$T/fakebin/wt.exe"
+  out=$(env -u DISPLAY -u WAYLAND_DISPLAY -u WSL_DISTRO_NAME CLAUDECODE=1 $ORCH launch deepseek --window --no-claude 2>&1); expect_rc 1 $? "no terminal to open"
+  contains "$out" "outside any Claude Code session: cd .* && orch launch deepseek --no-claude" "…gives the command to run by hand"
+  out=$(env -u DISPLAY -u WAYLAND_DISPLAY -u WSL_DISTRO_NAME $ORCH launch deepseek --window --dry-run 2>&1); expect_rc 0 $? "--window --dry-run without a terminal"
+  contains "$out" "Window: none" "…says there is none"
+fi
+out=$(ORCH_WORKER=x term); expect_rc 1 $? "an executor opens no lead window"
+$PY - "$PLUGIN/bin/orch" <<'PYEOF' && ok "terminals of WSL, macOS and Linux: quoting, ORCH_TERMINAL, none at all" || bad "window_command"
+import importlib.machinery, importlib.util, os, re, shlex, sys
+from unittest import mock
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("orch_window", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader)); loader.exec_module(m)
+args = ["/usr/bin/python3", "/plug in/orch", "launch", "deepseek", "--hold", "--", "say \"hi\"; it's \\ ok"]
+base = {"PATH": "/a dir:/c", "ORCH_HOME": "/h", "DEEPSEEK_API_KEY": "sk-never", "ANTHROPIC_AUTH_TOKEN": "sk-never",
+        "ORCH_X_TOKEN": "sk-never", "ORCH_LEAD": "deepseek", "ORCH_DEEPSEEK_BASE_URL": "https://h/x"}
+plain = ["env", "PATH=/a dir:/c", "ORCH_DEEPSEEK_BASE_URL=https://h/x", "ORCH_HOME=/h"] + args
+
+def command(platform, found, **env):
+    with mock.patch.dict(os.environ, dict(base, **env), clear=True), mock.patch.object(m, "IS_WINDOWS", platform == "win32"), \
+            mock.patch.object(sys, "platform", platform), \
+            mock.patch("shutil.which", lambda name, *a, **k: "/bin/" + name if name in found else None):
+        return m.window_command(args, "/my proj")
+
+cmd, _, inherits = command("linux", ("wt.exe",), WSL_DISTRO_NAME="D")
+assert not inherits
+assert cmd[:8] == ["/bin/wt.exe", "-w", "new", "wsl.exe", "-d", "D", "--cd", "/my proj"], cmd
+assert [x.replace("\\;", ";") for x in cmd[9:]] == plain and not [x for x in cmd if ";" in x.replace("\\;", "")], cmd
+cmd, _, inherits = command("darwin", ("osascript",))
+assert not inherits
+script = re.sub(r"\\(.)", r"\1", cmd[2].split('do script "', 1)[1][:-1])      # as AppleScript reads the string
+assert shlex.split(script) == ["cd", "/my proj", "&&"] + plain, script
+cmd, _, inherits = command("linux", ("x-terminal-emulator",), DISPLAY=":0")
+assert inherits
+assert cmd == ["x-terminal-emulator", "-e"] + plain, cmd
+assert command("linux", ("x-terminal-emulator",)) is None            # no display
+cmd, _, _ = command("linux", (), ORCH_TERMINAL="kitty --title 'my lead' --")
+assert cmd == ["kitty", "--title", "my lead", "--"] + args, cmd
+cmd, options, _ = command("win32", ())
+assert cmd == args and options == {"creationflags": 0x10}, (cmd, options)
+PYEOF
 out=$(ORCH_LEAD=deepseek ORCH_LEAD_MODEL=deepseek-v4-pro ORCH_PROFILES=claude=off $ORCH status)
 contains "$out" "Lead: DeepSeek · DeepSeek V4 Pro .*Claude: off" "status tells a non-Claude lead who it is"
 out=$(echo '{}' | ORCH_LEAD=deepseek ORCH_LEAD_MODEL=deepseek-v4-pro $ORCH hook session-start)

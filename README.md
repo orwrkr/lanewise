@@ -71,8 +71,9 @@ In `orch doctor`, `✔` is fine, `·` is optional and not set up, `✘` is a pro
 | `/lanewise:manual` | the manual task pool: "AG-0004 to Antigravity" |
 | `/lanewise:profile …` | "no DeepSeek in this project", "Codex on the second account" |
 | `/lanewise:usage` | who did what and how many tokens it took |
+| `/lanewise:lead` | a new terminal window where DeepSeek leads, on this project's key |
 
-All eight commands, including `/lanewise:quota`, `/lanewise:done` and `/lanewise:away`:
+All nine commands, including `/lanewise:quota`, `/lanewise:done` and `/lanewise:away`:
 [plugin documentation](plugins/lanewise/README.md#usage).
 
 ## Documentation

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.43.0
+
+- **`orch launch deepseek --window` and `/lanewise:lead`: a DeepSeek-led session in a new terminal window.** A lead
+  session could only be started by hand in a terminal; inside a Claude Code session `orch launch` refused. `--window`
+  works there too: it makes the usual checks (the project's profile and key, availability, the spend limit), so a
+  refusal shows in the session, then opens a terminal in the project folder that runs the launch.
+  - The key is the project's own, as before, and the new window resolves it itself: it is never on a command line.
+    Under WSL and on macOS the new terminal does not inherit the shell's environment, so a key that is only exported
+    there, not in `secrets.env`, is refused before a window opens.
+  - The current session's `CLAUDE*` variables, and a DeepSeek lead's endpoint and token, do not reach the window.
+  - Windows opens the default terminal, WSL Windows Terminal, macOS Terminal, Linux `x-terminal-emulator`;
+    `ORCH_TERMINAL` names another command. With none to open, `orch` prints the command to run by hand.
+  - On a failure the window stays open until Enter, so the reason can be read.
+
 ## 0.42.0
 
 - **The week is projected from the last 7 days, across its reset.** The weekly pace used only the current week's own

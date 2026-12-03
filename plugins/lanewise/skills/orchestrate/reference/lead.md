@@ -6,6 +6,7 @@ Use it when Claude limits are exhausted, to save Claude quota, or for a setup wi
 
 ```bash
 orch launch deepseek [--profile P] [--model M] [--no-claude] [--use PROVIDER=PROFILE]... [-- <claude args>]
+orch launch deepseek --window …     # the same in a new terminal window; the only one that starts a lead from a session
 orch launch deepseek --dry-run      # print the command and the environment (key masked), start nothing
 ```
 
@@ -17,6 +18,15 @@ fast model, every subagent on M. The DeepSeek key comes from the profile (`orch 
 `--no-claude` and `--use` are session-wide profile choices (`ORCH_PROFILES=claude=off,codex=work`): they win over
 directory bindings and defaults, including the lead itself and the Claude lane. `--profile` on `launch` or a
 single `run` is stronger. `--use deepseek=off` refuses to launch; an unknown profile is an error.
+
+`--window` (`/lanewise:lead`) is for the operator's direct request only: it opens a session that spends the DeepSeek
+balance. It makes every check of a launch here, then opens a terminal in the project folder that runs the launch
+again with `--hold`: there the key is read anew, and on a failure the window waits for Enter. The window gets none
+of this session's `CLAUDE*` variables (only `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_GIT_BASH_PATH`) or lead variables.
+Terminals that do not inherit the environment (WSL, macOS) get `PATH`, `CLAUDE_CONFIG_DIR`, `API_TIMEOUT_MS` and the
+`ORCH_*` settings on the command line, never a key: a key that is only exported in the shell, or differs from
+`secrets.env`, is refused there. `ORCH_TERMINAL` (a command the launch is appended to, such as
+`x-terminal-emulator -e`) replaces the platform's terminal. The new session starts its own conversation.
 
 ## A session started by hand (detected)
 

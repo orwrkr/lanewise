@@ -1,6 +1,28 @@
 # Changelog
 
-## 0.44.0
+## 0.45.0
+
+Follow-ups to `orch activity` from a first real check against a session's hand-kept idle log.
+
+- **`orch activity fix HH:MM-HH:MM work|idle`: the operator's correction of a past span.** When the operator says a
+  wait was not idle (they were reading the session's output, or name the time their own work on the answer began), the
+  span counts as work, marked as the operator's time in the report and `"operator": true` in `--json`, with their
+  words (`--reason`). `--day` and `--session` (an id or its start) reach another day or session; a later correction
+  wins over an earlier one; the time a session did not run stays as it was. The guide tells the model to record it.
+- **A wait while a background task works is work, also within a turn:** a permission prompt or a question dialog
+  open while a CI run goes on in the background no longer counts as idle.
+- **`orch activity mark work` without a task lasts:** the background tasks running at the mark count as work across
+  turns, until they end or a later mark. Before, it held only until the next turn, so a script that waited for memory
+  and then ran the suite showed its run as idle after any turn. With no task running it switches the wait open then,
+  as before.
+- **The transcript estimate** (sessions with no activity lines):
+  - a call's permission decision, which transcripts have carried since Claude Code 2.1.325, settles a long call: one
+    that needed no prompt (settings, auto mode) works, one the operator allowed at a prompt is the wait for their
+    answer. In two weeks of this machine's sessions the undecided time went from 24 hours to none;
+  - `/exit` ends the run, and other local commands (`/model`, `/usage`…) show the session still ran. Before, a
+    session that waited and was then closed with `/exit` showed that wait as not running;
+  - a transcript's `/exit` also ends a run whose SessionEnd line was lost.
+  The kept readings of large transcripts are read again once, since what they hold changed.
 
 - **`orch activity` and `/lanewise:activity`: each session's work and idle time.** The hooks now record, for every
   interactive session, when it works and when it only waits, and `orch activity` lists a day's work intervals and idle

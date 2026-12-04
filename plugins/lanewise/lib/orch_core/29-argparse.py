@@ -394,10 +394,18 @@ def build_parser():
     y = vs.add_parser("note", help="the reason of this session's wait: the one open now, or else the next one")
     y.add_argument("args", nargs="*", metavar="REASON")
     y.add_argument("--session", metavar="ID", default=argparse.SUPPRESS, help="another session (default: this one)")
-    y = vs.add_parser("mark", help="TASK wait|work: the class of a background task; without TASK, the class of "
-                                   "this session's wait from now until its next turn (for a script that waits, then works)")
+    y = vs.add_parser("mark", help="TASK wait|work: the class of a background task; without TASK, the class of the "
+                                   "background tasks running now, until they end or the next mark (for a script that "
+                                   "waits, then works)")
     y.add_argument("args", nargs="+", metavar="ARG")
     y.add_argument("--session", metavar="ID", default=argparse.SUPPRESS, help="another session (default: this one)")
+    y = vs.add_parser("fix", help="HH:MM[:SS]-HH:MM[:SS] work|idle: the operator's correction of a past span of this "
+                                  "session (\"I was reading its output, it was not idle\"), marked as theirs")
+    y.add_argument("args", nargs="+", metavar="ARG")
+    y.add_argument("--day", metavar="YYYY-MM-DD", default=argparse.SUPPRESS, help="the day of the span (default: today)")
+    y.add_argument("--reason", metavar="TEXT", help="the operator's words, shown with the span")
+    y.add_argument("--session", metavar="ID", default=argparse.SUPPRESS,
+                   help="another session: an id or its start, as the report shows it (default: this one)")
     v.set_defaults(fn=cmd_activity)
 
     x = sub.add_parser("guide", help="reference parts of the orchestrate skill (manual, profiles, quota, …)")

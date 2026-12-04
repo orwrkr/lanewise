@@ -14,7 +14,8 @@ counts while the session waits, and by what (its type, its words or the default)
 
 **A task that first waits, then works** (waits for free memory, then runs the suite): start it as waiting, and have
 the script run `orch activity mark work` when the work begins (and `orch activity mark wait` if it waits again). Without
-a task id the mark switches this session's current wait, from that moment until the next turn.
+a task id the mark sets the class of the background tasks running at that moment, across turns, until they end or a
+later mark; with none running, it switches only the wait open then, until the next turn.
 
 **A foreground command that only waits** counts as idle when its description starts with "Wait"/"Sleep"/"Poll" and names
 what it waits for: free memory, a limit or its reset, the operator ("Wait for 9 GB of free memory for the CI"). Name a
@@ -23,10 +24,17 @@ command that does work as work ("Run the suite").
 **Reasons (optional).** `orch activity note "<what the session waits for>"` attaches a reason to the wait that is open
 now, or else to the next one. Use it for a wait whose cause the report could not know (the operator's signal on X).
 
+**The operator's corrections.** When the operator says a past wait was not idle (they were reading the session's
+output, thinking, gathering what to answer, or name the time their own work on the answer began), record it:
+`orch activity fix HH:MM-HH:MM work --reason "<their words>"` (`--day YYYY-MM-DD` for another day, `--session ID` for
+another session; `idle` for the reverse). It counts as work, marked as the operator's time; ask for the span if they
+did not give it.
+
 **The report.** `orch activity` (today, this project): every work and idle interval, what each wait was for, the sums,
 the time the session did not run, and a check that they add up to the day (24 hours; 23 or 25 when the clocks
 change). `--day`, `--since`/`--until`, `--days N`, `--session ID`, `--project PATH`, `--under PATH`, `--totals`,
 `--json`. A session without hook lines (older, or before the plugin was updated) is estimated from its transcript and
-marked so; there a long foreground command is "undecided": a transcript cannot tell a permission prompt from the
-command running. `orch usage --daily` adds the sums for its days next to the tokens: each session's own work and idle
+marked so; there a call the operator allowed at a prompt is idle, one that needed no prompt works, `/exit` ends the
+run, and only a long call whose entry does not say how it was allowed is "undecided". A wait while a background task
+works is work, within a turn too. `orch usage --daily` adds the sums for its days next to the tokens: each session's own work and idle
 time added up, and all sessions together.

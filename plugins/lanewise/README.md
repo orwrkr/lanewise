@@ -476,20 +476,28 @@ The hooks record, for every interactive session, when it works and when it only 
   while it runs: turns, tool calls and background tasks that work (a test or CI run, an executor, a subagent). **Not
   running** is the time with no Claude Code process for the session. The three add up to the day: 24 hours, 23 or 25
   on the day the clocks change; a day still in progress adds up to the time so far.
+- A wait while a background task works is work, also within a turn: a permission prompt or a question dialog open
+  while a CI run goes on in the background.
 - A permission prompt is seen through the Notification hook, which Claude Code runs 6 seconds into a prompt still
   open, so a prompt answered sooner counts as work. There is no PermissionRequest hook: Claude Code would hold every
   prompt until such a hook ended, and count it as one that may answer the prompt.
 - A background task counts by its type (a subagent works, a monitor waits) or by the words of its description (one
   that waits for free memory or a limit waits; a test, CI, build or executor run works). When one starts, the hook
-  tells the model how it counts, and `orch activity mark <task> wait|work` corrects it; a script that waits and then
-  works runs `orch activity mark work` when the work begins (`orch guide activity`).
+  tells the model how it counts, and `orch activity mark <task> wait|work` corrects it. A script that waits and then
+  works runs `orch activity mark work` when the work begins: the background tasks running then count as work, across
+  turns, until they end or a later mark (`orch guide activity`).
 - `orch activity note "<reason>"` adds a reason to a wait; the totals never depend on it.
+- `orch activity fix HH:MM-HH:MM work|idle [--day YYYY-MM-DD] [--reason TEXT]` is your correction of a past span:
+  you were reading the session's output, so it was not idle. The report applies it over what the hooks recorded and
+  marks it as yours ("the operator's time"; `"operator": true` in `--json`); a later correction wins over an earlier
+  one, and the time the session did not run stays as it was.
 - Each session's waits and work are its own; with several sessions, the last line joins them.
 - Options: `--day YYYY-MM-DD`, `--since`/`--until`, `--days N`, `--session ID`, `--project PATH`, `--under PATH`
   (every project in a folder), `--totals` (sums only), `--json`.
-- A session with no activity lines (from before this version) is estimated from its Claude Code transcript and marked
-  so. There a long foreground command is shown as undecided: a transcript does not tell a permission prompt from a
-  running command.
+- A session with no activity lines (from before 0.44.0) is estimated from its Claude Code transcript and marked so.
+  There a call you allowed at a permission prompt counts as the wait for your answer, a call that needed no prompt
+  works, and `/exit` ends the run. Only a long foreground command whose transcript entry does not say how it was
+  allowed (an older Claude Code) is shown as undecided.
 - `orch usage --daily` adds these sums for its days next to the tokens ([Daily totals](#usage-log-who-did-what-and-how-much-it-spent)).
 - A long session's transcript runs to hundreds of megabytes. What a report read from one of 1 MB or more is kept in
   `~/.lanewise/activity/transcripts/`, so the next report reads only the lines added since; a transcript that changed
@@ -543,7 +551,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/claude_usage.json` | the Claude subscription's last known window usage and its recent history, for the budget mode (`orch budget`) |
 | `~/.lanewise/codex_usage.json` | the Codex account's last known limits, per `CODEX_HOME` (the `Codex subscription:` line) |
 | `~/.lanewise/session_tokens/<session>.json` | one session's offsets, token totals, `paid_via` (subscription or API) and daily buckets; after a day quiet, hooks/reports fold it and remove it only after the daily store update succeeds |
-| `~/.lanewise/activity/<session>.jsonl` | each session's activity record for `orch activity`: per hook event its time and kind, the kind of a turn's start (operator, background task, another session), the tool name and duration of a call, the running background tasks' ids, types, classes and descriptions (cut to 80 characters), and your reasons; never a prompt, a command or a reply; removed 60 days after its last line |
+| `~/.lanewise/activity/<session>.jsonl` | each session's activity record for `orch activity`: per hook event its time and kind, the kind of a turn's start (operator, background task, another session), the tool name and duration of a call, the running background tasks' ids, types, classes and descriptions (cut to 80 characters), your reasons and your corrections (`orch activity fix`: a span, a class, your words); never a prompt, a command or a reply; removed 60 days after its last line |
 | `~/.lanewise/activity/transcripts/<session>.json` | what `orch activity` read from a session transcript of 1 MB or more, so the next report reads only the lines added since: the same kinds of events, the session's title and working folder, the bytes where the reading stopped; never a command; removed 60 days after its last update |
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |

@@ -140,7 +140,8 @@ while it is exhausted: `orch profile show` already shows the effective profile, 
 - Final report to the operator: what was done, by whom (slot), what was verified, what's left — no retelling of
   the process.
 - "How much did we spend / who did what" → `orch usage` (`orch guide usage`).
-- "How long did the session work or wait" → `orch activity`; a background task's class notice → `orch guide activity`.
+- "How long did the session work or wait" → `orch activity`; a background task's class notice, or the operator says a
+  past wait was not idle (`orch activity fix`) → `orch guide activity`.
 
 ## Never
 

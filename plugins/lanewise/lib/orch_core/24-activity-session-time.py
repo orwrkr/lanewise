@@ -8,8 +8,9 @@
 #   work        — everything else while it runs: turns, tool calls, background work (a test or CI run, a subagent);
 #   not running — no Claude Code process for the session: between SessionEnd and a resume, outside its life;
 # the three add up to 24 hours a day. The transcript refines the lines while it exists (the exact start of a turn a
-# background task's report began, a question dialog, the end of a background task); a session with no lines at all is
-# estimated from its transcript alone, and the report says so.
+# background task's report began, a question dialog, the end of a background task, /exit); a session with no lines at
+# all is estimated from its transcript alone, and the report says so. The operator's corrections of past spans
+# (`orch activity fix`) are lines too, applied last over the intervals and marked as theirs.
 # One writer per session, so no lock: a line is one small append, written before the hook does anything else, since
 # Claude Code cancels a hook that runs past its timeout. A file goes ACTIVITY_KEEP_DAYS after its last line.
 # Subagents' tool calls come through the same hooks, marked "sub": they are background work. A permission prompt
@@ -22,10 +23,11 @@
 ACTIVITY_DIR = ORCH_HOME / "activity"
 ACTIVITY_TR_DIR = ACTIVITY_DIR / "transcripts"
 ACTIVITY_TR_CACHE_BYTES = 1 << 20  # a smaller transcript is read whole each time: a few milliseconds
-ACTIVITY_TR_VERSION = 1            # raise it when what activity_transcript gives changes (activity_task_class too)
+ACTIVITY_TR_VERSION = 2            # raise it when what activity_transcript gives changes (activity_task_class too)
 ACTIVITY_TR_MARKERS = tuple(m.encode() for m in ('"origin"', '"tool_use"', '"tool_result"', "turn_duration",
                                                   "SessionStart:", "scheduled_task_fire", '"ai-title"',
-                                                  "interrupted by user"))
+                                                  "interrupted by user", "<command-name>"))
+ACTIVITY_EXIT_COMMANDS = ("exit", "quit")   # local commands that end the session's process
 ACTIVITY_KEEP_DAYS = 60
 ACTIVITY_DESC_CHARS = 80
 ACTIVITY_REASON_CHARS = 200
@@ -60,7 +62,9 @@ ACTIVITY_WAIT_WORDS = re.compile(r"\b(?:wait(?:s|ing)?|wakes?|wake-?up|watch(?:e
 ACTIVITY_KIND_LABEL = {"operator": "waiting for the operator", "perm": "permission prompt",
                        "dialog": "question dialog", "task": "waiting task", "timer": "scheduled wake-up",
                        "limit": "limit or its reset", "error": "API error", "peer": "message from another session",
-                       "command": "waiting command", "turn": "turn", "bg": "background work", "unsure": "tool call, or a permission prompt"}
+                       "command": "waiting command", "turn": "turn", "bg": "background work", "unsure": "tool call, or a permission prompt",
+                       "optime": "the operator's time", "opidle": "idle by the operator's word"}
+ACTIVITY_FIX_KIND = {"work": "optime", "idle": "opidle"}   # an interval the operator corrected (orch activity fix)
 
 
 def activity_path(sid):
@@ -75,15 +79,16 @@ def activity_enabled():
         and not (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").startswith("sdk")
 
 
-def activity_append(sid, rec):
-    """Append one line; a new file starts with the session's project and Claude Code's process id. Never raises."""
+def activity_append(sid, rec, first=True):
+    """Append one line; a new file starts with the session's project and Claude Code's process id (not with
+    first=False: a line about another session's past, which may belong to another project). Never raises."""
     path = activity_path(sid)
     if path is None:
         return False
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
-            if f.tell() == 0:
+            if f.tell() == 0 and first:
                 try:
                     rec["project"] = canon_path(project_root(project_dir()))
                 except Exception:
@@ -268,8 +273,9 @@ def activity_time(s):
 
 def activity_read(path):
     """(events, meta) of an activity file: events sorted by time (file order within the same moment); meta holds the
-    project and process id of its first line."""
-    events, meta = [], {}
+    project and process id of its first line, and the operator's corrections (`fixes`, in the order written), which
+    are no events: they change the intervals made from them."""
+    events, meta = [], {"fixes": []}
     try:
         with Path(path).open(encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f):
@@ -281,6 +287,11 @@ def activity_read(path):
                     continue
                 t = activity_time(rec.get("t"))
                 if t is None or not rec.get("e"):
+                    continue
+                if rec["e"] == "fix":
+                    s, e = activity_time(rec.get("s")), activity_time(rec.get("until"))
+                    if s and e and e > s and rec.get("cls") in ACTIVITY_FIX_KIND:
+                        meta["fixes"].append({"s": s, "e": e, "cls": rec["cls"], "reason": rec.get("reason")})
                     continue
                 if rec.get("project") and "project" not in meta:
                     meta["project"] = rec["project"]
@@ -415,8 +426,21 @@ def activity_tr_read(fh, st):
         if isinstance(content, str) and content.startswith("[Request interrupted by user"):
             add(t, "interrupt")
             continue
+        if isinstance(content, str):
+            # a local command the operator typed (/exit, /model, /usage…): /exit ends the process, the rest show it ran
+            m = re.match(r"\s*<command-name>/?([A-Za-z0-9:_-]+)</command-name>", content)
+            if m:
+                if m.group(1) in ACTIVITY_EXIT_COMMANDS:
+                    add(t, "end", why="exit")
+                else:
+                    add(t, "local")
+            continue
         if not isinstance(content, list):
             continue
+        # whether the operator answered a permission prompt for the call (seen from Claude Code 2.1.325 on): "config"
+        # means the settings or the auto mode let it run with no prompt
+        pd = ev.get("permissionDecision") if isinstance(ev.get("permissionDecision"), dict) else {}
+        asked = str(pd.get("source") or "")
         for c in content:
             if not isinstance(c, dict):
                 continue
@@ -440,15 +464,18 @@ def activity_tr_read(fh, st):
             elif name in ("Agent", "Task") and inp.get("run_in_background"):
                 m = re.search(r"agentId:\s*([A-Za-z0-9_-]+)", body[:2000])
                 bg = (m.group(1), "subagent") if m else None
+            kw = {"asked": True} if asked.startswith("user") and name not in ACTIVITY_DIALOG_TOOLS else {}
             if bg:
                 cls = inp["cls"][bg[1]] if bg[1] in inp["cls"] else activity_task_class(bg[1], inp["desc"])
                 running[bg[0]] = (bg[1], inp["desc"], cls[0], cls[1])
-                add(t, "tool", tool=name, ms=ms)
+                if cls[0]:
+                    kw["bg"] = {"id": bg[0], "type": bg[1], "cls": cls[0], "by": cls[1], "desc": inp["desc"]}
+                add(t, "tool", tool=name, ms=ms, **kw)
             elif name in ACTIVITY_SHELL_TOOLS and ms >= ACTIVITY_WAIT_COMMAND_SECONDS * 1000 and inp["waits"]:
-                add(t, "tool", tool=name, ms=ms, wait=inp["desc"] or "command")
+                add(t, "tool", tool=name, ms=ms, wait=inp["desc"] or "command", **kw)
             else:
-                add(t, "tool", tool=name, ms=ms,
-                    unsure=ms >= ACTIVITY_UNSURE_SECONDS * 1000 and name not in ACTIVITY_DIALOG_TOOLS)
+                add(t, "tool", tool=name, ms=ms, unsure=ms >= ACTIVITY_UNSURE_SECONDS * 1000 and not asked and
+                    name not in ACTIVITY_DIALOG_TOOLS, **kw)
 
 
 def activity_tr_cache(path):
@@ -569,17 +596,20 @@ def activity_pid_alive(pid, started=None):
 
 def activity_intervals(events, alive_until=None):
     """[{s, e, cls, kind, detail, reason}] of one session from its events, cls one of work, idle, unsure; the time
-    between them is not running. A turn is work from its start to its Stop; a permission prompt or a question dialog
-    inside it is idle until the next event of the session; after a Stop the session waits: as work while a background
-    task that works runs, else idle. With no SessionEnd the last running span ends at the last event, or at
-    `alive_until` when the session is known to run still."""
+    between them is not running. A turn is work from its start to its Stop; a permission prompt, a question dialog or
+    a command that only waits inside it is idle until the next event of the session; after a Stop the session waits.
+    A wait is work while a background task that works runs, else idle. With no SessionEnd the last running span ends
+    at the last event, or at `alive_until` when the session is known to run still.
+    The background tasks: those of the latest Stop, the ones started since and not ended. `mark TASK` sets a task's
+    class for its whole life; `mark` alone sets the class of the tasks running at that moment, until a later mark (with
+    none running, it switches only the wait open then, until the next turn)."""
     out = []
     overrides = {}
     for ev in events:
         if ev.get("e") == "mark" and ev.get("task") and ev.get("cls") in ("work", "wait"):
             overrides[str(ev["task"])] = ev["cls"]
     st = {"cur": None, "state": None, "perm": None, "reason": None, "tasks": {}, "last": None, "crons": 0,
-          "floor": None, "fail": None}
+          "floor": None, "fail": None, "held": None, "sticky": {}}
 
     def close(t):
         cur = st["cur"]
@@ -590,12 +620,47 @@ def activity_intervals(events, alive_until=None):
 
     def open_(t, cls, kind, detail=None):
         close(t)
+        st["held"] = None
         if st["floor"] is not None and t < st["floor"]:
             t = st["floor"]                   # never back over a closed interval
         reason = None
         if cls == "idle" and st["reason"]:
             reason, st["reason"] = st["reason"], None
         st["cur"] = {"s": t, "cls": cls, "kind": kind, "detail": detail, "reason": reason}
+
+    def hold(t, kind, detail=None):
+        """A wait inside a turn (a permission prompt, a question dialog, a command that only waits, an undecided call):
+        work while a background task that works runs, else idle (undecided for an undecided call)."""
+        work = names("work")
+        if work:
+            open_(t, "work", "bg", "; ".join(work))
+        else:
+            open_(t, "unsure" if kind == "unsure" else "idle", kind, detail)
+        st["held"] = (kind, detail)
+
+    def names(cls):
+        """The running background tasks of a class, as the report names them."""
+        return ["%s (marked as %s)" % (d, "work" if cls == "work" else "waiting") if tid in st["sticky"] else d
+                for tid, (d, c) in st["tasks"].items() if c == cls]
+
+    def add_task(task):
+        """A background task from a Stop's list or a start: (id, (name, class)), or None for one not counted."""
+        if not isinstance(task, dict) or not task.get("id"):
+            return None
+        tid = str(task["id"])
+        cls = st["sticky"].get(tid) or overrides.get(tid) or task.get("cls")
+        return (tid, (("%s %s" % (tid, task.get("desc") or "")).strip(), cls)) if cls in ("work", "wait") else None
+
+    def recheck(t):
+        """The background tasks or their classes changed: a wait open now becomes work, or stops being work."""
+        cur = st["cur"]
+        work = any(c == "work" for _, c in st["tasks"].values())
+        if cur is None or (cur["cls"] == "work") == work:
+            return
+        if st["held"]:
+            hold(t, *st["held"])
+        elif st["state"] == "wait" and cur["kind"] not in ("perm", "dialog"):
+            wait_class(t)
 
     def begin(t, busy):
         st["state"], st["perm"], st["tasks"], st["fail"] = ("busy" if busy else "wait"), None, {}, None
@@ -604,8 +669,7 @@ def activity_intervals(events, alive_until=None):
     def wait_class(t):
         """Open the wait that follows a Stop, from the background tasks still running: work while one works, even
         after a turn that a limit ended."""
-        work = [d for d, c in st["tasks"].values() if c == "work"]
-        waiting = [d for d, c in st["tasks"].values() if c == "wait"]
+        work, waiting = names("work"), names("wait")
         if work:
             open_(t, "work", "bg", "; ".join(work))
         elif st["fail"]:
@@ -626,7 +690,20 @@ def activity_intervals(events, alive_until=None):
                     cur["reason"] = ev.get("text")
                 else:
                     st["reason"] = ev.get("text")
-            elif not ev.get("task") and st["state"] == "wait" and st["cur"]:
+            elif ev.get("cls") not in ("work", "wait"):
+                pass
+            elif ev.get("task"):
+                tid = str(ev["task"])
+                st["sticky"].pop(tid, None)   # a later mark of the session no longer holds for it
+                if tid in st["tasks"]:
+                    st["tasks"][tid] = (st["tasks"][tid][0], ev["cls"])
+                    recheck(t)
+            elif st["tasks"] and st["state"] is not None:
+                for tid, (desc, _) in list(st["tasks"].items()):
+                    st["sticky"][tid] = ev["cls"]
+                    st["tasks"][tid] = (desc, ev["cls"])
+                recheck(t)
+            elif st["state"] == "wait" and st["cur"]:      # no background task known: the wait open now
                 if ev.get("cls") == "work" and st["cur"]["cls"] == "idle":
                     open_(t, "work", "bg", "marked as work")
                 elif ev.get("cls") == "wait" and st["cur"]["cls"] == "work":
@@ -661,13 +738,8 @@ def activity_intervals(events, alive_until=None):
             close(t)
             st["perm"] = None
             st["crons"] = int(ev.get("crons") or 0)
-            tasks = {}
-            for task in ev.get("bg") or []:
-                if isinstance(task, dict) and task.get("id"):
-                    cls = overrides.get(str(task["id"])) or task.get("cls")
-                    if cls in ("work", "wait"):
-                        tasks[str(task["id"])] = ("%s %s" % (task["id"], task.get("desc") or "")).strip(), cls
-            st["tasks"], st["state"] = tasks, "wait"
+            st["tasks"] = dict(x for x in map(add_task, ev.get("bg") or []) if x)   # the Stop knows them all
+            st["state"] = "wait"
             if e == "stopfail":
                 err = str(ev.get("err") or "")
                 st["fail"] = ("limit" if "rate" in err or "limit" in err else "error", err or None)
@@ -675,11 +747,12 @@ def activity_intervals(events, alive_until=None):
                 st["fail"] = None
             wait_class(t)
         elif e == "taskend":
-            if st["state"] == "wait" and str(ev.get("task")) in st["tasks"]:
+            if st["state"] is not None and str(ev.get("task")) in st["tasks"]:
                 st["tasks"].pop(str(ev.get("task")))
-                cur = st["cur"]
-                if cur and cur["cls"] == "work" and not any(c == "work" for _, c in st["tasks"].values()):
-                    wait_class(t)
+                recheck(t)
+        elif e == "local":                     # a local command: the session runs
+            if st["state"] is None:
+                begin(t, False)
         elif e in ("perm", "notice"):
             sub = bool(ev.get("sub")) or ev.get("type") == "worker_permission_prompt"
             if e == "notice":
@@ -709,7 +782,7 @@ def activity_intervals(events, alive_until=None):
                     open_(start, "work", "turn")
             if st["cur"]:
                 start = max(start, st["cur"]["s"])
-            open_(start, "idle", kind, ev.get("tool") or None)
+            hold(start, kind, ev.get("tool") or None)
             st["perm"] = {"t": start, "tool": ev.get("tool"), "back": back}
         elif e == "tool":
             ms = ev.get("ms") if isinstance(ev.get("ms"), (int, float)) else 0
@@ -732,7 +805,7 @@ def activity_intervals(events, alive_until=None):
                     if cur and cur["cls"] == "idle" and t > s0:
                         kind, detail = cur["kind"], cur["detail"]
                         open_(s0, "work", "bg" if p["back"] or sub else "turn", "a subagent" if sub else None)
-                        open_(t, "idle", kind, detail)
+                        hold(t, kind, detail)
                     st["last"] = t
                     continue
                 st["perm"] = None
@@ -751,16 +824,22 @@ def activity_intervals(events, alive_until=None):
                 open_(max(start, st["cur"]["s"]) if st["cur"] else start, "work", "turn")
             elif ev.get("tool") in ACTIVITY_DIALOG_TOOLS and ms >= 1000:
                 s0 = max(start, st["cur"]["s"]) if st["cur"] else start
-                open_(s0, "idle", "dialog", ev.get("tool"))
+                hold(s0, "dialog", ev.get("tool"))
                 open_(t, "work", "turn")
-            if ev.get("wait") and st["cur"] and st["state"] == "busy":
-                s0 = max(start, st["cur"]["s"])
-                open_(s0, "idle", "command", ev["wait"] if ev["wait"] != "command" else None)
+            if ev.get("asked") and st["cur"] and st["state"] == "busy":
+                # the operator answered a permission prompt (transcript): the call is the wait for the answer, its
+                # run after the answer not told apart (usually seconds)
+                hold(max(start, st["cur"]["s"]), "perm", ev.get("tool") or None)
+                open_(t, "work", "turn")
+            elif ev.get("wait") and st["cur"] and st["state"] == "busy":
+                hold(max(start, st["cur"]["s"]), "command", ev["wait"] if ev["wait"] != "command" else None)
                 open_(t, "work", "turn")
             elif ev.get("unsure") and st["cur"]:
-                s0 = max(start, st["cur"]["s"])
-                open_(s0, "unsure", "unsure", ev.get("tool") or None)
+                hold(max(start, st["cur"]["s"]), "unsure", ev.get("tool") or None)
                 open_(t, "work", "turn")
+            launched = add_task(ev.get("bg")) if st["state"] is not None and not sub else None
+            if launched:
+                st["tasks"][launched[0]] = launched[1]
         st["last"] = t
     if st["state"] is not None:
         end = st["last"]
@@ -776,7 +855,8 @@ def activity_merge(intervals):
     out = []
     for iv in sorted(intervals, key=lambda x: x["s"]):
         if out and out[-1]["e"] >= iv["s"] and out[-1]["cls"] == iv["cls"] and out[-1]["kind"] == iv["kind"] \
-                and out[-1]["detail"] == iv["detail"] and not (out[-1]["reason"] and iv["reason"]):
+                and out[-1]["detail"] == iv["detail"] and \
+                (not (out[-1]["reason"] and iv["reason"]) or out[-1]["reason"] == iv["reason"]):
             out[-1]["e"] = max(out[-1]["e"], iv["e"])
             out[-1]["reason"] = out[-1]["reason"] or iv["reason"]
         else:
@@ -796,7 +876,7 @@ def activity_session(sid, path=None, transcript=None, now_t=None):
         first = events[0]["_t"]
         before = [ev for ev in tr_events if ev["_t"] < first]
         extra = [ev for ev in tr_events if ev["_t"] >= first and
-                 (ev["e"] in ("prompt", "taskend", "interrupt") or
+                 (ev["e"] in ("prompt", "taskend", "interrupt", "end") or     # end: /exit, if SessionEnd was lost
                   (ev["e"] in ("perm", "tool") and ev.get("tool") in ACTIVITY_DIALOG_TOOLS))]
         for ev in extra:
             ev.pop("unsure", None)
@@ -808,7 +888,7 @@ def activity_session(sid, path=None, transcript=None, now_t=None):
     else:
         stream = tr_events
         estimated_until = ACTIVITY_WHOLE if tr_events else None
-    intervals = activity_intervals(stream, alive_until=alive)
+    intervals = activity_fixed(activity_intervals(stream, alive_until=alive), meta.get("fixes"))
     project = meta.get("project")
     if not project and info.get("cwd"):
         try:
@@ -817,6 +897,26 @@ def activity_session(sid, path=None, transcript=None, now_t=None):
             project = canon_path(info["cwd"])
     return {"session": sid, "title": info.get("title"), "project": project, "estimated_until": estimated_until,
             "intervals": intervals}
+
+
+def activity_fixed(intervals, fixes):
+    """The intervals with the operator's corrections applied, the later over the earlier: where the session ran, a
+    fixed span takes the class the operator gave, marked as theirs; where it did not run, a correction changes
+    nothing (not running is a fact of the process, not a judgement)."""
+    for fx in fixes or []:
+        out = []
+        for iv in intervals:
+            if iv["e"] <= fx["s"] or iv["s"] >= fx["e"]:
+                out.append(iv)
+                continue
+            if iv["s"] < fx["s"]:
+                out.append(dict(iv, e=fx["s"]))
+            out.append(dict(iv, s=max(iv["s"], fx["s"]), e=min(iv["e"], fx["e"]), cls=fx["cls"],
+                            kind=ACTIVITY_FIX_KIND[fx["cls"]], detail=None, reason=fx.get("reason")))
+            if iv["e"] > fx["e"]:
+                out.append(dict(iv, s=fx["e"]))
+        intervals = activity_merge(out)
+    return intervals
 
 
 # ───────────── days, projects and the report ─────────────
@@ -982,7 +1082,7 @@ def activity_maybe_live(sid, path):
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and rec.get("e"):
+        if isinstance(rec, dict) and rec.get("e") and rec["e"] != "fix":     # a correction is written any time later
             if rec["e"] == "end":
                 return False
             break
@@ -1040,6 +1140,8 @@ def activity_iv_json(iv):
         out["detail"] = iv["detail"]
     if iv.get("reason"):
         out["reason"] = iv["reason"]
+    if iv["kind"] in ACTIVITY_FIX_KIND.values():
+        out["operator"] = True                # the operator's correction (orch activity fix)
     return out
 
 
@@ -1073,15 +1175,7 @@ def activity_report_day(day, rows, now_t, totals_only):
             if totals_only:
                 continue
             for iv in ivs:
-                what = ""
-                if cls == "idle":
-                    what = ACTIVITY_KIND_LABEL.get(iv["kind"], iv["kind"])
-                elif iv["kind"] == "bg":
-                    what = "background work"
-                elif cls == "unsure":
-                    what = ACTIVITY_KIND_LABEL["unsure"]
-                elif iv["kind"] == "turn":
-                    what = "turn"
+                what = ACTIVITY_KIND_LABEL.get(iv["kind"], iv["kind"])
                 if iv.get("detail") and iv["kind"] != "turn":
                     what += (": " if what else "") + activity_cut(iv["detail"], 90)
                 if iv.get("reason"):
@@ -1166,6 +1260,8 @@ def cmd_activity(a):
     action = getattr(a, "action", None)
     if action in ("note", "mark"):
         return cmd_activity_write(a)
+    if action == "fix":
+        return cmd_activity_fix(a)
     try:
         days = activity_days(a)
     except ValueError as ex:
@@ -1240,10 +1336,78 @@ def cmd_activity_write(a):
             rec["task"] = args[0]
             done = "Background task %s counts as %s." % (args[0], "work" if args[-1] == "work" else "waiting")
         else:
-            done = "From now until the next turn, the session's wait counts as %s." % (
-                "work" if args[-1] == "work" else "idle")
+            done = ("From now, the background tasks running now count as %s until they end or the next mark; with "
+                    "none running, the wait open now counts as %s until the next turn." % (
+                        "work" if args[-1] == "work" else "waiting", "work" if args[-1] == "work" else "idle"))
     if not activity_append(sid, rec):
         print("orch: could not write %s" % activity_path(sid), file=sys.stderr)
         return 1
     print(done)
+    return 0
+
+
+def cmd_activity_fix(a):
+    """`orch activity fix HH:MM[:SS]-HH:MM[:SS] work|idle`: the operator's correction of a past span of a session (the
+    operator was reading its output, so it was not idle; or the reverse). A line in the session's activity file; the
+    report applies it over what the hooks and the transcript give, marked as the operator's."""
+    args = list(a.args or [])
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})(?::(\d{2}))?\s*[-–]\s*(\d{1,2}):(\d{2})(?::(\d{2}))?", " ".join(args[:-1]))
+    if len(args) < 2 or args[-1] not in ACTIVITY_FIX_KIND or not m:
+        print("orch: activity fix HH:MM[:SS]-HH:MM[:SS] work|idle [--day YYYY-MM-DD] [--reason TEXT]", file=sys.stderr)
+        return 2
+    try:
+        day = dt.date.fromisoformat(a.day) if getattr(a, "day", None) else now().date()
+        hms = [int(x or 0) for x in m.groups()]
+        span = []
+        for h, mi, s in (hms[:3], hms[3:]):
+            if mi > 59 or s > 59 or h > 24 or (h == 24 and (mi or s)):
+                raise ValueError("no such time of day: %02d:%02d:%02d" % (h, mi, s))
+            span.append(dt.datetime.combine(day, dt.time(0)) + dt.timedelta(hours=h, minutes=mi, seconds=s))
+    except ValueError as ex:
+        print("orch: %s" % ex, file=sys.stderr)
+        return 2
+    s, e = (x.astimezone() for x in span)
+    if e <= s:
+        e += dt.timedelta(days=1)             # a span across midnight: 23:30-00:30
+    now_t = now()
+    if s >= now_t:
+        print("orch: %s is still ahead: a correction is of the past" % s.strftime("%Y-%m-%d %H:%M:%S"),
+              file=sys.stderr)
+        return 2
+    e = min(e, now_t)
+    target = getattr(a, "session", None) or session_id()
+    if not target:
+        print("orch: no Claude Code session here (CLAUDE_CODE_SESSION_ID is not set): give --session ID",
+              file=sys.stderr)
+        return 2
+    found = activity_sessions(sid=target)
+    found = [x for x in found if x[0] == target] or found      # an id, or the start of one (as the report shows it)
+    if len(found) != 1:
+        print("orch: %s" % ("no session %s" % target if not found else
+                            "%d sessions start with %s: give more of the id" % (len(found), target)), file=sys.stderr)
+        return 2
+    sid, ap, tp = found[0]
+    session = activity_session(sid, ap, tp, now_t)
+    ran = activity_clip(session["intervals"], s, e)
+    stamp = "%s–%s" % (s.strftime("%Y-%m-%d %H:%M:%S"), e.strftime("%H:%M:%S"))
+    if not ran:
+        print("orch: session %s did not run %s: nothing to correct" % (sid[:8], stamp), file=sys.stderr)
+        return 2
+    reason = activity_cut(getattr(a, "reason", None) or "", ACTIVITY_REASON_CHARS)
+    rec = {"t": activity_stamp(now_t), "e": "fix", "s": s.isoformat(timespec="seconds"),
+           "until": e.isoformat(timespec="seconds"), "cls": args[-1]}
+    if reason:
+        rec["reason"] = reason
+    if not activity_append(sid, rec, first=False):      # the session's project comes from its own lines or transcript
+        print("orch: could not write %s" % activity_path(sid), file=sys.stderr)
+        return 1
+    was = {}
+    for iv in ran:
+        c = {"unsure": "undecided"}.get(iv["cls"], iv["cls"])
+        was[c] = was.get(c, 0) + (iv["e"] - iv["s"]).total_seconds()
+    total = sum(was.values())
+    print("Session %s, %s: %s%s counts as %s, marked as %s (was %s)." % (
+        sid[:8], stamp, activity_dur(total), " of running time" if total < (e - s).total_seconds() - 1 else "",
+        args[-1], ACTIVITY_KIND_LABEL[ACTIVITY_FIX_KIND[args[-1]]],
+        ", ".join("%s %s" % (c, activity_dur(v)) for c, v in sorted(was.items()))))
     return 0

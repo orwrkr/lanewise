@@ -12,7 +12,8 @@ account, no server, no telemetry and no analytics, and nothing about you or your
   `ORCH_USAGE_LOG=0` turns off both the usage log and the daily totals.
 - `~/.lanewise/activity/`: each session's activity record, from which `orch activity` reports when it worked and
   when it waited: the time and kind of each hook event, the names and durations of tool calls, the running
-  background tasks' descriptions (cut to 80 characters) and the reasons the model notes. It holds no prompt, no
+  background tasks' descriptions (cut to 80 characters), the reasons the model notes and the operator's corrections
+  of past spans (`orch activity fix`: the span, work or idle, and the words given with it). It holds no prompt, no
   command and no reply, and a session's record is removed 60 days after its last line. `ORCH_ACTIVITY=0` turns it
   off. For a session transcript of 1 MB or more, `~/.lanewise/activity/transcripts/` keeps what the report read from
   it, so the next report reads only what was added: the same kinds of events, the session's title and working folder,

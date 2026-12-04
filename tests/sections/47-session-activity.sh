@@ -192,17 +192,17 @@ rows = [
 open(sys.argv[1], "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in rows))
 EOF
 out=$($ORCH activity --day 2025-10-07 --session sess-tr --json)
-$PY - "$out" <<'EOF' && ok "transcript alone: turns, a question dialog, background CI as work, a long command undecided" || bad "the transcript estimate is wrong"
+$PY - "$out" <<'EOF' && ok "transcript alone: turns, a question dialog while CI works is work, background CI as work, a long command undecided" || bad "the transcript estimate is wrong"
 import json, sys
 s = json.loads(sys.argv[1])["days"][0]["sessions"][0]
 hm = lambda x: (x["start"][11:19], x["end"][11:19])
 assert s["estimated"] and s["estimated_until"] is None and s["title"] == "A test session", s
 assert [hm(x) + (x["what"],) for x in s["work"]] == [
-    ("11:01:00", "11:03:00", "turn"), ("11:08:00", "11:10:00", "turn"), ("11:10:00", "11:20:00", "background work"),
+    ("11:01:00", "11:03:00", "turn"), ("11:03:00", "11:08:00", "background work"), ("11:08:00", "11:10:00", "turn"),
+    ("11:10:00", "11:20:00", "background work"),
     ("11:20:00", "11:25:00", "turn"), ("11:40:00", "11:41:00", "turn"), ("11:50:00", "11:52:00", "turn")], s["work"]
 assert [hm(x) + (x["waiting_for"],) for x in s["idle"]] == [
-    ("11:00:00", "11:01:00", "waiting for the operator"), ("11:03:00", "11:08:00", "question dialog"),
-    ("11:25:00", "11:40:00", "waiting for the operator")], s["idle"]
+    ("11:00:00", "11:01:00", "waiting for the operator"), ("11:25:00", "11:40:00", "waiting for the operator")], s["idle"]
 assert [hm(x) for x in s["undecided"]] == [("11:41:00", "11:50:00")], s["undecided"]
 t = s["totals"]
 assert t["work"] + t["idle"] + t["undecided"] + t["not_running"] == 86400, t
@@ -453,3 +453,156 @@ contains "$out" "Session time (orch activity): no session ran on these days." "u
 out=$(daily --project "$(native "$T/act-usage")" --provider claude --json)
 $PY -c "import json, sys; assert json.loads(sys.argv[1])['activity'] is None" "$out" \
   && ok "usage --daily: a provider filter leaves the session time out (it is not per provider)" || bad "session time with a filter"
+
+# transcripts: /exit ends a run, other local commands keep it; the permission decision of a call; a wait while
+# background work runs is work
+$PY - "$(native "$TCFG")" "$(native "$REPO")" "$(native "$AH")" <<'EOF' || bad "cannot write the local-command and permission fixtures"
+import datetime as dt, json, sys
+z = lambda h, m, s=0: dt.datetime(2025, 10, 12, h, m, s).astimezone().astimezone(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+cwd = sys.argv[2]
+start = lambda h, m, src: {"type": "attachment", "timestamp": z(h, m), "cwd": cwd, "attachment": {"type": "hook_success", "hookName": "SessionStart:" + src}}
+human = lambda h, m: {"type": "user", "timestamp": z(h, m), "origin": {"kind": "human"}, "message": {"content": "go"}}
+local = lambda h, m, name: {"type": "user", "timestamp": z(h, m), "message": {"content": "<command-name>/%s</command-name>\n            <command-message>%s</command-message>\n            <command-args></command-args>" % (name, name)}}
+done = lambda h, m: {"type": "system", "subtype": "turn_duration", "timestamp": z(h, m), "durationMs": 1}
+def call(i, h, m, h2, m2, desc, source=None, bg=False):
+    use = {"type": "assistant", "timestamp": z(h, m), "message": {"content": [{"type": "tool_use", "id": "c%d" % i, "name": "Bash",
+           "input": dict({"command": "x", "description": desc}, **({"run_in_background": True} if bg else {}))}]}}
+    res = {"type": "user", "timestamp": z(h2, m2), "message": {"content": [{"type": "tool_result", "tool_use_id": "c%d" % i,
+           "content": "Command running in background with ID: bp%d." % i if bg else "ok"}]}}
+    if source:
+        res["permissionDecision"] = {"decision": "accept", "source": source}
+    return [use, res]
+def w(name, rows):
+    open(sys.argv[1] + "/" + name + ".jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in rows))
+w("sess-exit", [start(14, 0, "startup"), human(14, 1), done(14, 5), start(14, 10, "compact"), local(14, 20, "model"),
+                local(14, 50, "exit"), {"type": "user", "timestamp": z(14, 50), "message": {"content": "<local-command-stdout>Bye!</local-command-stdout>"}},
+                start(15, 0, "resume"), human(15, 1), done(15, 2)])
+w("sess-pd", [start(16, 0, "startup"), human(16, 1)]
+    + call(1, 16, 2, 16, 10, "Run the test suite", "config")
+    + call(2, 16, 11, 16, 30, "Remove the build", "user_temporary")
+    + call(3, 16, 31, 16, 31, "Run the CI suite", "config", bg=True)
+    + call(4, 16, 32, 16, 40, "Delete the cache", "user_temporary")
+    + [{"type": "attachment", "timestamp": z(16, 41), "attachment": {"type": "queued_command", "origin": {"kind": "task-notification"}, "prompt": "<task-notification><task-id>bp3</task-id></task-notification>"}}]
+    + call(5, 16, 42, 16, 50, "Move the logs", "user_temporary")
+    + call(6, 16, 51, 16, 56, "Something long")
+    + [done(17, 0)])
+# hook lines that lost their SessionEnd: the transcript's /exit ends the run
+w("sess-hx", [start(22, 0, "startup"), human(22, 1), done(22, 5), local(22, 40, "exit")])
+t = lambda h, m, s=0: dt.datetime(2025, 10, 12, h, m, s).astimezone().isoformat(timespec="milliseconds")
+open(sys.argv[3] + "/sess-hx.jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in [
+    {"t": t(22, 0), "e": "start", "src": "startup", "pid": "999999999"}, {"t": t(22, 1), "e": "prompt", "kind": "operator"},
+    {"t": t(22, 5), "e": "stop"}]))
+EOF
+acts() { $ORCH activity --day 2025-10-12 --session "$1" --json; }
+same() { if [[ "$1" == "$2" ]]; then ok "$3"; else bad "$3"; printf '  got:  %s\n  want: %s\n' "$1" "$2"; fi; }
+spans() { $PY -c "
+import json, sys
+s = json.loads(sys.argv[1])['days'][0]['sessions'][0]
+k = {'work': 'what', 'idle': 'waiting_for', 'undecided': None}
+print(' | '.join(c + ': ' + ', '.join(x['start'][11:16] + '-' + x['end'][11:16] + ('' if not k[c] else ' ' + x[k[c]]) for x in s[c]) for c in k))
+" "$1"; }
+out=$(spans "$(acts sess-exit)")
+same "$out" "work: 14:01-14:05 turn, 15:01-15:02 turn | idle: 14:00-14:01 waiting for the operator, 14:05-14:50 waiting for the operator, 15:00-15:01 waiting for the operator | undecided: " \
+  "transcript: a compaction and /model keep the run going, /exit ends it"
+out=$(spans "$(acts sess-pd)")
+same "$out" "work: 16:01-16:11 turn, 16:30-16:32 turn, 16:32-16:40 background work, 16:40-16:42 turn, 16:50-16:51 turn, 16:56-17:00 turn | idle: 16:00-16:01 waiting for the operator, 16:11-16:30 permission prompt, 16:42-16:50 permission prompt | undecided: 16:51-16:56" \
+  "transcript: a call with no prompt works, one the operator allowed waits for them (work while background CI runs), one with no decision is undecided"
+out=$(spans "$(acts sess-hx)")
+same "$out" "work: 22:01-22:05 turn | idle: 22:00-22:01 waiting for the operator, 22:05-22:40 waiting for the operator | undecided: " \
+  "hook lines without their SessionEnd: the transcript's /exit ends the run"
+
+# a mark without a task holds for the tasks running then, across turns, until the next mark; a permission prompt
+# while background work runs is work; with no task running, a mark switches only the wait open then
+$PY - "$(native "$AH")" "$(native "$f")" <<'EOF' || bad "cannot write the mark fixtures"
+import datetime as dt, json, sys
+proj = json.loads(open(sys.argv[2], encoding="utf-8").readline())["project"]
+t = lambda h, m, s=0: dt.datetime(2025, 10, 12, h, m, s).astimezone().isoformat(timespec="milliseconds")
+then_suite = {"id": "bw1", "type": "shell", "cls": "wait", "by": "words", "desc": "Wait for 9 GB of free memory, then run the suite"}
+def w(name, recs):
+    recs[0]["project"] = proj
+    open(sys.argv[1] + "/" + name + ".jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in recs))
+w("sess-st", [
+    {"t": t(18, 0), "e": "start", "src": "startup"}, {"t": t(18, 1), "e": "prompt", "kind": "operator"},
+    {"t": t(18, 2), "e": "tool", "tool": "Bash", "ms": 100, "bg": then_suite},
+    {"t": t(18, 3), "e": "stop", "bg": [then_suite]},
+    {"t": t(18, 10), "e": "mark", "cls": "work"},
+    {"t": t(18, 20), "e": "prompt", "kind": "operator"}, {"t": t(18, 25), "e": "stop", "bg": [then_suite]},
+    {"t": t(18, 30), "e": "prompt", "kind": "operator"},
+    {"t": t(18, 31, 6), "e": "notice", "type": "permission_prompt"},
+    {"t": t(18, 33), "e": "tool", "tool": "Bash", "ms": 1000},
+    {"t": t(18, 35), "e": "stop", "bg": [then_suite]},
+    {"t": t(18, 40), "e": "mark", "cls": "wait"},
+    {"t": t(18, 50), "e": "end", "why": "other"}])
+w("sess-nm", [
+    {"t": t(19, 0), "e": "start", "src": "startup"}, {"t": t(19, 1), "e": "prompt", "kind": "operator"},
+    {"t": t(19, 2), "e": "stop"}, {"t": t(19, 5), "e": "mark", "cls": "work"},
+    {"t": t(19, 10), "e": "prompt", "kind": "operator"}, {"t": t(19, 12), "e": "stop"},
+    {"t": t(19, 20), "e": "end", "why": "other"}])
+EOF
+out=$(spans "$(acts sess-st)")
+same "$out" "work: 18:01-18:03 turn, 18:10-18:20 background work, 18:20-18:25 turn, 18:25-18:30 background work, 18:30-18:31 turn, 18:31-18:32 background work, 18:32-18:35 turn, 18:35-18:40 background work | idle: 18:00-18:01 waiting for the operator, 18:03-18:10 waiting task, 18:40-18:50 waiting task | undecided: " \
+  "a mark without a task lasts across turns while its task runs; a permission prompt during background work is work"
+contains "$($ORCH activity --day 2025-10-12 --session sess-st)" "bw1 Wait for 9 GB of free memory, then run the suite (marked as work)" \
+  "the report names a task the mark switched"
+out=$(spans "$(acts sess-nm)")
+same "$out" "work: 19:01-19:02 turn, 19:05-19:10 background work, 19:10-19:12 turn | idle: 19:00-19:01 waiting for the operator, 19:02-19:05 waiting for the operator, 19:12-19:20 waiting for the operator | undecided: " \
+  "with no task running, a mark switches the wait open then, until the next turn"
+
+# the operator's corrections of past spans
+$PY - "$(native "$AH")" "$(native "$f")" <<'EOF' || bad "cannot write the fix fixture"
+import datetime as dt, json, sys
+proj = json.loads(open(sys.argv[2], encoding="utf-8").readline())["project"]
+t = lambda h, m: dt.datetime(2025, 10, 12, h, m).astimezone().isoformat(timespec="milliseconds")
+recs = [{"t": t(20, 0), "e": "start", "src": "startup", "project": proj}, {"t": t(20, 1), "e": "prompt", "kind": "operator"},
+        {"t": t(20, 5), "e": "stop"}, {"t": t(20, 30), "e": "end", "why": "other"},
+        {"t": t(21, 0), "e": "start", "src": "resume"}, {"t": t(21, 1), "e": "prompt", "kind": "operator"},
+        {"t": t(21, 2), "e": "stop"}, {"t": t(21, 10), "e": "end", "why": "other"}]
+open(sys.argv[1] + "/sess-fx.jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in recs))
+EOF
+fix() { $ORCH activity fix --session "$1" --day 2025-10-12 "${@:2}"; }
+out=$(fix sess-fx 20:10-20:20 work --reason "reading the output"); expect_rc 0 $? "orch activity fix"
+contains "$out" "Session sess-fx, 2025-10-12 20:10:00–20:20:00: 10m 00s counts as work, marked as the operator's time (was idle 10m 00s)." \
+  "fix says what it changed"
+out=$(fix sess-fx "20:25:00–21:05" work); expect_rc 0 $? "fix over a span the session partly did not run (the report's dash)"
+contains "$out" "10m 00s of running time counts as work" "fix counts only the time the session ran"
+fix sess-fx 20:15-20:18 idle >/dev/null; expect_rc 0 $? "a later fix over an earlier one"
+out=$(acts sess-fx)
+$PY - "$out" <<'EOF' && ok "fixes: the operator's time is work, marked as theirs; the later fix wins; not running stays" || bad "fixes are applied wrong"
+import json, sys
+s = json.loads(sys.argv[1])["days"][0]["sessions"][0]
+hm = lambda x: (x["start"][11:16], x["end"][11:16])
+work = [hm(x) + (x["what"], x.get("operator", False), x.get("reason")) for x in s["work"]]
+idle = [hm(x) + (x["waiting_for"], x.get("operator", False)) for x in s["idle"]]
+assert work == [("20:01", "20:05", "turn", False, None), ("20:10", "20:15", "the operator's time", True, "reading the output"),
+                ("20:18", "20:20", "the operator's time", True, "reading the output"),
+                ("20:25", "20:30", "the operator's time", True, None), ("21:00", "21:05", "the operator's time", True, None)], work
+assert idle == [("20:00", "20:01", "waiting for the operator", False), ("20:05", "20:10", "waiting for the operator", False),
+                ("20:15", "20:18", "idle by the operator's word", True), ("20:20", "20:25", "waiting for the operator", False),
+                ("21:05", "21:10", "waiting for the operator", False)], idle
+assert [hm(x) for x in s["not_running"]][1] == ("20:30", "21:00"), s["not_running"]
+t = s["totals"]
+assert t["work"] + t["idle"] + t["not_running"] == 86400, t
+EOF
+contains "$($ORCH activity --day 2025-10-12 --session sess-fx)" "20:10:00–20:15:00    5m 00s  the operator's time — reason: reading the output" \
+  "the report marks the operator's time"
+fix sess-fx 22:00-22:30 work >/dev/null 2>&1; expect_rc 2 $? "fix refuses a span the session did not run"
+fix sess-fx 20:10 work >/dev/null 2>&1; expect_rc 2 $? "fix refuses a span without its end"
+fix sess-fx 20:10-20:70 work >/dev/null 2>&1; expect_rc 2 $? "fix refuses a time that does not exist"
+fix sess-fx 20:10-20:20 busy >/dev/null 2>&1; expect_rc 2 $? "fix refuses a class other than work or idle"
+fix sess-nobody 20:10-20:20 work >/dev/null 2>&1; expect_rc 2 $? "fix refuses an unknown session"
+fix sess- 20:10-20:20 work >/dev/null 2>&1; expect_rc 2 $? "fix refuses a prefix that names several sessions"
+$ORCH activity fix --session sess-fx --day "$(date -d tomorrow +%F 2>/dev/null || $PY -c 'import datetime; print(datetime.date.today() + datetime.timedelta(days=1))')" 10:00-11:00 work >/dev/null 2>&1
+expect_rc 2 $? "fix refuses a span still ahead"
+env -u CLAUDE_CODE_SESSION_ID -u ORCH_SESSION_ID $ORCH activity fix --day 2025-10-12 20:10-20:20 work >/dev/null 2>&1
+expect_rc 2 $? "fix outside a session asks for --session"
+# a session with no activity lines: the fix is its only line, and it keeps its own project and estimate
+fix sess-pd 16:11-16:20 work >/dev/null; expect_rc 0 $? "fix of a session estimated from its transcript"
+$PY - "$(native "$AH/sess-pd.jsonl")" <<'EOF' && ok "a fix line of a session with no lines names no project" || bad "the fix line took this folder's project"
+import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]
+assert len(lines) == 1 and lines[0]["e"] == "fix" and "project" not in lines[0] and "pid" not in lines[0], lines
+EOF
+out=$($ORCH activity --day 2025-10-12 --session sess-pd)
+contains "$out" "(estimated from its transcript)" "a session whose only line is a fix is still estimated from its transcript"
+contains "$out" "16:11:00–16:20:00    9m 00s  the operator's time" "the fix applies over the transcript's estimate"
+contains "$(cd "$REPO" && $ORCH activity --day 2025-10-12 --totals)" "Session sess-pd" "the fixed session stays in its project's report"

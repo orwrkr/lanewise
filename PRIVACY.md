@@ -14,7 +14,9 @@ account, no server, no telemetry and no analytics, and nothing about you or your
   when it waited: the time and kind of each hook event, the names and durations of tool calls, the running
   background tasks' descriptions (cut to 80 characters) and the reasons the model notes. It holds no prompt, no
   command and no reply, and a session's record is removed 60 days after its last line. `ORCH_ACTIVITY=0` turns it
-  off.
+  off. For a session transcript of 1 MB or more, `~/.lanewise/activity/transcripts/` keeps what the report read from
+  it, so the next report reads only what was added: the same kinds of events, the session's title and working folder,
+  and where the reading stopped; no command either. It is removed 60 days after its last update.
 - `<project>/.lanewise/` in projects where you used the plugin: executor runs, task prompts and manual tasks.
 
 Before 0.36.0 both folders were named `.partitura`; before 0.35.0, `.orchestra`. `orch` reads either where it is,

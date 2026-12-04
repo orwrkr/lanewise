@@ -15,8 +15,17 @@
 # Subagents' tool calls come through the same hooks, marked "sub": they are background work. A permission prompt
 # comes from the Notification hook, which Claude Code runs 6 seconds into a prompt still open and never waits for;
 # a PermissionRequest hook would hold every prompt for the hook's run and counts as one that may answer it.
+# A long session's transcript runs to hundreds of megabytes, and a transcript only grows: what a report read from
+# one of ACTIVITY_TR_CACHE_BYTES or more is kept in ACTIVITY_TR_DIR with where the reading stopped, so the next report
+# reads only the lines added since.
 
 ACTIVITY_DIR = ORCH_HOME / "activity"
+ACTIVITY_TR_DIR = ACTIVITY_DIR / "transcripts"
+ACTIVITY_TR_CACHE_BYTES = 1 << 20  # a smaller transcript is read whole each time: a few milliseconds
+ACTIVITY_TR_VERSION = 1            # raise it when what activity_transcript gives changes (activity_task_class too)
+ACTIVITY_TR_MARKERS = tuple(m.encode() for m in ('"origin"', '"tool_use"', '"tool_result"', "turn_duration",
+                                                  "SessionStart:", "scheduled_task_fire", '"ai-title"',
+                                                  "interrupted by user"))
 ACTIVITY_KEEP_DAYS = 60
 ACTIVITY_DESC_CHARS = 80
 ACTIVITY_REASON_CHARS = 200
@@ -224,7 +233,8 @@ def activity_record(event, data, sid):
 
 def activity_prune():
     """Delete the activity files whose last line is ACTIVITY_KEEP_DAYS old (the last line is the last write): a
-    session's whole record goes together. Never raises."""
+    session's whole record goes together; so does a transcript's kept reading not updated for as long, and a day-old
+    *.tmp a killed write left. Never raises."""
     try:
         cutoff = time.time() - ACTIVITY_KEEP_DAYS * 86400
         for p, mtime in activity_scan(ACTIVITY_DIR, 1).values():
@@ -233,6 +243,17 @@ def activity_prune():
                     p.unlink()
                 except OSError:
                     pass
+        try:
+            with os.scandir(str(ACTIVITY_TR_DIR)) as it:
+                entries = list(it)
+        except OSError:
+            entries = []
+        for e in entries:
+            try:
+                if e.name.endswith(".json") and e.stat().st_mtime < cutoff or                         e.name.endswith(".tmp") and e.stat().st_mtime < time.time() - 86400:
+                    os.unlink(e.path)
+            except OSError:
+                pass
     except Exception:
         pass
 
@@ -276,135 +297,226 @@ def activity_read(path):
 def activity_transcript(path):
     """(events, info) from a session transcript: turn starts by their origin, turn ends (with the background tasks
     running then, as the Stop hook gives them), tool calls, question dialogs, background task starts and ends,
-    SessionStart. info: title, first and last entry time, cwd."""
-    info = {"title": None, "first": None, "last": None, "cwd": None}
-    events, uses, running, n = [], {}, {}, [0]
+    SessionStart. info: the title and the first cwd. A large transcript is read from where the last call stopped
+    (activity_tr_cache)."""
+    cache = activity_tr_cache(path)
+    try:
+        fh = Path(path).open("rb")
+    except OSError:
+        return [], activity_tr_fresh()["info"]
+    with fh:
+        st = activity_tr_resume(cache, path, fh) if cache is not None else None
+        st = st or activity_tr_fresh()
+        start = st["offset"]
+        fh.seek(start)
+        activity_tr_read(fh, st)
+        if cache is not None and st["offset"] != start:
+            activity_tr_save(cache, path, fh, st)
+    return sorted(st["events"], key=lambda r: (r["_t"], r["_i"])), st["info"]
+
+
+def activity_tr_fresh():
+    """The reading state of a transcript not read yet: what it gave so far, the tool calls without a result, the
+    background tasks running, the event count and the byte offset where the reading stopped."""
+    return {"info": {"title": None, "cwd": None}, "events": [], "uses": {},
+            "running": {}, "n": 0, "offset": 0}
+
+
+def activity_tr_read(fh, st):
+    """Read a transcript's lines from the open binary file's position into the state `st`. A last line without its
+    newline is read only when it is whole JSON: otherwise it is still being written, and the offset stays before it."""
+    info, events, uses, running = st["info"], st["events"], st["uses"], st["running"]
 
     def add(t, e, **kw):
-        n[0] += 1
-        kw.update({"e": e, "_t": t, "_i": n[0], "src_tr": True})
+        st["n"] += 1
+        kw.update({"e": e, "_t": t, "_i": st["n"], "src_tr": True})
         events.append(kw)
 
     def snapshot():
-        out = []
-        for tid, (ttype, desc, command) in running.items():
-            cls, by = activity_task_class(ttype, desc, command)
-            if cls:
-                out.append({"id": tid, "type": ttype, "cls": cls, "by": by, "desc": activity_cut(desc)})
-        return out
+        return [{"id": tid, "type": ttype, "cls": cls, "by": by, "desc": desc}
+                for tid, (ttype, desc, cls, by) in running.items() if cls]
 
-    markers = ('"origin"', '"tool_use"', '"tool_result"', "turn_duration", "SessionStart:", "scheduled_task_fire",
-               '"ai-title"', "interrupted by user", '"cwd"')
-    try:
-        fh = Path(path).open(encoding="utf-8", errors="replace")
-    except OSError:
-        return [], info
-    with fh:
-        for line in fh:
-            if not any(m in line for m in markers):
-                continue
+    for raw in fh:
+        if not raw.endswith(b"\n"):
             try:
-                ev = json.loads(line)
+                json.loads(raw.decode("utf-8", "replace"))
             except ValueError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            if ev.get("type") == "ai-title" and ev.get("aiTitle"):
-                info["title"] = ev["aiTitle"]
-            if info["cwd"] is None and isinstance(ev.get("cwd"), str):
-                info["cwd"] = ev["cwd"]
-            t = activity_time(ev.get("timestamp"))
-            if t is None or ev.get("isSidechain"):
-                continue
-            info["first"] = info["first"] or t
-            info["last"] = max(info["last"], t) if info["last"] else t
-            kind = ev.get("type")
-            att = ev.get("attachment") if isinstance(ev.get("attachment"), dict) else None
-            if att and str(att.get("hookName") or "").startswith("SessionStart:"):
-                src = att["hookName"].split(":", 1)[1]
-                if src in ("startup", "resume"):
-                    running.clear()          # background tasks end with the process that started them
-                add(t, "start", src=src)
-                continue
-            if att and att.get("type") == "queued_command":
-                # a background task's report that came during a turn: the task has ended, the turn goes on
-                m = re.search(r"<task-id>([^<]+)</task-id>", str(att.get("prompt") or ""))
-                if m and m.group(1).strip() in running:
+                break
+        st["offset"] += len(raw)
+        if not any(m in raw for m in ACTIVITY_TR_MARKERS) and not (info["cwd"] is None and b'"cwd"' in raw):
+            continue
+        try:
+            ev = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "ai-title" and ev.get("aiTitle"):
+            info["title"] = ev["aiTitle"]
+        if info["cwd"] is None and isinstance(ev.get("cwd"), str):
+            info["cwd"] = ev["cwd"]
+        t = activity_time(ev.get("timestamp"))
+        if t is None or ev.get("isSidechain"):
+            continue
+        kind = ev.get("type")
+        att = ev.get("attachment") if isinstance(ev.get("attachment"), dict) else None
+        if att and str(att.get("hookName") or "").startswith("SessionStart:"):
+            src = att["hookName"].split(":", 1)[1]
+            if src in ("startup", "resume"):
+                running.clear()          # background tasks end with the process that started them
+            add(t, "start", src=src)
+            continue
+        if att and att.get("type") == "queued_command":
+            # a background task's report that came during a turn: the task has ended, the turn goes on
+            m = re.search(r"<task-id>([^<]+)</task-id>", str(att.get("prompt") or ""))
+            if m and m.group(1).strip() in running:
+                running.pop(m.group(1).strip(), None)
+                add(t, "taskend", task=m.group(1).strip())
+            continue
+        if kind == "system":
+            sub = ev.get("subtype")
+            if sub == "turn_duration":
+                add(t, "stop", bg=snapshot())
+            elif sub == "scheduled_task_fire":
+                add(t, "prompt", kind="timer")
+            continue
+        msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+        content = msg.get("content")
+        if kind == "assistant" and isinstance(content, list):
+            for c in content:
+                if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("id"):
+                    inp = c.get("input") if isinstance(c.get("input"), dict) else {}
+                    # what its result needs, worked out now: the state is kept, never a command or a long text
+                    desc, command = str(inp.get("description") or ""), str(inp.get("command") or "")
+                    slim = {k: inp[k] for k in ("task_id", "shell_id", "id", "run_in_background") if k in inp}
+                    slim.update(desc=activity_cut(desc), waits=activity_waiting_command(desc),
+                                cls={tt: activity_task_class(tt, desc, command) for tt in ("shell", "monitor")})
+                    uses[c["id"]] = (t, str(c.get("name") or ""), slim)
+                    if c.get("name") in ACTIVITY_DIALOG_TOOLS:
+                        add(t, "perm", tool=c["name"])
+            continue
+        if kind != "user":
+            continue
+        origin = ev.get("origin") if isinstance(ev.get("origin"), dict) else None
+        if origin:
+            okind = str(origin.get("kind") or "")
+            text = content if isinstance(content, str) else ""
+            if okind == "task-notification":
+                m = re.search(r"<task-id>([^<]+)</task-id>", text)
+                if m:
                     running.pop(m.group(1).strip(), None)
                     add(t, "taskend", task=m.group(1).strip())
+            elif okind == "peer" and origin.get("senderTaskId") in running:   # a subagent's hand-back
+                running.pop(origin["senderTaskId"], None)
+                add(t, "taskend", task=origin["senderTaskId"])
+            add(t, "prompt", kind={"human": "operator", "task-notification": "task", "peer": "peer",
+                                   "auto-continuation": "limit"}.get(okind, "operator"))
+            continue
+        if isinstance(content, str) and content.startswith("[Request interrupted by user"):
+            add(t, "interrupt")
+            continue
+        if not isinstance(content, list):
+            continue
+        for c in content:
+            if not isinstance(c, dict):
                 continue
-            if kind == "system":
-                sub = ev.get("subtype")
-                if sub == "turn_duration":
-                    add(t, "stop", bg=snapshot())
-                elif sub == "scheduled_task_fire":
-                    add(t, "prompt", kind="timer")
-                continue
-            msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
-            content = msg.get("content")
-            if kind == "assistant" and isinstance(content, list):
-                for c in content:
-                    if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("id"):
-                        uses[c["id"]] = (t, str(c.get("name") or ""), c.get("input") if isinstance(c.get("input"), dict) else {})
-                        if c.get("name") in ACTIVITY_DIALOG_TOOLS:
-                            add(t, "perm", tool=c["name"])
-                continue
-            if kind != "user":
-                continue
-            origin = ev.get("origin") if isinstance(ev.get("origin"), dict) else None
-            if origin:
-                okind = str(origin.get("kind") or "")
-                text = content if isinstance(content, str) else ""
-                if okind == "task-notification":
-                    m = re.search(r"<task-id>([^<]+)</task-id>", text)
-                    if m:
-                        running.pop(m.group(1).strip(), None)
-                        add(t, "taskend", task=m.group(1).strip())
-                elif okind == "peer" and origin.get("senderTaskId") in running:   # a subagent's hand-back
-                    running.pop(origin["senderTaskId"], None)
-                    add(t, "taskend", task=origin["senderTaskId"])
-                add(t, "prompt", kind={"human": "operator", "task-notification": "task", "peer": "peer",
-                                       "auto-continuation": "limit"}.get(okind, "operator"))
-                continue
-            if isinstance(content, str) and content.startswith("[Request interrupted by user"):
+            if c.get("type") == "text" and str(c.get("text") or "").startswith("[Request interrupted by user"):
                 add(t, "interrupt")
+            if c.get("type") != "tool_result" or c.get("tool_use_id") not in uses:
                 continue
-            if not isinstance(content, list):
-                continue
-            for c in content:
-                if not isinstance(c, dict):
-                    continue
-                if c.get("type") == "text" and str(c.get("text") or "").startswith("[Request interrupted by user"):
-                    add(t, "interrupt")
-                if c.get("type") != "tool_result" or c.get("tool_use_id") not in uses:
-                    continue
-                use_t, name, inp = uses.pop(c["tool_use_id"])
-                ms = max(0, int((t - use_t).total_seconds() * 1000))
-                if name in ACTIVITY_STOP_TOOLS and not c.get("is_error"):     # a failed stop leaves the task running
-                    tid = str(inp.get("task_id") or inp.get("shell_id") or inp.get("id") or "")
-                    if tid in running:
-                        running.pop(tid, None)
-                        add(t, "taskend", task=tid)
-                body = c.get("content")
-                body = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, default=str)[:2000]
-                bg = None
-                m = re.search(r"with ID:\s*([A-Za-z0-9_-]+)", body[:2000])
-                if m and (inp.get("run_in_background") or name == "Monitor"):
-                    bg = (m.group(1), "monitor" if name == "Monitor" else "shell")
-                elif name in ("Agent", "Task") and inp.get("run_in_background"):
-                    m = re.search(r"agentId:\s*([A-Za-z0-9_-]+)", body[:2000])
-                    bg = (m.group(1), "subagent") if m else None
-                if bg:
-                    running[bg[0]] = (bg[1], str(inp.get("description") or ""), str(inp.get("command") or ""))
-                    add(t, "tool", tool=name, ms=ms)
-                elif name in ACTIVITY_SHELL_TOOLS and ms >= ACTIVITY_WAIT_COMMAND_SECONDS * 1000 and \
-                        activity_waiting_command(inp.get("description")):
-                    add(t, "tool", tool=name, ms=ms, wait=activity_cut(inp.get("description")) or "command")
-                else:
-                    add(t, "tool", tool=name, ms=ms,
-                        unsure=ms >= ACTIVITY_UNSURE_SECONDS * 1000 and name not in ACTIVITY_DIALOG_TOOLS)
-    events.sort(key=lambda r: (r["_t"], r["_i"]))
-    return events, info
+            use_t, name, inp = uses.pop(c["tool_use_id"])
+            ms = max(0, int((t - use_t).total_seconds() * 1000))
+            if name in ACTIVITY_STOP_TOOLS and not c.get("is_error"):     # a failed stop leaves the task running
+                tid = str(inp.get("task_id") or inp.get("shell_id") or inp.get("id") or "")
+                if tid in running:
+                    running.pop(tid, None)
+                    add(t, "taskend", task=tid)
+            body = c.get("content")
+            body = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, default=str)[:2000]
+            bg = None
+            m = re.search(r"with ID:\s*([A-Za-z0-9_-]+)", body[:2000])
+            if m and (inp.get("run_in_background") or name == "Monitor"):
+                bg = (m.group(1), "monitor" if name == "Monitor" else "shell")
+            elif name in ("Agent", "Task") and inp.get("run_in_background"):
+                m = re.search(r"agentId:\s*([A-Za-z0-9_-]+)", body[:2000])
+                bg = (m.group(1), "subagent") if m else None
+            if bg:
+                cls = inp["cls"][bg[1]] if bg[1] in inp["cls"] else activity_task_class(bg[1], inp["desc"])
+                running[bg[0]] = (bg[1], inp["desc"], cls[0], cls[1])
+                add(t, "tool", tool=name, ms=ms)
+            elif name in ACTIVITY_SHELL_TOOLS and ms >= ACTIVITY_WAIT_COMMAND_SECONDS * 1000 and inp["waits"]:
+                add(t, "tool", tool=name, ms=ms, wait=inp["desc"] or "command")
+            else:
+                add(t, "tool", tool=name, ms=ms,
+                    unsure=ms >= ACTIVITY_UNSURE_SECONDS * 1000 and name not in ACTIVITY_DIALOG_TOOLS)
+
+
+def activity_tr_cache(path):
+    """The file that keeps what a transcript of ACTIVITY_TR_CACHE_BYTES or more gave, or None: a smaller one, an id
+    that is not a plain name, or the record switched off (ORCH_ACTIVITY=0)."""
+    p = Path(path)
+    if not activity_enabled() or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", p.stem):
+        return None
+    try:
+        if p.stat().st_size < ACTIVITY_TR_CACHE_BYTES:
+            return None
+    except OSError:
+        return None
+    return ACTIVITY_TR_DIR / (p.stem + ".json")
+
+
+def activity_tr_edges(fh, offset):
+    """SHA-256 of the open transcript's first 128 bytes and of the 64 bytes before `offset`: a file that only grew
+    still has both, and the transcript's own bytes are not kept."""
+    import hashlib
+    fh.seek(0)
+    head = fh.read(min(128, offset))
+    fh.seek(max(0, offset - 64))
+    tail = fh.read(offset - max(0, offset - 64))
+    return hashlib.sha256(head).hexdigest(), hashlib.sha256(tail).hexdigest()
+
+
+def activity_tr_resume(cache, path, fh):
+    """The kept reading state of this transcript, or None: none kept, kept by another version of this reading or for
+    another file, or the file did not only grow since (shorter, or other bytes where the reading stopped)."""
+    try:
+        data = json.loads(Path(cache).read_text(encoding="utf-8"))
+        if data.get("v") != ACTIVITY_TR_VERSION or data.get("path") != str(path):
+            return None
+        offset = int(data["offset"])
+        fh.seek(0, 2)
+        if offset < 1 or fh.tell() < offset or list(activity_tr_edges(fh, offset)) != [data["head"], data["tail"]]:
+            return None
+
+        def tm(x):
+            return dt.datetime.fromtimestamp(x, dt.timezone.utc).astimezone() if x is not None else None
+
+        info = {"title": data["info"]["title"], "cwd": data["info"]["cwd"]}
+        events = [dict(ev, _t=tm(ev["_t"])) for ev in data["events"]]
+        uses = {k: (tm(v[0]), v[1], v[2]) for k, v in data["uses"].items()}
+        running = {k: tuple(v) for k, v in data["running"].items()}
+        return {"info": info, "events": events, "uses": uses, "running": running, "n": int(data["n"]),
+                "offset": offset}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return None
+
+
+def activity_tr_save(cache, path, fh, st):
+    """Keep the reading state with the bytes that show the file only grew. Never raises: without it the next report
+    reads the transcript again."""
+    def ts(t):
+        return round(t.timestamp(), 6) if t else None
+
+    try:
+        head, tail = activity_tr_edges(fh, st["offset"])
+        write_json(cache, {"v": ACTIVITY_TR_VERSION, "path": str(path), "offset": st["offset"], "head": head,
+                           "tail": tail, "n": st["n"],
+                           "info": st["info"],
+                           "events": [dict(ev, _t=ts(ev["_t"])) for ev in st["events"]],
+                           "uses": {k: [ts(v[0]), v[1], v[2]] for k, v in st["uses"].items()},
+                           "running": st["running"]}, compact=True)
+    except Exception:
+        pass
 
 
 def activity_pid_alive(pid, started=None):
@@ -809,9 +921,10 @@ def activity_scan(folder, depth):
     return out
 
 
-def activity_sessions(project=None, folder=None, sid=None, since=None):
+def activity_sessions(project=None, folder=None, sid=None, since=None, every=False):
     """Sessions to report: [(id, activity path or None, transcript path or None)] whose project is `project`, lies
-    under `folder`, or whose id is (or starts with) `sid`; only those touched since the `since` timestamp."""
+    under `folder`, or whose id is (or starts with) `sid`, or all with `every`; only those touched since the `since`
+    timestamp."""
     lines = activity_scan(ACTIVITY_DIR, 1)
     transcripts = activity_scan(claude_dir() / "projects", 2)
     out, roots = [], {}
@@ -849,7 +962,7 @@ def activity_sessions(project=None, folder=None, sid=None, since=None):
                     except Exception:
                         roots[cwd] = canon_path(cwd)
                 proj = roots[cwd]
-        if proj and ((folder and daily_under(folder, proj)) or (not folder and proj == project)):
+        if every or (proj and ((folder and daily_under(folder, proj)) or (not folder and proj == project))):
             keep.append((s, ap, tp))
     return keep
 
@@ -1004,6 +1117,49 @@ def activity_union_totals(rows, a, b, now_t):
     return {"work": activity_secs(work), "undecided": activity_secs(unsure),
             "idle": activity_secs(activity_minus(activity_minus(running, work), unsure)),
             "off": activity_secs(activity_minus([(a, upto)], running))}
+
+
+def activity_totals(days, project=None, folder=None, every=False, now_t=None):
+    """The session time of `orch usage --daily` over `days` (YYYY-MM-DD, oldest first), in whole seconds: each
+    session's work, idle and undecided time added up; all sessions together (work while at least one works, idle while
+    the running ones all wait, not running while none runs, up to now); the same per day a session ran, and per
+    project."""
+    now_t = now_t or now()
+    since = activity_day_bounds(days[0])[0].timestamp()
+    sessions = [activity_session(s, ap, tp, now_t)
+                for s, ap, tp in activity_sessions(project=project, folder=folder, since=since, every=every)]
+    seen, by_project, per_day = set(), {}, []
+    whole = {"work": 0.0, "idle": 0.0, "undecided": 0.0}
+    together = {"work": 0.0, "undecided": 0.0, "idle": 0.0, "not_running": 0.0}
+    estimated = False
+    for day in days:
+        a, b = activity_day_bounds(day)
+        rows = [r for r in (activity_day(s, day, now_t) for s in sessions) if r]
+        if not rows:
+            together["not_running"] += (min(b, max(now_t, a)) - a).total_seconds()
+            continue
+        u = activity_union_totals(rows, a, b, now_t)
+        day_all = {"work": u["work"], "undecided": u["undecided"], "idle": u["idle"], "not_running": u["off"]}
+        day_sum = {"work": 0.0, "idle": 0.0, "undecided": 0.0}
+        for r in rows:
+            seen.add(r["session"])
+            estimated = estimated or bool(r["estimated_until"])
+            p = by_project.setdefault(r["project"], {"sessions": set(), "work": 0.0, "idle": 0.0, "undecided": 0.0})
+            p["sessions"].add(r["session"])
+            for k, c in (("work", "work"), ("idle", "idle"), ("undecided", "unsure")):
+                day_sum[k] += r["totals"][c]
+                p[k] += r["totals"][c]
+        for k in whole:
+            whole[k] += day_sum[k]
+        for k in together:
+            together[k] += day_all[k]
+        per_day.append(dict({k: round(v) for k, v in day_sum.items()}, day=day, sessions=len(rows),
+                            all_sessions={k: round(v) for k, v in day_all.items()}))
+    projects = [dict({k: round(p[k]) for k in ("work", "idle", "undecided")}, project=proj, sessions=len(p["sessions"]))
+                for proj, p in by_project.items()]
+    projects.sort(key=lambda p: (-p["work"], -p["idle"], p["project"] or ""))
+    return dict({k: round(v) for k, v in whole.items()}, sessions=len(seen), estimated=estimated,
+                all_sessions={k: round(v) for k, v in together.items()}, days=per_day, projects=projects)
 
 
 def cmd_activity(a):

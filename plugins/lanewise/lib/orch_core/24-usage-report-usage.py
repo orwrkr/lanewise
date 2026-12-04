@@ -884,9 +884,61 @@ def daily_csv(leaves, subs=(), day_subs=()):
     return "\n".join(lines)
 
 
+def daily_activity_sums(t, not_running=None):
+    """'work 6h 10m · idle 3h 05m', with the undecided time when there is any and the time not running when given."""
+    parts = ["work " + activity_dur(t["work"]), "idle " + activity_dur(t["idle"])]
+    if t["undecided"]:
+        parts.append("undecided " + activity_dur(t["undecided"]))
+    if not_running is not None:
+        parts.append("not running " + activity_dur(not_running))
+    return " · ".join(parts)
+
+
+def daily_activity_together(u):
+    """All sessions together, as `orch activity` words it."""
+    return "work %s (at least one working)%s · idle %s (running, none working) · not running %s" % (
+        activity_dur(u["work"]), " · undecided %s" % activity_dur(u["undecided"]) if u["undecided"] else "",
+        activity_dur(u["idle"]), activity_dur(u["not_running"]))
+
+
+def daily_sessions(n):
+    return "%d session%s" % (n, "" if n == 1 else "s")
+
+
+def daily_activity_lines(act, folder=None, all_projects=False):
+    """The session time block of `orch usage --daily`: the sessions' work and idle time added up, all sessions
+    together, and per project with --under or --all-projects."""
+    n = act["sessions"]
+    if not n:
+        return ["Session time (orch activity): no session ran on these days."]
+    if n == 1:
+        lines = ["Session time (orch activity), 1 session: " +
+                 daily_activity_sums(act, act["all_sessions"]["not_running"])]
+    else:
+        lines = ["Session time (orch activity), %s: %s (each session's own, added up)" % (
+                     daily_sessions(n), daily_activity_sums(act)),
+                 "  Together: " + daily_activity_together(act["all_sessions"])]
+    if (all_projects or folder) and len(act["projects"]) > 1:
+        for p in act["projects"]:
+            label = daily_project_label(p["project"], folder, 40) if p["project"] else "(no project)"
+            lines.append("  %-40s %s · %s" % (label, daily_activity_sums(p), daily_sessions(p["sessions"])))
+    if act["estimated"]:
+        lines.append("  Partly estimated from transcripts: some sessions ran without the activity hooks.")
+    return lines
+
+
+def daily_activity_day(item):
+    """One day's session time line of `--by day`."""
+    n = item["sessions"]
+    if n == 1:
+        return "  Session time, 1 session: " + daily_activity_sums(item, item["all_sessions"]["not_running"])
+    return "  Session time, %s: %s (added up); together: %s" % (
+        daily_sessions(n), daily_activity_sums(item), daily_activity_together(item["all_sessions"]))
+
+
 def cmd_usage_daily(a):
     """`orch usage --daily`: the daily totals per project × provider × model × account, their estimated cost, the
-    subscription limit points and each account's first and last balance."""
+    subscription limit points, each account's first and last balance and the session time (activity_totals)."""
     try:
         since, until, notes = daily_interval(a)
     except ValueError as ex:
@@ -942,13 +994,19 @@ def cmd_usage_daily(a):
             if getattr(a, "by", None) == "day" else []
         print(daily_csv(chosen, subs, day_subs))
         return 0
+    act = None
+    if not (providers or models or accounts):     # session time is not per provider, model or account
+        try:
+            act = activity_totals(days, project=project, folder=folder, every=all_projects)
+        except Exception as ex:                   # the token report stands without it
+            notes.append("session time was not read: %s" % ex)
     if getattr(a, "json", False):
         data = {"since": since.isoformat(), "until": until.isoformat(), "days": len(days),
                 "project": None if all_projects or folder else project, "all_projects": all_projects,
                 "under": folder,
                 "notes": notes, "filters": filters,
                 "totals": totals, "providers": daily_groups_json(groups), "projects": projects,
-                "balances": balances, "subscriptions": subs}
+                "balances": balances, "subscriptions": subs, "activity": act}
         if getattr(a, "by", None) == "day":
             data["daily"] = []
             for day in days:
@@ -981,18 +1039,25 @@ def cmd_usage_daily(a):
             t = {"runs": p["runs"], "sessions": p["sessions"], "input": p["input"], "cache_read": p["cache_read"],
                  "cache_write": p["cache_write"], "output": p["output"], "cost_usd": p["cost_usd"]}
             print(daily_group_row(daily_project_label(p["project"], folder, 48), t))
+    if act is not None:
+        print()
+        for line in daily_activity_lines(act, folder, all_projects):
+            print(line)
     if getattr(a, "by", None) == "day":
+        act_days = {d["day"]: d for d in (act or {}).get("days", [])}
         for day in days:
             day_leaves = [r for r in chosen if r["day"] == day]
             limits = daily_day_limits(store, day)
             balance = daily_day_balances(store, day)
-            if not day_leaves and not limits and not balance:
+            if not day_leaves and not limits and not balance and day not in act_days:
                 continue
             print()
             print(day)
             if day_leaves:
                 for line in daily_table(daily_groups(day_leaves)):
                     print("  " + line)
+            if day in act_days:
+                print(daily_activity_day(act_days[day]))
             if limits:
                 print(limits)
                 day_subs = daily_subscriptions(store, [day], every, project, all_projects)

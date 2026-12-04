@@ -359,7 +359,7 @@ def build_parser():
     u.add_argument("--limit", type=int, default=10)
     u.add_argument("--daily", action="store_true",
                    help="daily totals per project × provider × model × account (kept 60 days), with the estimated "
-                        "cost, subscription limit points and each account's balances")
+                        "cost, subscription limit points, each account's balances and the session time (work, idle)")
     u.add_argument("--since", metavar="YYYY-MM-DD", help="--daily: first local day, included")
     u.add_argument("--until", metavar="YYYY-MM-DD", help="--daily: last local day, included (default: today)")
     u.add_argument("--days", type=int, metavar="N",

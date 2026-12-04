@@ -362,3 +362,94 @@ $PY -c "import os, sys, time; t = time.time() - 61 * 86400; os.utime(sys.argv[1]
 echo '{"session_id":"sess-x"}' | $ORCH hook session-end >/dev/null
 [[ ! -e "$AH/sess-a.jsonl" && -e "$AH/sess-keep.jsonl" ]] && ok "SessionEnd removes activity files older than 60 days" \
   || bad "retention: $(ls "$AH")"
+
+# a large transcript is read once: a later report reads only the lines added since, and equals a whole reading
+$PY - "$(native "$TCFG/sess-big.jsonl")" "$(native "$REPO")" <<'EOF' || bad "cannot write the large transcript"
+import datetime as dt, json, sys
+z = lambda h, m: dt.datetime(2025, 10, 10, h, m).astimezone().astimezone(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+rows = [{"type": "attachment", "timestamp": z(9, 0), "cwd": sys.argv[2], "attachment": {"type": "hook_success", "hookName": "SessionStart:startup"}},
+        {"type": "user", "timestamp": z(9, 1), "origin": {"kind": "human"}, "message": {"content": "go"}}]
+rows += [{"type": "progress", "data": "x" * 2000}] * 600          # 1.2 MB: a transcript this large is kept
+rows += [{"type": "system", "subtype": "turn_duration", "timestamp": z(9, 20)}]
+open(sys.argv[1], "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in rows))
+EOF
+works() { $PY -c "import json,sys; print(' '.join(x['start'][11:16] + '-' + x['end'][11:16] for x in json.loads(sys.argv[1])['days'][0]['sessions'][0]['work']))" "$1"; }
+out=$($ORCH activity --day 2025-10-10 --session sess-big --json)
+[[ -f "$AH/transcripts/sess-big.json" && "$(works "$out")" == "09:01-09:20" ]] && ok "a large transcript's reading is kept" \
+  || bad "no kept reading or a wrong one: $(works "$out"); $(ls "$AH/transcripts" 2>&1)"
+z() { $PY -c "import datetime as dt,sys; print(dt.datetime(2025, 10, 10, int(sys.argv[1]), int(sys.argv[2])).astimezone().astimezone(dt.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'))" "$1" "$2"; }
+printf '{"type": "user", "timestamp": "%s", "origin": {"kind": "human"}, "message": {"content": "more"}}\n{"type": "system", "subtype": "turn_dur' \
+  "$(z 9 40)" >> "$TCFG/sess-big.jsonl"
+out=$($ORCH activity --day 2025-10-10 --session sess-big --json)
+fresh=$(ORCH_ACTIVITY=0 $ORCH activity --day 2025-10-10 --session sess-big --json)
+[[ "$out" == "$fresh" && "$(works "$out")" == "09:01-09:20" ]] && ok "a line still being written is left for later" \
+  || bad "a half-written line: kept $(works "$out"); whole $(works "$fresh")"
+printf 'ation", "timestamp": "%s"}\n' "$(z 9 50)" >> "$TCFG/sess-big.jsonl"
+out=$($ORCH activity --day 2025-10-10 --session sess-big --json)
+fresh=$(ORCH_ACTIVITY=0 $ORCH activity --day 2025-10-10 --session sess-big --json)
+[[ "$(works "$out")" == "09:01-09:20 09:40-09:50" && "$out" == "$fresh" ]] \
+  && ok "the line finished later is read, and the kept reading equals a whole one" || bad "kept: $(works "$out"); whole: $(works "$fresh")"
+head -n 2 "$TCFG/sess-big.jsonl" > "$T/big-head" && mv "$T/big-head" "$TCFG/sess-big.jsonl"
+$PY -c "import sys; open(sys.argv[1], 'a').write('x' * (1 << 20) + '\n')" "$(native "$TCFG/sess-big.jsonl")"
+printf '{"type": "system", "subtype": "turn_duration", "timestamp": "%s"}\n' "$(z 9 5)" >> "$TCFG/sess-big.jsonl"
+out=$($ORCH activity --day 2025-10-10 --session sess-big --json)
+[[ "$(works "$out")" == "09:01-09:05" ]] && ok "a transcript that did not only grow is read again from its start" \
+  || bad "a rewritten transcript: $(works "$out")"
+touch "$AH/transcripts/sess-old.json"
+$PY -c "import os, sys, time; t = time.time() - 61 * 86400; os.utime(sys.argv[1], (t, t))" "$(native "$AH/transcripts/sess-old.json")"
+echo '{"session_id":"sess-x"}' | $ORCH hook session-end >/dev/null
+[[ ! -e "$AH/transcripts/sess-old.json" && -e "$AH/transcripts/sess-big.json" ]] \
+  && ok "SessionEnd removes a kept reading not updated for 60 days" || bad "kept readings: $(ls "$AH/transcripts")"
+
+# orch usage --daily: the session time of the days it covers
+mkdir -p "$T/act-usage" "$T/act-none"
+(cd "$T/act-usage" && echo "{\"session_id\":\"sess-u0\",\"cwd\":\"$(native "$T/act-usage")\"}" | $ORCH hook stop >/dev/null)
+YDAY=$($PY -c "import datetime as dt; print(dt.date.today() - dt.timedelta(days=1))")
+$PY - "$(native "$AH")" <<'EOF' || bad "cannot write the usage fixtures"
+import datetime as dt, json, os, sys
+d = sys.argv[1]
+first = lambda name: json.loads(open(os.path.join(d, name + ".jsonl"), encoding="utf-8").readline())["project"]
+proj, other = first("sess-u0"), first("sess-plain")
+os.remove(os.path.join(d, "sess-u0.jsonl"))
+y = dt.date.today() - dt.timedelta(days=1)
+t = lambda h, m: dt.datetime.combine(y, dt.time(h, m)).astimezone().isoformat()
+def w(name, project, recs):
+    recs[0]["project"] = project
+    open(os.path.join(d, name + ".jsonl"), "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in recs))
+w("sess-u1", proj, [{"t": t(10, 0), "e": "start", "src": "startup"}, {"t": t(10, 0), "e": "prompt", "kind": "operator"},
+                    {"t": t(10, 30), "e": "stop"}, {"t": t(11, 0), "e": "prompt", "kind": "operator"},
+                    {"t": t(11, 10), "e": "stop"}, {"t": t(11, 15), "e": "end", "why": "other"}])
+w("sess-u2", proj, [{"t": t(10, 20), "e": "start", "src": "startup"}, {"t": t(10, 20), "e": "prompt", "kind": "operator"},
+                    {"t": t(10, 50), "e": "stop"}, {"t": t(10, 50), "e": "end", "why": "other"}])
+w("sess-u3", other, [{"t": t(12, 0), "e": "start", "src": "startup"}, {"t": t(12, 0), "e": "prompt", "kind": "operator"},
+                     {"t": t(12, 5), "e": "stop"}, {"t": t(12, 5), "e": "end", "why": "other"}])
+EOF
+daily() { $ORCH usage --daily --since "$YDAY" --until "$YDAY" "$@"; }
+out=$(daily --project "$(native "$T/act-usage")" --json)
+$PY - "$out" <<'EOF' && ok "usage --daily --json: the sessions' work and idle time, all sessions together, per day and project" \
+  || bad "usage --daily: wrong session time"
+import datetime as dt, json, sys
+a = json.loads(sys.argv[1])["activity"]
+y = dt.date.today() - dt.timedelta(days=1)
+day = round((dt.datetime.combine(y + dt.timedelta(days=1), dt.time()).astimezone()
+             - dt.datetime.combine(y, dt.time()).astimezone()).total_seconds())
+assert (a["sessions"], a["work"], a["idle"], a["undecided"], a["estimated"]) == (2, 4200, 2100, 0, False), a
+assert a["all_sessions"] == {"work": 3600, "undecided": 0, "idle": 900, "not_running": day - 4500}, a
+assert [(d["day"], d["sessions"], d["work"], d["idle"]) for d in a["days"]] == [(str(y), 2, 4200, 2100)], a
+assert [(p["sessions"], p["work"], p["idle"]) for p in a["projects"]] == [(2, 4200, 2100)], a
+EOF
+out=$(daily --project "$(native "$T/act-usage")" --by day)
+contains "$out" "Session time (orch activity), 2 sessions: work 1h 10m · idle 35m 00s (each session's own, added up)" \
+  "usage --daily: the sessions' work and idle time added up"
+contains "$out" "  Together: work 1h 00m (at least one working) · idle 15m 00s (running, none working) · not running" \
+  "usage --daily: all sessions together"
+contains "$out" "  Session time, 2 sessions: work 1h 10m · idle 35m 00s (added up); together: work 1h 00m" \
+  "usage --daily --by day: each day's session time"
+out=$(daily --under "$(native "$T")")
+contains "$out" "act-usage" "usage --daily --under: the session time per project"
+contains "$out" "work 5m 00s · idle 0s · 1 session" "usage --daily --under: a second project's line"
+out=$(daily --project "$(native "$T/act-none")")
+contains "$out" "Session time (orch activity): no session ran on these days." "usage --daily: a project with no session says so"
+out=$(daily --project "$(native "$T/act-usage")" --provider claude --json)
+$PY -c "import json, sys; assert json.loads(sys.argv[1])['activity'] is None" "$out" \
+  && ok "usage --daily: a provider filter leaves the session time out (it is not per provider)" || bad "session time with a filter"

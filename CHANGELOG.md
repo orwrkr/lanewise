@@ -5,8 +5,8 @@
 - **`orch activity` and `/lanewise:activity`: each session's work and idle time.** The hooks now record, for every
   interactive session, when it works and when it only waits, and `orch activity` lists a day's work intervals and idle
   intervals with what each wait was for, their sums, the time the session did not run, and a check that the three add
-  up to 24 hours (23 or 25 on a day the clocks change); several sessions of a project are also joined. A session that waited hours at a permission prompt or
-  for free memory while the limit window ran out was invisible before.
+  up to 24 hours (23 or 25 on a day the clocks change); several sessions of a project are also joined. A session that
+  waited hours at a permission prompt or for free memory while the limit window ran out was invisible before.
   - Idle: a wait for the operator's message, a permission prompt, a question dialog, a limit or its reset, or a
     background task that itself only waits (for free memory, a limit, a timer). Work: turns, tool calls and background
     tasks that work (a test or CI run, an executor, a subagent).
@@ -27,6 +27,14 @@
   - `~/.lanewise/activity/<session>.jsonl` holds per event its time and kind, tool names and durations, the running
     background tasks' descriptions cut to 80 characters and the noted reasons; never a prompt, a command or a reply.
     A session's record is removed 60 days after its last line; `ORCH_ACTIVITY=0` turns it off.
+  - A transcript of 1 MB or more is read once: `~/.lanewise/activity/transcripts/<session>.json` keeps what the report
+    read and where it stopped, and the next report reads only the lines added since (a project folder whose sessions
+    ran to 800 MB of transcripts in two weeks: 13 s, then under a second). It holds the same kinds of events, the
+    session's title and working folder, never a command, and goes 60 days after its last update.
+- **`orch usage --daily` adds the session time of its days:** each session's own work and idle time added up, and all
+  sessions together (work while at least one works, idle while the running ones all wait, and the time none ran), per
+  project with `--under` and `--all-projects` and per day with `--by day`; `--json` carries it as `activity`. A
+  `--provider`, `--model` or `--key` filter leaves it out, since it is not per provider.
 
 ## 0.43.0
 

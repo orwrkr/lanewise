@@ -25,7 +25,8 @@ now, or else to the next one. Use it for a wait whose cause the report could not
 
 **The report.** `orch activity` (today, this project): every work and idle interval, what each wait was for, the sums,
 the time the session did not run, and a check that they add up to the day (24 hours; 23 or 25 when the clocks
-change). `--day`, `--since`/`--until`, `--days N`,
-`--session ID`, `--project PATH`, `--under PATH`, `--totals`, `--json`. A session without hook lines (older, or before
-the plugin was updated) is estimated from its transcript and marked so; there a long foreground command is
-"undecided": a transcript cannot tell a permission prompt from the command running.
+change). `--day`, `--since`/`--until`, `--days N`, `--session ID`, `--project PATH`, `--under PATH`, `--totals`,
+`--json`. A session without hook lines (older, or before the plugin was updated) is estimated from its transcript and
+marked so; there a long foreground command is "undecided": a transcript cannot tell a permission prompt from the
+command running. `orch usage --daily` adds the sums for its days next to the tokens: each session's own work and idle
+time added up, and all sessions together.

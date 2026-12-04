@@ -38,6 +38,8 @@
   message's day. For a subscription (Claude login, Codex account) the report adds the project's estimated share of
   the weekly and 5-hour limits by tokens and cost, with separate coverage for each window (only days with tokens
   and limit samples); zeros and missing samples are explicit, also per day, in JSON and CSV. Say it is measured
-  against this machine's sessions only; cache reads are excluded from the token share.
+  against this machine's sessions only; cache reads are excluded from the token share. A block after the table gives
+  the session time of the same days (`orch activity`): work and idle added up over the sessions, and all sessions
+  together; left out with a provider, model or key filter.
 - A lead session's `paid_via` is `api` when the environment has an Anthropic key/token or Bedrock/Vertex/Foundry switch, the native
   account is a key profile, or the lead is not Claude; otherwise it is subscription, frozen on first observation.

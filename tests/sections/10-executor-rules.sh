@@ -575,7 +575,8 @@ $PY - "$(native "$T/daily-f-provider.json")" <<'EOF' && ok "--json keeps a stabl
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 assert set(d) == {"since", "until", "days", "project", "all_projects", "under", "notes", "filters", "totals",
-                  "providers", "projects", "balances", "subscriptions"}, set(d)
+                  "providers", "projects", "balances", "subscriptions", "activity"}, set(d)
+assert d["activity"] is None, "the session time is not per provider: a provider filter leaves it out"
 assert set(d["totals"]) == {"runs", "sessions", "input", "cache_read", "cache_write", "output", "cost_usd"}, d["totals"]
 assert "daily" not in d, "daily comes only with --by day"
 EOF

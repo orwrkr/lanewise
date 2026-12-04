@@ -21,7 +21,8 @@ def statusline_args(argv):
     return SimpleNamespace(cmd="statusline", then=then, fn=cmd_statusline)
 
 
-HOOK_EVENTS = ("session-start", "user-prompt", "post-tool", "stop", "session-end")
+HOOK_EVENTS = ("session-start", "user-prompt", "post-tool", "stop", "session-end") + ACTIVITY_ONLY_EVENTS + \
+    ACTIVITY_RETIRED_EVENTS
 
 
 def hook_args(argv):
@@ -377,6 +378,27 @@ def build_parser():
     u.add_argument("--csv", action="store_true", help="--daily: CSV instead of the table")
     u.add_argument("--json", action="store_true", help="machine-readable output (with --daily: the daily totals)")
     u.set_defaults(fn=cmd_usage)
+
+    v = sub.add_parser("activity", help="each session's work and idle intervals per day, their sums and the time it "
+                                        "did not run (kept %d days)" % ACTIVITY_KEEP_DAYS)
+    v.add_argument("--day", metavar="YYYY-MM-DD", help="one local day (default: today)")
+    v.add_argument("--since", metavar="YYYY-MM-DD", help="first local day, included")
+    v.add_argument("--until", metavar="YYYY-MM-DD", help="last local day, included (default: today)")
+    v.add_argument("--days", type=int, metavar="N", help="the last N days including today")
+    v.add_argument("--session", metavar="ID", help="only this session (an id or its prefix)")
+    v.add_argument("--project", metavar="PATH", help="another project (default: this one)")
+    v.add_argument("--under", metavar="PATH", help="every project in this folder")
+    v.add_argument("--totals", action="store_true", help="only the sums, not the intervals")
+    v.add_argument("--json", action="store_true", help="machine-readable output")
+    vs = v.add_subparsers(dest="action")
+    y = vs.add_parser("note", help="the reason of this session's wait: the one open now, or else the next one")
+    y.add_argument("args", nargs="*", metavar="REASON")
+    y.add_argument("--session", metavar="ID", default=argparse.SUPPRESS, help="another session (default: this one)")
+    y = vs.add_parser("mark", help="TASK wait|work: the class of a background task; without TASK, the class of "
+                                   "this session's wait from now until its next turn (for a script that waits, then works)")
+    y.add_argument("args", nargs="+", metavar="ARG")
+    y.add_argument("--session", metavar="ID", default=argparse.SUPPRESS, help="another session (default: this one)")
+    v.set_defaults(fn=cmd_activity)
 
     x = sub.add_parser("guide", help="reference parts of the orchestrate skill (manual, profiles, quota, …)")
     x.add_argument("topic", nargs="?")

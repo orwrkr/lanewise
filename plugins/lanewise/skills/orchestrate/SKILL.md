@@ -14,7 +14,7 @@ manual lane. Talk to the operator in their language, briefly.
 PowerShell — `orch.cmd`). Exit codes: `0` report available (read STATUS) · `75` limit/balance/capacity/profile/lane unavailable → take the fallback ·
 `124` timeout · `2` manual task ended with status BLOCKED/FAILED · `3` (`handoff wait --any`) a pool check is due.
 Detailed sections of this skill: `orch guide <section>` (`manual`, `quota`, `profiles`, `usage`, `lead`, `budget`,
-`spend`, `settings`; files `reference/*.md` next to this one) — read one when you reach its topic.
+`spend`, `settings`, `activity`; files `reference/*.md` next to this one) — read one when you reach its topic.
 
 ## 1. Before planning
 
@@ -140,6 +140,7 @@ while it is exhausted: `orch profile show` already shows the effective profile, 
 - Final report to the operator: what was done, by whom (slot), what was verified, what's left — no retelling of
   the process.
 - "How much did we spend / who did what" → `orch usage` (`orch guide usage`).
+- "How long did the session work or wait" → `orch activity`; a background task's class notice → `orch guide activity`.
 
 ## Never
 

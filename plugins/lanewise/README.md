@@ -75,7 +75,7 @@ Line endings are pinned to LF (`.gitattributes`), except for `*.cmd`, which use 
 
 Lanewise has no telemetry: it reports nothing to its author or to anyone else.
 
-- **Hooks** (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd) run `orch hook <event>` on your machine. They read and write `~/.lanewise/` and the project's `.lanewise/`, and print short events into the session. The status line (`orch statusline`, if you set it) only reads local files.
+- **Hooks** (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd, and for the activity record only PostToolUseFailure, Notification, StopFailure, Interrupt) run `orch hook <event>` on your machine. They read and write `~/.lanewise/` and the project's `.lanewise/`, and print short events into the session. The status line (`orch statusline`, if you set it) only reads local files.
   - Each hook is one line in `hooks/hooks.json`, `sh "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" <event>`. `run.sh` only finds a Python 3.8+ interpreter and runs the plugin's own `bin/orch hook <event>`; it remembers the interpreter in `~/.lanewise/.hook-python-<platform>`.
   - A hook is written as one line, not as a program plus a list of arguments, because of native Windows: Claude Code runs a one-line hook in Git Bash, while a hook with arguments starts only where Windows itself finds `sh`.
 - **The `orch` launcher** (`bin/orch`; Claude Code puts the plugin's `bin/` on the Bash tool's PATH) runs the plugin's own Python source, `lib/orch_core/*.py`, as one program.
@@ -166,6 +166,7 @@ command, storage and scope.
 | `/lanewise:done AG-0003` | a manual task is done (if the agent did not write RESULT.md) |
 | `/lanewise:away until 19:00` / `back` | close or reopen the manual channel |
 | `/lanewise:usage` · `list` | session usage: which model did what and how many tokens it spent |
+| `/lanewise:activity` · `yesterday` | each session's work and idle intervals, what it waited for, and the sums ([below](#session-activity-work-and-idle-time)) |
 | `/lanewise:lead` · `no claude` | a new terminal window where DeepSeek leads in this project ([below](#deepseek-as-the-lead)) |
 
 You can also report limits without commands, in plain words: "Sol is out until 9 am tomorrow", "Argon's weekly quota ran out, it resets on Wednesday", "Opus is running low — go easy on it". Restrictions with a stated time lift on their own. If Codex hits a limit or DeepSeek runs out of balance, exit code 75 signals it: the block is set automatically and the task goes to a fallback.
@@ -446,6 +447,51 @@ There are other modes too: `orch usage --list` shows the project's recent sessio
 
 **Daily totals:** `orch usage --daily` sums the last 14 days for the current project by provider, with per-model and per-account rows under each, and the estimated cost; `--days N`, `--since YYYY-MM-DD` / `--until YYYY-MM-DD` (inclusive local days, at most the 60 kept), `--by day`, `--provider`, `--model`, `--key` (`deepseek@work` or the key's variable name), `--project PATH`, `--under PATH` (every project in that folder, summed, with the per-project split; a path inside a repository or one of its worktrees names the repository), `--all-projects` (with the per-project split), `--json` and `--csv`. The account is the profile label, never the key. A lead session and its subagents count on each message's day, so a session crossing midnight splits between the two days; an executor run counts on the day it ended. Where the provider reports an account balance, a block after the table shows each account's first and last figure over the interval (a top-up shows as a rise); `--by day` shows each day's own first and last figure, and `--json` carries them per day. For a subscription account, the table also estimates the project's share of the limit: both the weekly and 5-hour points used in the interval and the project's estimates by tokens and by cost, computed separately per window over days with both token data and limit samples (coverage is named; zero use and missing samples stay explicit, also per day, in JSON and CSV) — sessions from other devices and claude.ai are not in the denominator, so the share can come out too high. Days older than 60 are pruned.
 
+## Session activity: work and idle time
+
+The hooks record, for every interactive session, when it works and when it only waits, with no help from the model.
+`orch activity` (or `/lanewise:activity`) shows a day of the current project:
+
+```
+2026-12-03
+  Session 3f9a1c2e · Config parser
+    Work: 4h 02m
+      09:01:00–09:05:00    4m 00s  turn
+      09:45:00–10:00:00   15m 00s  background work: b2 Run the test suite
+      …
+    Idle: 11h 50m
+      09:05:00–09:06:59    1m 59s  permission prompt: Bash
+      09:20:00–09:30:00   10m 00s  waiting task: b1 Wait for free memory
+      10:05:00–10:30:00   25m 00s  waiting for the operator — reason: the next task
+      …
+    Not running: 8h 08m
+      00:00:00–09:00:00    9h 00m
+      …
+    Check: 4h 02m + 11h 50m + 8h 08m = 24h 00m ✓
+  All 2 sessions: work 5h 01m (at least one session working) · idle 2h 30m (running, none working) · not running 16h 29m
+```
+
+- **Idle** is a session that only waits: for your message, a permission prompt, a question dialog, a limit or its
+  reset, or a background task that itself only waits (for free memory, a limit, a timer). **Work** is everything else
+  while it runs: turns, tool calls and background tasks that work (a test or CI run, an executor, a subagent). **Not
+  running** is the time with no Claude Code process for the session. The three add up to the day: 24 hours, 23 or 25
+  on the day the clocks change; a day still in progress adds up to the time so far.
+- A permission prompt is seen through the Notification hook, which Claude Code runs 6 seconds into a prompt still
+  open, so a prompt answered sooner counts as work. There is no PermissionRequest hook: Claude Code would hold every
+  prompt until such a hook ended, and count it as one that may answer the prompt.
+- A background task counts by its type (a subagent works, a monitor waits) or by the words of its description (one
+  that waits for free memory or a limit waits; a test, CI, build or executor run works). When one starts, the hook
+  tells the model how it counts, and `orch activity mark <task> wait|work` corrects it; a script that waits and then
+  works runs `orch activity mark work` when the work begins (`orch guide activity`).
+- `orch activity note "<reason>"` adds a reason to a wait; the totals never depend on it.
+- Each session's waits and work are its own; with several sessions, the last line joins them.
+- Options: `--day YYYY-MM-DD`, `--since`/`--until`, `--days N`, `--session ID`, `--project PATH`, `--under PATH`
+  (every project in a folder), `--totals` (sums only), `--json`.
+- A session with no activity lines (from before this version) is estimated from its Claude Code transcript and marked
+  so. There a long foreground command is shown as undecided: a transcript does not tell a permission prompt from a
+  running command.
+- A session's record is removed 60 days after its last line. `ORCH_ACTIVITY=0` turns the record off.
+
 ## Project rules for every executor
 
 Different agents read project rules from different files:
@@ -493,6 +539,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/claude_usage.json` | the Claude subscription's last known window usage and its recent history, for the budget mode (`orch budget`) |
 | `~/.lanewise/codex_usage.json` | the Codex account's last known limits, per `CODEX_HOME` (the `Codex subscription:` line) |
 | `~/.lanewise/session_tokens/<session>.json` | one session's offsets, token totals, `paid_via` (subscription or API) and daily buckets; after a day quiet, hooks/reports fold it and remove it only after the daily store update succeeds |
+| `~/.lanewise/activity/<session>.jsonl` | each session's activity record for `orch activity`: per hook event its time and kind, the kind of a turn's start (operator, background task, another session), the tool name and duration of a call, the running background tasks' ids, types, classes and descriptions (cut to 80 characters), and your reasons; never a prompt, a command or a reply; removed 60 days after its last line |
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
 | `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`) |

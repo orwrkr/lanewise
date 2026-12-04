@@ -10,6 +10,11 @@ account, no server, no telemetry and no analytics, and nothing about you or your
   tokens it spent) and the daily totals: per day, project, provider, model and account the tokens and the estimated
   cost, with the subscription limit points used and each day's first and last account balance, kept for two months.
   `ORCH_USAGE_LOG=0` turns off both the usage log and the daily totals.
+- `~/.lanewise/activity/`: each session's activity record, from which `orch activity` reports when it worked and
+  when it waited: the time and kind of each hook event, the names and durations of tool calls, the running
+  background tasks' descriptions (cut to 80 characters) and the reasons the model notes. It holds no prompt, no
+  command and no reply, and a session's record is removed 60 days after its last line. `ORCH_ACTIVITY=0` turns it
+  off.
 - `<project>/.lanewise/` in projects where you used the plugin: executor runs, task prompts and manual tasks.
 
 Before 0.36.0 both folders were named `.partitura`; before 0.35.0, `.orchestra`. `orch` reads either where it is,

@@ -34,6 +34,9 @@ def cmd_hook(a):
         if data.get("cwd") and not os.environ.get("ORCH_PROJECT_DIR") and not os.environ.get("CLAUDE_PROJECT_DIR"):
             os.environ["ORCH_PROJECT_DIR"] = data["cwd"]
         sid = data.get("session_id") or session_id()
+        activity = activity_record(a.event, data, sid)     # first: Claude Code cancels a hook past its timeout
+        if a.event in ACTIVITY_ONLY_EVENTS + ACTIVITY_RETIRED_EVENTS:
+            return 0
         if a.event == "session-end":
             forget(sid)               # no longer a Claude consumer
             log_session(data)         # usage snapshot of the main thread + subagents; silent
@@ -46,6 +49,7 @@ def cmd_hook(a):
                 watch_forget(sid)     # neither must this session's watch answer
             except Exception:
                 pass
+            activity_prune()          # activity files untouched for 60 days; one directory listing
             return 0
         has_state = (project_dir() / state_dir_name()).exists()
         entrypoint = os.environ.get("CLAUDE_CODE_ENTRYPOINT") or ""
@@ -100,7 +104,8 @@ def cmd_hook(a):
                 watch = watch_event(sid, "post-tool")         # a question, or the pause's end; at most once per 2 min
             except Exception:
                 watch = None
-            events = [e for e in [budget_event(sid), codex_event(sid), watch] if e] + spending + fallback_event()   # on a change only
+            events = [e for e in [budget_event(sid), codex_event(sid), watch, activity] if e] + spending \
+                + fallback_event()    # on a change only; `activity`: a background task just started, and its class
             if has_state:
                 stamp = state_dir() / ".last_hook_check"
                 last = stamp.stat().st_mtime if stamp.exists() else 0

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.44.0
+
+- **`orch activity` and `/lanewise:activity`: each session's work and idle time.** The hooks now record, for every
+  interactive session, when it works and when it only waits, and `orch activity` lists a day's work intervals and idle
+  intervals with what each wait was for, their sums, the time the session did not run, and a check that the three add
+  up to 24 hours (23 or 25 on a day the clocks change); several sessions of a project are also joined. A session that waited hours at a permission prompt or
+  for free memory while the limit window ran out was invisible before.
+  - Idle: a wait for the operator's message, a permission prompt, a question dialog, a limit or its reset, or a
+    background task that itself only waits (for free memory, a limit, a timer). Work: turns, tool calls and background
+    tasks that work (a test or CI run, an executor, a subagent).
+  - The record needs nothing from the model. A background task counts by its type or by the words of its description;
+    when one starts, the hook tells the model how it counts, and `orch activity mark` corrects it, also from a script
+    that first waits and then works. `orch activity note` adds an optional reason to a wait.
+  - New hooks, for this record only and silent: Notification (a permission prompt or a dialog still open after 6
+    seconds), PostToolUseFailure, StopFailure (a turn ended by an API error or a limit) and Interrupt. There is no
+    PermissionRequest hook: Claude Code holds a prompt until such a hook ends, and counts it as one that may answer
+    the prompt. The activity line is written before a hook does anything else, so a hook cut off at its timeout still
+    leaves it.
+  - A subagent's tool calls are background work; a call begun before a permission prompt counts as work while the
+    prompt is open.
+  - A session with no activity lines, older than this version, is estimated from its Claude Code transcript and marked
+    so; a long foreground command there is shown as undecided, since a transcript does not tell a permission prompt from
+    a running command. Checked against a day logged by hand: every idle interval but the permission prompt was found,
+    within about a minute.
+  - `~/.lanewise/activity/<session>.jsonl` holds per event its time and kind, tool names and durations, the running
+    background tasks' descriptions cut to 80 characters and the noted reasons; never a prompt, a command or a reply.
+    A session's record is removed 60 days after its last line; `ORCH_ACTIVITY=0` turns it off.
+
 ## 0.43.0
 
 - **`orch launch deepseek --window` and `/lanewise:lead`: a DeepSeek-led session in a new terminal window.** A lead

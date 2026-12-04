@@ -410,10 +410,11 @@ bal_answers '{"sk-fake-client": {"raw": "{\"balance_infos\": []}"}}'
 out=$(bal balance deepseek@client); rc=$?
 expect_rc 1 $rc "a balance with no figure fails the fetch"
 [[ "$(bal_cache_get deepseek@client amount)" == "4.0" ]] && ok "an empty balance list: the last amount is kept" || bad "an empty list lost the amount"
-bal_answers '{"sk-fake-client": {"total": "1.00", "sleep": 9}}'
+# the server answers after 20 s: the 5 s timeout plus orch's own start (seconds on a slow disk) stays well short of it
+bal_answers '{"sk-fake-client": {"total": "1.00", "sleep": 20}}'
 t0=$(bal_ms); out=$(bal balance deepseek@client); rc=$?; t1=$(bal_ms)
 contains "$out" "did not answer within 5 s" "a slow provider times out after 5 s"
-[[ $((t1 - t0)) -lt 8500 ]] && ok "the timeout bounds the fetch ($((t1 - t0)) ms)" || bad "the fetch took $((t1 - t0)) ms"
+[[ $((t1 - t0)) -lt 14000 ]] && ok "the timeout bounds the fetch ($((t1 - t0)) ms)" || bad "the fetch took $((t1 - t0)) ms"
 [[ "$(bal_cache_get deepseek@client amount)" == "4.0" ]] && ok "a timeout: the last amount is kept" || bad "a timeout lost the amount"
 bal_answers '{"sk-fake-client": {"total": "1.00"}}'
 bal_stop

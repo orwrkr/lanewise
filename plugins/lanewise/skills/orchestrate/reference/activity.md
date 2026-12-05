@@ -36,5 +36,7 @@ change). `--day`, `--since`/`--until`, `--days N`, `--session ID`, `--project PA
 `--json`. A session without hook lines (older, or before the plugin was updated) is estimated from its transcript and
 marked so; there a call the operator allowed at a prompt is idle, one that needed no prompt works, `/exit` ends the
 run, and only a long call whose entry does not say how it was allowed is "undecided". A wait while a background task
-works is work, within a turn too. `orch usage --daily` adds the sums for its days next to the tokens: each session's own work and idle
-time added up, and all sessions together.
+works is work, within a turn too. The idle time is also summed by what was awaited. While the computer slept (the
+system log's sleep spans) no session ran: that time is "computer asleep", within the time not running.
+`orch usage --daily` adds the sums for its days next to the tokens: each session's own work and idle time added up,
+by what was awaited, and all sessions together.

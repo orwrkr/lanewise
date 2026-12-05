@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.46.0
+
+- **The computer's sleep is time not running.** While the computer sleeps every process is frozen, so a session open
+  then neither works nor waits: `orch activity` cuts the system log's sleep spans out of the sessions' time and shows
+  them as "computer asleep" within the time not running (also in `--json`, the joint line and `orch usage --daily`),
+  whether a session was open or not. On a machine with modern standby it was most of the idle time a session left
+  open overnight showed; on the machine it was checked on, not one activity line was written inside a standby span.
+  - The log: Windows' System log through `wevtutil` (Kernel-Power 506 and 507, a modern standby entered and left;
+    Power-Troubleshooter 1, a sleep or hibernation with both its times), also from WSL; systemd's journal
+    (`systemd-sleep`); macOS's `pmset -g log`. Where none can be read nothing is cut. The Linux and macOS forms are
+    read as documented and checked against samples, not yet on such a machine.
+  - `~/.lanewise/activity/sleep.json` keeps the spans read (their times only) for 60 days, past the log's rotation;
+    `ORCH_SLEEP=0` turns this off.
+- **The idle time by what was awaited:** `orch activity` gives each session's idle time per kind (the operator, a
+  permission prompt, a waiting task…) next to its sum, in text and in `--json` (`idle_by`); `orch usage --daily` adds
+  the same over its days.
+
 ## 0.45.0
 
 Follow-ups to `orch activity` from a first real check against a session's hand-kept idle log.

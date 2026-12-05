@@ -121,6 +121,7 @@ export ORCH_CODEX_BIN; ORCH_CODEX_BIN="$(native "$T/fakebin/fake_codex.py")"    
 export FAKE_LOG FAKE_ENV_LOG FAKE_LATE CLAUDE_CODE_SESSION_ID=sess-test
 FAKE_LOG="$(native "$T/fake.log")"; FAKE_ENV_LOG="$(native "$T/fake_env.log")"; FAKE_LATE="$(native "$T/late.txt")"
 export CLAUDE_CONFIG_DIR; CLAUDE_CONFIG_DIR="$(native "$T/claude-cfg")"          # fake transcripts for orch usage
+export ORCH_SLEEP=0                      # never this machine's sleep log (orch activity): a test names its own records
 
 # fake claude for the DeepSeek worker: records argv/env/system prompt, answers in stream-json
 cat > "$T/fakebin/fake_claude.py" <<'EOF' || die "cannot write fake claude"

@@ -884,21 +884,26 @@ def daily_csv(leaves, subs=(), day_subs=()):
     return "\n".join(lines)
 
 
-def daily_activity_sums(t, not_running=None):
-    """'work 6h 10m · idle 3h 05m', with the undecided time when there is any and the time not running when given."""
+def daily_activity_sums(t, together=None):
+    """'work 6h 10m · idle 3h 05m', with the undecided time when there is any, and the time not running (of it the
+    computer's sleep) from `together` when given."""
     parts = ["work " + activity_dur(t["work"]), "idle " + activity_dur(t["idle"])]
     if t["undecided"]:
         parts.append("undecided " + activity_dur(t["undecided"]))
-    if not_running is not None:
-        parts.append("not running " + activity_dur(not_running))
+    if together is not None:
+        parts.append("not running " + activity_dur(together["not_running"]) + daily_asleep(together))
     return " · ".join(parts)
+
+
+def daily_asleep(u):
+    return " (%s %s)" % (ACTIVITY_ASLEEP, activity_dur(u["asleep"])) if u.get("asleep") else ""
 
 
 def daily_activity_together(u):
     """All sessions together, as `orch activity` words it."""
-    return "work %s (at least one working)%s · idle %s (running, none working) · not running %s" % (
+    return "work %s (at least one working)%s · idle %s (running, none working) · not running %s%s" % (
         activity_dur(u["work"]), " · undecided %s" % activity_dur(u["undecided"]) if u["undecided"] else "",
-        activity_dur(u["idle"]), activity_dur(u["not_running"]))
+        activity_dur(u["idle"]), activity_dur(u["not_running"]), daily_asleep(u))
 
 
 def daily_sessions(n):
@@ -912,12 +917,13 @@ def daily_activity_lines(act, folder=None, all_projects=False):
     if not n:
         return ["Session time (orch activity): no session ran on these days."]
     if n == 1:
-        lines = ["Session time (orch activity), 1 session: " +
-                 daily_activity_sums(act, act["all_sessions"]["not_running"])]
+        lines = ["Session time (orch activity), 1 session: " + daily_activity_sums(act, act["all_sessions"])]
     else:
         lines = ["Session time (orch activity), %s: %s (each session's own, added up)" % (
                      daily_sessions(n), daily_activity_sums(act)),
                  "  Together: " + daily_activity_together(act["all_sessions"])]
+    if act["idle"]:
+        lines.insert(1, "  Idle by what was awaited: " + activity_by_kind(act["idle_by"]))
     if (all_projects or folder) and len(act["projects"]) > 1:
         for p in act["projects"]:
             label = daily_project_label(p["project"], folder, 40) if p["project"] else "(no project)"
@@ -931,7 +937,7 @@ def daily_activity_day(item):
     """One day's session time line of `--by day`."""
     n = item["sessions"]
     if n == 1:
-        return "  Session time, 1 session: " + daily_activity_sums(item, item["all_sessions"]["not_running"])
+        return "  Session time, 1 session: " + daily_activity_sums(item, item["all_sessions"])
     return "  Session time, %s: %s (added up); together: %s" % (
         daily_sessions(n), daily_activity_sums(item), daily_activity_together(item["all_sessions"]))
 

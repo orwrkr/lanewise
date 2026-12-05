@@ -18,6 +18,9 @@ account, no server, no telemetry and no analytics, and nothing about you or your
   off. For a session transcript of 1 MB or more, `~/.lanewise/activity/transcripts/` keeps what the report read from
   it, so the next report reads only what was added: the same kinds of events, the session's title and working folder,
   and where the reading stopped; no command either. It is removed 60 days after its last update.
+  `~/.lanewise/activity/sleep.json` keeps the computer's sleep spans that `orch activity` read from the system log
+  (Windows' System log, systemd's journal or macOS's power log): their start and end times, nothing else, for 60
+  days. `ORCH_SLEEP=0` turns the reading off.
 - `<project>/.lanewise/` in projects where you used the plugin: executor runs, task prompts and manual tasks.
 
 Before 0.36.0 both folders were named `.partitura`; before 0.35.0, `.orchestra`. `orch` reads either where it is,

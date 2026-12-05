@@ -11,6 +11,9 @@
 # background task's report began, a question dialog, the end of a background task, /exit); a session with no lines at
 # all is estimated from its transcript alone, and the report says so. The operator's corrections of past spans
 # (`orch activity fix`) are lines too, applied last over the intervals and marked as theirs.
+# While the computer sleeps (Windows' modern standby, sleep or hibernation; a Linux suspend; a Mac's sleep) every
+# process is frozen, so a session open then does not run: the system log's sleep spans are cut out of the intervals
+# and shown as "computer asleep" within the time not running, whether a session was open or not.
 # One writer per session, so no lock: a line is one small append, written before the hook does anything else, since
 # Claude Code cancels a hook that runs past its timeout. A file goes ACTIVITY_KEEP_DAYS after its last line.
 # Subagents' tool calls come through the same hooks, marked "sub": they are background work. A permission prompt
@@ -28,6 +31,8 @@ ACTIVITY_TR_MARKERS = tuple(m.encode() for m in ('"origin"', '"tool_use"', '"too
                                                   "SessionStart:", "scheduled_task_fire", '"ai-title"',
                                                   "interrupted by user", "<command-name>"))
 ACTIVITY_EXIT_COMMANDS = ("exit", "quit")   # local commands that end the session's process
+ACTIVITY_SLEEP_FILE = ACTIVITY_DIR / "sleep.json"   # the computer's sleep spans, kept past the system log's rotation
+ACTIVITY_ASLEEP = "computer asleep"
 ACTIVITY_KEEP_DAYS = 60
 ACTIVITY_DESC_CHARS = 80
 ACTIVITY_REASON_CHARS = 200
@@ -888,7 +893,8 @@ def activity_session(sid, path=None, transcript=None, now_t=None):
     else:
         stream = tr_events
         estimated_until = ACTIVITY_WHOLE if tr_events else None
-    intervals = activity_fixed(activity_intervals(stream, alive_until=alive), meta.get("fixes"))
+    intervals = activity_awake(activity_fixed(activity_intervals(stream, alive_until=alive), meta.get("fixes")),
+                               activity_sleeps(now_t))
     project = meta.get("project")
     if not project and info.get("cwd"):
         try:
@@ -917,6 +923,174 @@ def activity_fixed(intervals, fixes):
                 out.append(dict(iv, s=fx["e"]))
         intervals = activity_merge(out)
     return intervals
+
+
+# ───────────── the computer's sleep: no session runs then ─────────────
+
+_activity_sleep_memo = {}
+
+
+def activity_sleep_text(since):
+    """The system log's sleep and wake records since `since`, as its tool prints them, or None where no log can be read:
+    Windows' System log through wevtutil (also from WSL, whose machine is the Windows one), systemd's journal, macOS's
+    pmset log. ORCH_SLEEP names a file to read instead (any of the three forms)."""
+    src = os.environ.get("ORCH_SLEEP", "")
+    if src:
+        try:
+            return Path(src).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    import platform
+    import shutil
+    import subprocess
+    wsl = bool(os.environ.get("WSL_DISTRO_NAME")) or "microsoft" in platform.release().lower()
+    if os.name == "nt" or wsl:
+        exe = shutil.which("wevtutil") or shutil.which("wevtutil.exe")    # WSL: on the Windows PATH it appends
+        stamp = since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        argv = [exe, "qe", "System", "/f:xml",
+                "/q:*[System[((Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=506 or EventID=507)) or "
+                "(Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1)) and "
+                "TimeCreated[@SystemTime>='%s']]]" % stamp]
+    elif sys.platform == "darwin":
+        argv = [shutil.which("pmset"), "-g", "log"]
+    else:
+        argv = [shutil.which("journalctl"), "-q", "--no-pager", "-o", "short-iso-precise", "-t", "systemd-sleep",
+                "--since", since.astimezone().strftime("%Y-%m-%d %H:%M:%S")]
+    if not argv[0]:
+        return None
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+                           creationflags=0x08000000 if os.name == "nt" else 0)    # CREATE_NO_WINDOW
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
+def activity_sleep_spans(text):
+    """[(asleep, awake)] from sleep and wake records: Windows' (wevtutil XML: Kernel-Power 506 and 507, a modern standby
+    entered and left; Power-Troubleshooter 1, logged at the wake from a sleep or hibernation with both times), systemd's
+    (systemd-sleep: entering a sleep state, returned from it) or macOS's (pmset: Sleep, then Wake or DarkWake). An entry
+    with no exit is dropped at the next entry: its exit record was lost."""
+    def stamp(s):
+        s = re.sub(r"(\.\d{6})\d+", r"\1", s.strip()).replace("Z", "+00:00")
+        s = re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", s.replace(" +", "+").replace(" -", "-"))
+        t = parse_iso(s.replace(" ", "T", 1))
+        return t.astimezone() if t else None      # local, as the report reads the clock
+
+    marks = []                                # (when it was logged, "in" | "out" | "whole", its span)
+    for ev in re.findall(r"<Event[ >].*?</Event>", text, re.S):
+        eid = re.search(r"<EventID[^>]*>(\d+)</EventID>", ev)
+        when = re.search(r"SystemTime=['\"]([^'\"]+)['\"]", ev)
+        t = stamp(when.group(1)) if when else None
+        if not (eid and t):
+            continue
+        if "Microsoft-Windows-Kernel-Power" in ev and eid.group(1) in ("506", "507"):
+            marks.append((t, "in" if eid.group(1) == "506" else "out", None))
+        elif "Microsoft-Windows-Power-Troubleshooter" in ev and eid.group(1) == "1":
+            got = dict(re.findall(r"<Data Name=['\"](SleepTime|WakeTime)['\"]>([^<]+)</Data>", ev))
+            s, e = stamp(got.get("SleepTime", "")), stamp(got.get("WakeTime", ""))
+            if s and e and e > s:
+                marks.append((e, "whole", (s, e)))
+    for line in text.splitlines():
+        m = re.match(r"(\d{4}-\d\d-\d\dT\S+)\s+\S+\s+systemd-sleep\[\d+\]:\s+(.*)", line)
+        if m:
+            kind = "in" if re.search(r"Entering sleep state|Suspending system|Hibernating system", m.group(2)) else \
+                "out" if re.search(r"returned from sleep|System resumed", m.group(2)) else None
+        else:
+            m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}) (Sleep|Wake|DarkWake)\s", line)
+            kind = ("in" if m.group(2) == "Sleep" else "out") if m else None
+        t = stamp(m.group(1)) if kind else None
+        if t:
+            marks.append((t, kind, None))
+    spans, entered = [], None
+    for t, kind, whole in sorted(marks, key=lambda x: x[0]):
+        if kind == "in":
+            entered = t
+        elif kind == "out":
+            if entered is not None and t > entered:
+                spans.append((entered, t))
+            entered = None
+        else:                                 # Windows logs it at the wake, after an empty standby of that moment
+            spans.append(whole)
+            entered = None
+    return activity_union(spans)
+
+
+def activity_sleeps(now_t=None):
+    """The computer's sleep spans of the last ACTIVITY_KEEP_DAYS days, sorted: those ACTIVITY_SLEEP_FILE keeps and
+    those the system log adds since its last reading (a day back, for a record written late); the file keeps what the
+    log's rotation drops. Read once per run; [] with ORCH_SLEEP=0 or where no log was ever read."""
+    if "spans" in _activity_sleep_memo:
+        return _activity_sleep_memo["spans"]
+    if os.environ.get("ORCH_SLEEP") == "0":
+        return []
+    now_t = now_t or now()
+    floor = now_t - dt.timedelta(days=ACTIVITY_KEEP_DAYS)
+    keep = activity_enabled()
+    try:
+        cache = read_json(ACTIVITY_SLEEP_FILE, {}) if keep else {}
+        cache = cache if isinstance(cache, dict) else {}
+    except Exception:
+        cache = {}
+    spans = []
+    for pair in cache.get("spans") or []:
+        try:
+            s, e = parse_iso(pair[0]), parse_iso(pair[1])
+        except (TypeError, IndexError):
+            continue
+        if s and e and e > s:
+            spans.append((s.astimezone(), e.astimezone()))
+    checked = parse_iso(cache.get("checked")) if isinstance(cache.get("checked"), str) else None
+    text = activity_sleep_text(max(floor, checked - dt.timedelta(days=1)) if checked else floor)
+    if text is not None:
+        spans.extend(activity_sleep_spans(text))
+    spans = [(s, e) for s, e in activity_union(spans) if e > floor and s < now_t]
+    if keep and text is not None:
+        try:
+            write_json(ACTIVITY_SLEEP_FILE, {"v": 1, "checked": iso(now_t), "spans": [[iso(s), iso(e)] for s, e in spans]},
+                       compact=True)
+        except Exception:                     # the report stands without its copy
+            pass
+    _activity_sleep_memo["spans"] = spans
+    return spans
+
+
+def activity_sleep_between(sleeps, a, b):
+    """The sleep spans (sorted, joined) that reach into [a, b)."""
+    import bisect
+    memo = _activity_sleep_memo
+    if memo.get("of") is not sleeps:          # the starts, listed once per list of spans
+        memo["of"], memo["starts"] = sleeps, [s for s, _ in sleeps]
+    i = max(0, bisect.bisect_right(memo["starts"], a) - 1)
+    out = []
+    while i < len(sleeps) and sleeps[i][0] < b:
+        if sleeps[i][1] > a:
+            out.append(sleeps[i])
+        i += 1
+    return out
+
+
+def activity_awake(intervals, sleeps):
+    """The intervals with the computer's sleep cut out: no session runs while it sleeps."""
+    if not sleeps or not intervals:
+        return intervals
+    out = []
+    for iv in intervals:
+        start = iv["s"]
+        for s, e in activity_sleep_between(sleeps, iv["s"], iv["e"]):
+            if s > start:
+                out.append(dict(iv, s=start, e=s))
+            start = max(start, e)
+        if start < iv["e"]:
+            out.append(dict(iv, s=start, e=iv["e"]))
+    return out
+
+
+def activity_both(spans, sleeps):
+    """The parts of the joined `spans` that the sleep spans cover."""
+    if not spans or not sleeps:
+        return []
+    return activity_minus(spans, activity_minus(spans, activity_sleep_between(sleeps, spans[0][0], spans[-1][1])))
 
 
 # ───────────── days, projects and the report ─────────────
@@ -992,13 +1166,22 @@ def activity_day(session, day, now_t):
     upto = min(b, max(now_t, a))
     running = activity_union([(iv["s"], iv["e"]) for iv in ivs])
     off = activity_minus([(a, upto)], running)
+    asleep = activity_both(off, activity_sleeps(now_t))
     later = [(upto, b)] if upto < b else []
     tot = {c: sum((iv["e"] - iv["s"]).total_seconds() for iv in ivs if iv["cls"] == c) for c in ("work", "idle", "unsure")}
     tot["off"] = activity_secs(off)
+    tot["asleep"] = activity_secs(asleep)
     tot["later"] = activity_secs(later)
+    by = {}
+    for iv in ivs:
+        if iv["cls"] == "idle":
+            label = ACTIVITY_KIND_LABEL.get(iv["kind"], iv["kind"])
+            by[label] = by.get(label, 0) + (iv["e"] - iv["s"]).total_seconds()
+    tot["idle_by"] = by
     est = session["estimated_until"]
     return {"session": session["session"], "title": session["title"], "project": session["project"],
-            "estimated_until": est if est and est > a else None, "intervals": ivs, "off": off, "totals": tot}
+            "estimated_until": est if est and est > a else None, "intervals": ivs,
+            "off": sorted(asleep + activity_minus(off, asleep)), "asleep": asleep, "totals": tot}
 
 
 def activity_scan(folder, depth):
@@ -1171,7 +1354,8 @@ def activity_report_day(day, rows, now_t, totals_only):
             groups.append(("Undecided", "unsure"))
         for label, cls in groups:
             ivs = [iv for iv in r["intervals"] if iv["cls"] == cls]
-            lines.append("    %s: %s" % (label, activity_dur(tot[cls])))
+            lines.append("    %s: %s%s" % (label, activity_dur(tot[cls]),
+                                           " — " + activity_by_kind(tot["idle_by"]) if cls == "idle" and tot[cls] else ""))
             if totals_only:
                 continue
             for iv in ivs:
@@ -1182,10 +1366,12 @@ def activity_report_day(day, rows, now_t, totals_only):
                     what += " — reason: " + iv["reason"]
                 lines.append("      %s–%s  %8s  %s" % (activity_clock(iv["s"], b), activity_clock(iv["e"], b),
                                                      activity_dur((iv["e"] - iv["s"]).total_seconds()), what))
-        lines.append("    Not running: %s" % activity_dur(tot["off"]))
+        lines.append("    Not running: %s%s" % (activity_dur(tot["off"]), " — %s %s" % (
+            ACTIVITY_ASLEEP, activity_dur(tot["asleep"])) if tot["asleep"] else ""))
         if not totals_only:
             for s, e in r["off"]:
-                lines.append("      %s–%s  %8s" % (activity_clock(s, b), activity_clock(e, b), activity_dur((e - s).total_seconds())))
+                lines.append(("      %s–%s  %8s  %s" % (activity_clock(s, b), activity_clock(e, b), activity_dur(
+                    (e - s).total_seconds()), ACTIVITY_ASLEEP if (s, e) in r["asleep"] else "")).rstrip())
         parts = [activity_dur(tot["work"]), activity_dur(tot["idle"])] + \
             ([activity_dur(tot["unsure"])] if tot["unsure"] else []) + [activity_dur(tot["off"])]
         whole = tot["work"] + tot["idle"] + tot["unsure"] + tot["off"]
@@ -1196,10 +1382,16 @@ def activity_report_day(day, rows, now_t, totals_only):
     if len(rows) > 1:
         u = activity_union_totals(rows, a, b, now_t)
         lines.append("  All %d sessions: work %s (at least one session working)%s · idle %s (running, none working) · "
-                     "not running %s" % (len(rows), activity_dur(u["work"]),
-                                         " · undecided %s" % activity_dur(u["undecided"]) if u["undecided"] else "",
-                                         activity_dur(u["idle"]), activity_dur(u["off"])))
+                     "not running %s%s" % (len(rows), activity_dur(u["work"]),
+                                           " · undecided %s" % activity_dur(u["undecided"]) if u["undecided"] else "",
+                                           activity_dur(u["idle"]), activity_dur(u["off"]),
+                                           " (%s %s)" % (ACTIVITY_ASLEEP, activity_dur(u["asleep"])) if u["asleep"] else ""))
     return lines
+
+
+def activity_by_kind(by):
+    """'waiting for the operator 2h 10m · permission prompt 12m 00s', the longest first."""
+    return " · ".join("%s %s" % (k, activity_dur(v)) for k, v in sorted(by.items(), key=lambda x: (-x[1], x[0])) if v)
 
 
 def activity_union_totals(rows, a, b, now_t):
@@ -1208,33 +1400,39 @@ def activity_union_totals(rows, a, b, now_t):
     unsure = activity_minus(activity_union([(iv["s"], iv["e"]) for r in rows for iv in r["intervals"]
                                             if iv["cls"] == "unsure"]), work)
     running = activity_union([(iv["s"], iv["e"]) for r in rows for iv in r["intervals"]])
+    off = activity_minus([(a, upto)], running)
     return {"work": activity_secs(work), "undecided": activity_secs(unsure),
             "idle": activity_secs(activity_minus(activity_minus(running, work), unsure)),
-            "off": activity_secs(activity_minus([(a, upto)], running))}
+            "off": activity_secs(off), "asleep": activity_secs(activity_both(off, activity_sleeps(now_t)))}
 
 
 def activity_totals(days, project=None, folder=None, every=False, now_t=None):
     """The session time of `orch usage --daily` over `days` (YYYY-MM-DD, oldest first), in whole seconds: each
-    session's work, idle and undecided time added up; all sessions together (work while at least one works, idle while
-    the running ones all wait, not running while none runs, up to now); the same per day a session ran, and per
-    project."""
+    session's work, idle and undecided time added up, and the idle time by what was awaited; all sessions together
+    (work while at least one works, idle while the running ones all wait, not running while none runs, up to now, and
+    of that the computer's sleep); the same per day a session ran, and per project."""
     now_t = now_t or now()
     since = activity_day_bounds(days[0])[0].timestamp()
     sessions = [activity_session(s, ap, tp, now_t)
                 for s, ap, tp in activity_sessions(project=project, folder=folder, since=since, every=every)]
     seen, by_project, per_day = set(), {}, []
     whole = {"work": 0.0, "idle": 0.0, "undecided": 0.0}
-    together = {"work": 0.0, "undecided": 0.0, "idle": 0.0, "not_running": 0.0}
+    whole_by = {}
+    together = {"work": 0.0, "undecided": 0.0, "idle": 0.0, "not_running": 0.0, "asleep": 0.0}
     estimated = False
     for day in days:
         a, b = activity_day_bounds(day)
         rows = [r for r in (activity_day(s, day, now_t) for s in sessions) if r]
         if not rows:
-            together["not_running"] += (min(b, max(now_t, a)) - a).total_seconds()
+            upto = min(b, max(now_t, a))
+            together["not_running"] += (upto - a).total_seconds()
+            together["asleep"] += activity_secs(activity_both([(a, upto)], activity_sleeps(now_t)))
             continue
         u = activity_union_totals(rows, a, b, now_t)
-        day_all = {"work": u["work"], "undecided": u["undecided"], "idle": u["idle"], "not_running": u["off"]}
+        day_all = {"work": u["work"], "undecided": u["undecided"], "idle": u["idle"], "not_running": u["off"],
+                   "asleep": u["asleep"]}
         day_sum = {"work": 0.0, "idle": 0.0, "undecided": 0.0}
+        day_by = {}
         for r in rows:
             seen.add(r["session"])
             estimated = estimated or bool(r["estimated_until"])
@@ -1243,16 +1441,21 @@ def activity_totals(days, project=None, folder=None, every=False, now_t=None):
             for k, c in (("work", "work"), ("idle", "idle"), ("undecided", "unsure")):
                 day_sum[k] += r["totals"][c]
                 p[k] += r["totals"][c]
+            for k, v in r["totals"]["idle_by"].items():
+                day_by[k] = day_by.get(k, 0) + v
+                whole_by[k] = whole_by.get(k, 0) + v
         for k in whole:
             whole[k] += day_sum[k]
         for k in together:
             together[k] += day_all[k]
         per_day.append(dict({k: round(v) for k, v in day_sum.items()}, day=day, sessions=len(rows),
+                            idle_by={k: round(v) for k, v in day_by.items()},
                             all_sessions={k: round(v) for k, v in day_all.items()}))
     projects = [dict({k: round(p[k]) for k in ("work", "idle", "undecided")}, project=proj, sessions=len(p["sessions"]))
                 for proj, p in by_project.items()]
     projects.sort(key=lambda p: (-p["work"], -p["idle"], p["project"] or ""))
     return dict({k: round(v) for k, v in whole.items()}, sessions=len(seen), estimated=estimated,
+                idle_by={k: round(v) for k, v in whole_by.items()},
                 all_sessions={k: round(v) for k, v in together.items()}, days=per_day, projects=projects)
 
 
@@ -1292,11 +1495,12 @@ def cmd_activity(a):
                 "work": [activity_iv_json(iv) for iv in r["intervals"] if iv["cls"] == "work"],
                 "idle": [activity_iv_json(iv) for iv in r["intervals"] if iv["cls"] == "idle"],
                 "undecided": [activity_iv_json(iv) for iv in r["intervals"] if iv["cls"] == "unsure"],
-                "not_running": [{"start": iso(s), "end": iso(e), "seconds": round((e - s).total_seconds())}
-                                for s, e in r["off"]],
+                "not_running": [dict({"start": iso(s), "end": iso(e), "seconds": round((e - s).total_seconds())},
+                                     **({"asleep": True} if (s, e) in r["asleep"] else {})) for s, e in r["off"]],
                 "totals": {"work": round(r["totals"]["work"]), "idle": round(r["totals"]["idle"]),
                            "undecided": round(r["totals"]["unsure"]), "not_running": round(r["totals"]["off"]),
-                           "ahead": round(r["totals"]["later"])}} for r in rows],
+                           "asleep": round(r["totals"]["asleep"]), "ahead": round(r["totals"]["later"]),
+                           "idle_by": {k: round(v) for k, v in r["totals"]["idle_by"].items()}}} for r in rows],
                 "all_sessions": {("not_running" if k == "off" else k): round(v)
                                  for k, v in activity_union_totals(rows, a0, b0, now_t).items()}})
             continue

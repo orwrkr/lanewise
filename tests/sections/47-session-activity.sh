@@ -434,8 +434,10 @@ y = dt.date.today() - dt.timedelta(days=1)
 day = round((dt.datetime.combine(y + dt.timedelta(days=1), dt.time()).astimezone()
              - dt.datetime.combine(y, dt.time()).astimezone()).total_seconds())
 assert (a["sessions"], a["work"], a["idle"], a["undecided"], a["estimated"]) == (2, 4200, 2100, 0, False), a
-assert a["all_sessions"] == {"work": 3600, "undecided": 0, "idle": 900, "not_running": day - 4500}, a
-assert [(d["day"], d["sessions"], d["work"], d["idle"]) for d in a["days"]] == [(str(y), 2, 4200, 2100)], a
+assert a["idle_by"] == {"waiting for the operator": 2100}, a
+assert a["all_sessions"] == {"work": 3600, "undecided": 0, "idle": 900, "not_running": day - 4500, "asleep": 0}, a
+assert [(d["day"], d["sessions"], d["work"], d["idle"], d["idle_by"]) for d in a["days"]] == [
+    (str(y), 2, 4200, 2100, {"waiting for the operator": 2100})], a
 assert [(p["sessions"], p["work"], p["idle"]) for p in a["projects"]] == [(2, 4200, 2100)], a
 EOF
 out=$(daily --project "$(native "$T/act-usage")" --by day)
@@ -443,6 +445,7 @@ contains "$out" "Session time (orch activity), 2 sessions: work 1h 10m · idle 3
   "usage --daily: the sessions' work and idle time added up"
 contains "$out" "  Together: work 1h 00m (at least one working) · idle 15m 00s (running, none working) · not running" \
   "usage --daily: all sessions together"
+contains "$out" "  Idle by what was awaited: waiting for the operator 35m 00s" "usage --daily: the idle time by what was awaited"
 contains "$out" "  Session time, 2 sessions: work 1h 10m · idle 35m 00s (added up); together: work 1h 00m" \
   "usage --daily --by day: each day's session time"
 out=$(daily --under "$(native "$T")")
@@ -606,3 +609,82 @@ out=$($ORCH activity --day 2025-10-12 --session sess-pd)
 contains "$out" "(estimated from its transcript)" "a session whose only line is a fix is still estimated from its transcript"
 contains "$out" "16:11:00–16:20:00    9m 00s  the operator's time" "the fix applies over the transcript's estimate"
 contains "$(cd "$REPO" && $ORCH activity --day 2025-10-12 --totals)" "Session sess-pd" "the fixed session stays in its project's report"
+
+# the computer's sleep, from the system log in its three forms: not running, whatever the session did
+SL="$T/sleep"; mkdir -p "$SL"; : > "$SL/none.txt"
+$PY - "$(native "$AH")" "$(native "$f")" "$(native "$SL")" <<'EOF' || bad "cannot write the sleep fixtures"
+import datetime as dt, json, sys
+proj = json.loads(open(sys.argv[2], encoding="utf-8").readline())["project"]
+y = dt.date.today() - dt.timedelta(days=1)
+at = lambda h, m, s=0: dt.datetime.combine(y, dt.time(h, m, s)).astimezone()
+t = lambda h, m: at(h, m).isoformat(timespec="milliseconds")
+suite = {"id": "b5", "type": "shell", "cls": "work", "by": "words", "desc": "Run the test suite"}
+recs = [{"t": t(9, 0), "e": "start", "src": "startup", "project": proj}, {"t": t(9, 1), "e": "prompt", "kind": "operator"},
+        {"t": t(9, 5), "e": "stop", "bg": [suite]}, {"t": t(12, 0), "e": "prompt", "kind": "operator"},
+        {"t": t(12, 10), "e": "stop"}, {"t": t(12, 30), "e": "end", "why": "other"}]
+open(sys.argv[1] + "/sess-sl.jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in recs))
+utc = lambda h, m, s=0: at(h, m, s).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.1234567Z")
+def ev(provider, eid, when, data=""):
+    return ("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='%s' Guid='{0}'/>"
+            "<EventID>%s</EventID><Level>4</Level><TimeCreated SystemTime='%s'/><Computer>host</Computer></System>"
+            "<EventData>%s</EventData></Event>" % (provider, eid, when, data))
+kp, pt = "Microsoft-Windows-Kernel-Power", "Microsoft-Windows-Power-Troubleshooter"
+win = [ev(kp, 507, utc(5, 0)),                                     # an exit with no entry: nothing
+       ev(kp, 506, utc(10, 0), "<Data Name='Reason'>12</Data>"), ev(kp, 507, utc(11, 0)),
+       ev(kp, 506, utc(21, 0)), ev(kp, 506, utc(21, 10)), ev(kp, 507, utc(21, 20)),   # the first entry lost its exit
+       ev(kp, 506, utc(23, 30)), ev(kp, 507, utc(23, 30)),         # Windows' empty standby at the wake
+       ev(pt, 1, utc(23, 30, 10), "<Data Name='SleepTime'>%s</Data><Data Name='WakeTime'>%s</Data>" % (utc(22, 30), utc(23, 30))),
+       ev("Microsoft-Windows-Kernel-General", 1, utc(15, 0))]      # another provider's event 1: nothing
+open(sys.argv[3] + "/win.xml", "w", encoding="utf-8").write("\r\n".join(win) + "\r\n")
+z = lambda h, m: at(h, m).strftime("%Y-%m-%dT%H:%M:%S.123456%z")
+open(sys.argv[3] + "/journal.txt", "w", encoding="utf-8").write("\n".join([
+    "%s host systemd-sleep[812]: Entering sleep state 'suspend'..." % z(10, 0),
+    "%s host systemd-logind[640]: The system will suspend now!" % z(10, 0),
+    "%s host systemd-sleep[812]: System returned from sleep state." % z(11, 0),
+    "%s host systemd-sleep[901]: Suspending system..." % z(22, 30),
+    "%s host systemd-sleep[901]: System resumed." % z(23, 30)]) + "\n")
+p = lambda h, m: at(h, m).strftime("%Y-%m-%d %H:%M:%S %z")
+open(sys.argv[3] + "/pmset.txt", "w", encoding="utf-8").write("\n".join([
+    "%s Sleep               \tEntering Sleep state due to 'Idle Sleep':TCPKeepAlive=active Using AC (Charge:100%%) 3600 secs" % p(10, 0),
+    "%s Assertions          \tPID 123(app) Created PreventUserIdleSystemSleep" % p(10, 30),
+    "%s Wake                \tDarkWake to FullWake from Deep Idle [CDNVA] : due to UserActivity Assertion" % p(11, 0),
+    "%s Sleep               \tEntering Sleep state due to 'Clamshell Sleep' Using Batt (Charge:80%%) 3600 secs" % p(22, 30),
+    "%s DarkWake            \tDarkWake from Deep Idle [CDN] : due to NUB.SPMI0.SW3 Using BATT" % p(23, 30)]) + "\n")
+EOF
+slept() { ORCH_SLEEP="$(native "$SL/$1")" $ORCH activity --day "$YDAY" --session sess-sl --json; }
+asleep() { $PY -c "
+import json, sys
+s = json.loads(sys.argv[1])['days'][0]['sessions'][0]
+print(' '.join(x['start'][11:16] + '-' + x['end'][11:16] for x in s['not_running'] if x.get('asleep')), s['totals']['asleep'])
+" "$1"; }
+rm -f "$AH/sleep.json"
+out=$(slept win.xml)
+same "$(spans "$out")" "work: 09:01-09:05 turn, 09:05-10:00 background work, 11:00-12:00 background work, 12:00-12:10 turn | idle: 09:00-09:01 waiting for the operator, 12:10-12:30 waiting for the operator | undecided: " \
+  "Windows: a modern standby cuts the background work out (no process runs while the computer sleeps)"
+same "$(asleep "$out")" "10:00-11:00 21:10-21:20 22:30-23:30 7800" \
+  "Windows: standby spans and a hibernation are asleep; an entry without its exit and an exit without its entry are not"
+$PY -c "
+import datetime as dt, json, sys
+t = json.loads(sys.argv[1])['days'][0]['sessions'][0]['totals']
+y = dt.date.today() - dt.timedelta(days=1)
+day = round((dt.datetime.combine(y + dt.timedelta(days=1), dt.time()).astimezone() - dt.datetime.combine(y, dt.time()).astimezone()).total_seconds())
+assert t['idle_by'] == {'waiting for the operator': 1260} and t['work'] + t['idle'] + t['not_running'] + t['ahead'] == day, t
+" "$out" && ok "the session's totals: the idle time by what was awaited, the day still adds up" || bad "idle by kind or the day's sum is wrong"
+out=$(ORCH_SLEEP="$(native "$SL/win.xml")" $ORCH activity --day "$YDAY" --session sess-sl)
+contains "$out" "Idle: 21m 00s — waiting for the operator 21m 00s" "the report sums the idle time by what was awaited"
+contains "$out" "Not running: 21h 30m — computer asleep 2h 10m" "the report gives the computer's sleep within the time not running"
+contains "$out" "10:00:00–11:00:00    1h 00m  computer asleep" "the report marks a span the computer slept"
+same "$(asleep "$(slept none.txt)")" "10:00-11:00 21:10-21:20 22:30-23:30 7800" "the kept spans outlive the log's rotation"
+same "$(asleep "$(ORCH_SLEEP=0 $ORCH activity --day "$YDAY" --session sess-sl --json)")" " 0" "ORCH_SLEEP=0: no sleep is read or kept"
+rm -f "$AH/sleep.json"
+same "$(asleep "$(slept journal.txt)")" "10:00-11:00 22:30-23:30 7200" "systemd's journal: both forms of its sleep records"
+rm -f "$AH/sleep.json"
+same "$(asleep "$(slept pmset.txt)")" "10:00-11:00 22:30-23:30 7200" "macOS's pmset log: Sleep, then Wake or DarkWake"
+out=$(ORCH_SLEEP="$(native "$SL/pmset.txt")" $ORCH usage --daily --since "$YDAY" --until "$YDAY" --project "$(native "$REPO")" --json)
+$PY -c "
+import json, sys
+a = json.loads(sys.argv[1])['activity']
+assert a['all_sessions']['asleep'] == 7200 and a['days'][0]['all_sessions']['asleep'] == 7200, a
+" "$out" && ok "usage --daily: the computer's sleep within the time no session ran" || bad "usage --daily: the sleep is missing"
+contains "$(ORCH_SLEEP="$(native "$SL/pmset.txt")" $ORCH usage --daily --since "$YDAY" --until "$YDAY" --project "$(native "$REPO")")" \
+  "(computer asleep 2h 00m)" "usage --daily names the computer's sleep"

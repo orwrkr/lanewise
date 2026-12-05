@@ -445,7 +445,7 @@ Session 3f9a1c2e · “Config parser” · 29.10 12:01–16:40
 
 There are other modes too: `orch usage --list` shows the project's recent sessions, `--session <id>` a specific one, `--json` gives output for your own reports. Usage is collected per Claude Code session, so from a terminal pick one with `--list` and `--session <id>`; `--session none` shows the records made outside a session (a manual task closed from a terminal, an `orch run` outside one). The project is the main working tree of a git repository: the sessions and runs in its linked worktrees (`git worktree add`, `orch worktree`, `orch run --cd <worktree>`) count toward it, in `--list` and `--daily` alike, so a report from the repository or any of its worktrees covers them all; a folder outside any repository (even one that holds the repository) and a separate clone are projects of their own, which `--all-projects` lists; `--daily --under <folder>` sums every project in one folder. Claude Code deletes old transcripts over time, so the SessionEnd hook saves the session's numbers to the log when the session ends. To disable the log and the daily totals below, set `ORCH_USAGE_LOG=0`.
 
-**Daily totals:** `orch usage --daily` sums the last 14 days for the current project by provider, with per-model and per-account rows under each, and the estimated cost; `--days N`, `--since YYYY-MM-DD` / `--until YYYY-MM-DD` (inclusive local days, at most the 60 kept), `--by day`, `--provider`, `--model`, `--key` (`deepseek@work` or the key's variable name), `--project PATH`, `--under PATH` (every project in that folder, summed, with the per-project split; a path inside a repository or one of its worktrees names the repository), `--all-projects` (with the per-project split), `--json` and `--csv`. The account is the profile label, never the key. A lead session and its subagents count on each message's day, so a session crossing midnight splits between the two days; an executor run counts on the day it ended. Where the provider reports an account balance, a block after the table shows each account's first and last figure over the interval (a top-up shows as a rise); `--by day` shows each day's own first and last figure, and `--json` carries them per day. For a subscription account, the table also estimates the project's share of the limit: both the weekly and 5-hour points used in the interval and the project's estimates by tokens and by cost, computed separately per window over days with both token data and limit samples (coverage is named; zero use and missing samples stay explicit, also per day, in JSON and CSV) — sessions from other devices and claude.ai are not in the denominator, so the share can come out too high. Days older than 60 are pruned. A block after the table gives the session time of the same days and projects, as [`orch activity`](#session-activity-work-and-idle-time) counts it: each session's own work and idle time added up, and all sessions together (work while at least one works, idle while the running ones all wait, and the time none ran); per project with `--under` and `--all-projects`, per day with `--by day`, and in `--json` as `activity` (seconds). It is left out with `--provider`, `--model` or `--key`, since it is not per provider; `--csv` holds the tokens and limits only.
+**Daily totals:** `orch usage --daily` sums the last 14 days for the current project by provider, with per-model and per-account rows under each, and the estimated cost; `--days N`, `--since YYYY-MM-DD` / `--until YYYY-MM-DD` (inclusive local days, at most the 60 kept), `--by day`, `--provider`, `--model`, `--key` (`deepseek@work` or the key's variable name), `--project PATH`, `--under PATH` (every project in that folder, summed, with the per-project split; a path inside a repository or one of its worktrees names the repository), `--all-projects` (with the per-project split), `--json` and `--csv`. The account is the profile label, never the key. A lead session and its subagents count on each message's day, so a session crossing midnight splits between the two days; an executor run counts on the day it ended. Where the provider reports an account balance, a block after the table shows each account's first and last figure over the interval (a top-up shows as a rise); `--by day` shows each day's own first and last figure, and `--json` carries them per day. For a subscription account, the table also estimates the project's share of the limit: both the weekly and 5-hour points used in the interval and the project's estimates by tokens and by cost, computed separately per window over days with both token data and limit samples (coverage is named; zero use and missing samples stay explicit, also per day, in JSON and CSV) — sessions from other devices and claude.ai are not in the denominator, so the share can come out too high. Days older than 60 are pruned. A block after the table gives the session time of the same days and projects, as [`orch activity`](#session-activity-work-and-idle-time) counts it: each session's own work and idle time added up (the idle time also by what was awaited), and all sessions together (work while at least one works, idle while the running ones all wait, and the time none ran, of it the computer's sleep); per project with `--under` and `--all-projects`, per day with `--by day`, and in `--json` as `activity` (seconds). It is left out with `--provider`, `--model` or `--key`, since it is not per provider; `--csv` holds the tokens and limits only.
 
 ## Session activity: work and idle time
 
@@ -459,16 +459,16 @@ The hooks record, for every interactive session, when it works and when it only 
       09:01:00–09:05:00    4m 00s  turn
       09:45:00–10:00:00   15m 00s  background work: b2 Run the test suite
       …
-    Idle: 11h 50m
+    Idle: 10h 58m — waiting for the operator 9h 01m · waiting task 1h 56m · permission prompt 1m 59s
       09:05:00–09:06:59    1m 59s  permission prompt: Bash
       09:20:00–09:30:00   10m 00s  waiting task: b1 Wait for free memory
       10:05:00–10:30:00   25m 00s  waiting for the operator — reason: the next task
       …
-    Not running: 8h 08m
-      00:00:00–09:00:00    9h 00m
-      …
-    Check: 4h 02m + 11h 50m + 8h 08m = 24h 00m ✓
-  All 2 sessions: work 5h 01m (at least one session working) · idle 2h 30m (running, none working) · not running 16h 29m
+    Not running: 9h 00m — computer asleep 6h 30m
+      00:00:00–02:30:00    2h 30m
+      02:30:00–09:00:00    6h 30m  computer asleep
+    Check: 4h 02m + 10h 58m + 9h 00m = 24h 00m ✓
+  All 2 sessions: work 5h 01m (at least one session working) · idle 2h 30m (running, none working) · not running 16h 29m (computer asleep 6h 30m)
 ```
 
 - **Idle** is a session that only waits: for your message, a permission prompt, a question dialog, a limit or its
@@ -478,6 +478,13 @@ The hooks record, for every interactive session, when it works and when it only 
   on the day the clocks change; a day still in progress adds up to the time so far.
 - A wait while a background task works is work, also within a turn: a permission prompt or a question dialog open
   while a CI run goes on in the background.
+- The idle time is also summed by what the session waited for (your message, a permission prompt, a waiting task…).
+- While the computer sleeps, every process is frozen, so no session runs: the sleep spans of the system log are cut
+  out of the sessions' time and shown as "computer asleep" within the time not running, whether a session was open or
+  not. The log is Windows' System log (modern standby, sleep and hibernation, read with `wevtutil`, also from WSL),
+  systemd's journal (`journalctl`) or macOS's `pmset -g log`; where none can be read, nothing is cut.
+  `~/.lanewise/activity/sleep.json` keeps the spans read (their times only) for 60 days, past the log's rotation;
+  `ORCH_SLEEP=0` turns this off.
 - A permission prompt is seen through the Notification hook, which Claude Code runs 6 seconds into a prompt still
   open, so a prompt answered sooner counts as work. There is no PermissionRequest hook: Claude Code would hold every
   prompt until such a hook ended, and count it as one that may answer the prompt.
@@ -552,6 +559,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/codex_usage.json` | the Codex account's last known limits, per `CODEX_HOME` (the `Codex subscription:` line) |
 | `~/.lanewise/session_tokens/<session>.json` | one session's offsets, token totals, `paid_via` (subscription or API) and daily buckets; after a day quiet, hooks/reports fold it and remove it only after the daily store update succeeds |
 | `~/.lanewise/activity/<session>.jsonl` | each session's activity record for `orch activity`: per hook event its time and kind, the kind of a turn's start (operator, background task, another session), the tool name and duration of a call, the running background tasks' ids, types, classes and descriptions (cut to 80 characters), your reasons and your corrections (`orch activity fix`: a span, a class, your words); never a prompt, a command or a reply; removed 60 days after its last line |
+| `~/.lanewise/activity/sleep.json` | the computer's sleep spans `orch activity` read from the system log (their start and end only), kept 60 days so they outlive the log's rotation |
 | `~/.lanewise/activity/transcripts/<session>.json` | what `orch activity` read from a session transcript of 1 MB or more, so the next report reads only the lines added since: the same kinds of events, the session's title and working folder, the bytes where the reading stopped; never a command; removed 60 days after its last update |
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |

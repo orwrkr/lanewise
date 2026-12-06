@@ -125,6 +125,16 @@ that is what the current pace and the session count are made of. To keep your ow
 resets at 18:00, week 60%" → `orch budget set --used 40 --resets 18:00 --week 60`.
 Omitting `--week` preserves the weekly measurement time. Older snapshots fall back to their top-level `updated`.
 Five-hour numbers older than 20 minutes cannot enable SURPLUS; TIGHT remains possible.
+
+**Old readings and limit resets.** A session that comes back after a quiet spell shows its own old figures until its
+first new response. Usage never goes down within one window, and the 5-hour window of a reading says how old the
+whole reading is: one from an earlier 5-hour window (not yet passed) or with a lower share of the same one is not
+saved, its week included; a lower share of a window beside an equal 5-hour share is not saved either. A **limit
+reset** (Claude's own, before the scheduled one) starts a new 5-hour window and lowers the week while its reset time
+stays: a reading with a later 5-hour window, or a higher share of the same one, is saved whole, a lower week too.
+From then on the weekly pace counts the rise on from the drop (the drop itself adds nothing; hours at 100% end at
+it), the week's average becomes the average since the limit reset, the daily limit points count on from the new
+figure, and a session paused until the scheduled reset is no longer paused.
 A reserve time already in the past is replaced by a warning instead of an obsolete clock time.
 
 **How current the numbers are.** Nothing fetches fresh numbers on its own: any request spends tokens and may open a

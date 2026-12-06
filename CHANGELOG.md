@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.46.1
+
+- **A Claude limit reset reaches the budget.** After a limit reset Claude reported a new 5-hour window and the week at
+  2% with its reset time unchanged, but `orch` took the lower week for an idle session's old figure and kept 99%:
+  TIGHT, the advice to move work to paid executors and the pause question went on until the scheduled reset. Now the
+  5-hour window of a status line reading says how old the whole reading is: a later window or a higher share of the
+  same one saves the reading whole, a lower week too; an earlier window (not yet passed) or a lower share drops it
+  whole, its week included — before, a session idle since before the reset could bring back the old 5-hour window
+  and the old week even after `orch budget set`.
+- **The week after a limit reset.** The weekly pace counts the rise on from the drop and ends the hours at 100% at
+  it (it counted the window's last figure minus its first, so a drop zeroed the week's part and projected ≈9% where
+  the pace gave ≈40%); the week's average is the one since the limit reset; the daily limit points count on from the
+  new figure instead of waiting for the share to pass the old one; a session paused until the scheduled reset is no
+  longer paused once its window has been reset early.
+
 ## 0.46.0
 
 - **The computer's sleep is time not running.** While the computer sleeps every process is frozen, so a session open

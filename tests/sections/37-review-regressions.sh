@@ -338,6 +338,33 @@ def weekly_pace():
     spent = [at(180, 4, last), at(49, 100, last), at(8.5, 1, new)]
     rate, basis = m.week_rate(spent, 8.0, new, fixed)
     assert basis == "the last 7 d" and abs(rate - 104.0 / (128 * 60)) < 1e-12, (rate, basis)
+    # A limit reset within one week (the share drops, the reset stays): the drop adds nothing and the rise counts on
+    # from it (60 + 10), the hours at 100% end at it (30 h → 9 h ago), and the average is the one since it.
+    relief = [at(100, 40, rw), at(30, 100, rw), at(10, 100, rw), at(9, 2, rw)]
+    rate, basis = m.week_rate(relief, 12.0, rw, fixed)
+    assert basis == "the last 4d 4h" and abs(rate - 70.0 / (79 * 60)) < 1e-12, (rate, basis)
+    assert m.week_restart(relief, 12.0, rw, fixed) == fixed - dt.timedelta(hours=10)
+    average = m.week_rates(relief, 12.0, rw, fixed)[1]
+    assert average == (12.0 / 600, "the average since the limit reset", 600.0), average
+    assert m.week_restart(relief[:3], 100.0, rw, fixed) is None             # no drop: the week's own average
+    assert m.week_rates(relief[:3], 100.0, rw, fixed)[1][1] == "the week's average"
+    # Only the stored figure says the week dropped yet (no sample within 15 minutes): the same restart.
+    assert m.week_restart(relief[:3], 2.0, rw, fixed) == fixed - dt.timedelta(hours=10)
+    # The status line's 5-hour window orders two readings: a later window or a higher share is newer.
+    five = {"used": 40.0, "resets_at": m.iso(fixed)}
+    assert m.reading_order(five, {"used": 0.0, "resets_at": m.iso(fixed + dt.timedelta(hours=2))}) == 1
+    assert m.reading_order(five, {"used": 90.0, "resets_at": m.iso(fixed - dt.timedelta(hours=2))}) == -1
+    assert m.reading_order(five, {"used": 41.0, "resets_at": m.iso(fixed + dt.timedelta(minutes=5))}) == 1
+    assert m.reading_order(five, {"used": 39.0, "resets_at": m.iso(fixed)}) == -1
+    assert m.reading_order(five, dict(five)) == 0 and m.reading_order(None, five) == 0
+    assert m.reading_order(five, {"used": "x", "resets_at": m.iso(fixed)}) == 0
+    # The daily limit points: a drop within one window adds nothing and the rise counts on from it.
+    day = lambda h: fixed + dt.timedelta(hours=h)
+    events, tail = m.daily_limit_steps(None, [(day(0), 90.0, "R"), (day(1), 99.0, "R"), (day(2), 2.0, "R"),
+                                              (day(3), 10.0, "R")])
+    assert sum(p for _d, p in events) == 17.0 and tail["used"] == 10.0, (events, tail)
+    events, tail = m.daily_limit_steps(tail, [(day(4), 1.0, "R2")])     # a new reset: the first figure in full
+    assert events == [(m.day_str(day(4)), 1.0)] and tail["resets_at"] == "R2", (events, tail)
 
     # The first day of a week with under 24 h of samples has no projection; TIGHT by the used share stays.
     young = fixed + dt.timedelta(hours=159)

@@ -9,9 +9,13 @@
 # SURPLUS — the window would expire with a lot left beyond the reserve (shared between the active sessions);
 # TIGHT — it would reach the reserve before the reset. A five-hour projection (either mode) needs at least
 # PROJECTION_MIN_ELAPSED minutes of the window behind it; a used share that has reached the reserve needs none.
-# A session that wakes up after a quiet spell reports its own old figures, so a status line reading is dropped when its
-# window has already reset, or when it is lower than the stored status line reading of the same window (the same reset,
-# not yet passed). The operator's report is a correction and always wins; the next status line reading replaces it.
+# A session that wakes up after a quiet spell reports its own old figures. The windows of one reading come from one
+# response, and the 5-hour window says how old it is (reading_order): a reading whose 5-hour window is older than the
+# stored one (an earlier window not yet passed, or a lower share of the same one) is dropped whole. One whose 5-hour
+# window is newer (a later window, or a higher share) is saved whole, even a lower week: that is a limit reset, which
+# starts a new 5-hour window and lowers the week while its reset stays. Otherwise each window is dropped when it has
+# already reset, or when it is lower than the stored status line reading of the same window (the same reset, not yet
+# passed). The operator's report is a correction and always wins; the next status line reading replaces it.
 
 USAGE_SNAPSHOT = ORCH_HOME / "claude_usage.json"
 SESSIONS_FILE = ORCH_HOME / "sessions.json"
@@ -39,16 +43,39 @@ def epoch_iso(v):
         return None
 
 
-def stale_reading(old, new, t):
+def reading_order(old, new):
+    """How the 5-hour window `new` of a status line reading compares with `old`, the stored status line reading of it:
+    1 when the reading is newer (a later window, by 10 minutes or more, or a higher share of the same one), -1 when
+    it is older (an earlier window or a lower share), 0 when they are equal or cannot be compared. Usage never goes
+    down within one window and a later window starts only after an earlier one, so this orders the responses the
+    readings came from — also after a limit reset, which starts a new 5-hour window before the old one has passed."""
+    if not (isinstance(old, dict) and isinstance(new, dict)):
+        return 0
+    old_reset, new_reset = parse_iso(str(old.get("resets_at") or "")), parse_iso(str(new.get("resets_at") or ""))
+    if not (old_reset and new_reset):
+        return 0
+    moved = (new_reset - old_reset).total_seconds()
+    if abs(moved) >= 600:
+        return 1 if moved > 0 else -1
+    try:
+        old_used, new_used = float(old["used"]), float(new["used"])
+    except (KeyError, TypeError, ValueError):
+        return 0
+    return (new_used > old_used) - (new_used < old_used)
+
+
+def stale_reading(old, new, t, newer=False):
     """True when the status line reading `new` is a session's old one: its window has already reset, or it is lower
     than `old`, the stored status line reading of the same window (the same reset within 10 minutes, not yet passed),
-    since usage never goes down within one window. `old` is None when the stored numbers are not a status line's."""
+    since usage never goes down within one window. `old` is None when the stored numbers are not a status line's.
+    `newer`: the reading's 5-hour window shows it is newer than the stored one (reading_order), so a lower share is
+    a real drop — a limit reset — not an old figure."""
     if not isinstance(new, dict):
         return False
     new_reset = parse_iso(str(new.get("resets_at") or ""))
     if new_reset and new_reset <= t:
         return True
-    if not isinstance(old, dict) or not new_reset:
+    if newer or not isinstance(old, dict) or not new_reset:
         return False
     old_reset = parse_iso(str(old.get("resets_at") or ""))
     if not old_reset or old_reset <= t or abs((new_reset - old_reset).total_seconds()) >= 600:
@@ -62,13 +89,18 @@ def stale_reading(old, new, t):
 @locked("home")
 def save_usage(windows, source):
     """{"five_hour": {"used": %, "resets_at": iso}, "seven_day": {…}} → the snapshot shared by all sessions, plus a
-    sample of the 5-hour window for the recent pace. A stale status line reading (stale_reading) is dropped, and
-    nothing is written if all are. The operator's reports always win, and a status line reading replaces one."""
+    sample of the 5-hour window for the recent pace. A status line reading older than the stored one by its 5-hour
+    window (reading_order) is dropped whole, a stale window of the rest (stale_reading) alone, and nothing is written
+    if all are. The operator's reports always win, and a status line reading replaces one."""
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
     t = now()
     if source == "statusline":
         mine = snap.get("source") == "statusline"     # an operator's estimate is not a reading to compare with
-        windows = {k: v for k, v in windows.items() if not stale_reading(snap.get(k) if mine else None, v, t)}
+        order = reading_order(snap.get("five_hour"), windows.get("five_hour")) if mine else 0
+        if order < 0:
+            return                 # an older response: its week is as old as its 5-hour window, however it compares
+        windows = {k: v for k, v in windows.items()
+                   if not stale_reading(snap.get(k) if mine else None, v, t, newer=order > 0)}
         if not windows:
             return
     stale = any((t - (measured_at(snap, k) or t - dt.timedelta(days=1))).total_seconds() > 60 for k in windows)
@@ -225,8 +257,9 @@ def week_recent_pace(history, used, reset, measured):
     after it, so the first days of a week are projected from the week before. Each window counts its rise: from the
     share it held when the 168 hours began, or from 0 for one that started since. That first share is the newest older
     sample's, if its window was still open then; else the pace starts at the first sample inside (time nobody measured
-    is not idle time). The hours a window stood at 100% until its reset are left out: nothing could be spent, which
-    says nothing about the pace. Malformed entries are skipped, never fatal."""
+    is not idle time). A lower share within one window is a limit reset: it adds nothing, and the rise counts on from
+    it. The hours a window stood at 100% until its reset, or until a limit reset, are left out: nothing could be
+    spent, which says nothing about the pace. Malformed entries are skipped, never fatal."""
     if reset is None or measured is None:
         return None
     lo = measured - dt.timedelta(hours=WEEK_PACE_MAX_AGE)
@@ -256,8 +289,15 @@ def week_recent_pace(history, used, reset, measured):
         windows[-1][1].append((ts, u))
     spent = blocked = 0.0
     for i, (r, rows) in enumerate(windows):
-        spent += max(rows[-1][1] - (rows[0][1] if i == 0 else 0.0), 0.0)
-        full = next((ts for ts, u in rows if u >= 100), None)
+        prev, full = (rows[0][1] if i == 0 else 0.0), None
+        for ts, u in rows:
+            spent += max(u - prev, 0.0)
+            prev = u
+            if u >= 100 and full is None:
+                full = ts
+            elif u < 100 and full is not None:         # a limit reset ended the time at 100%
+                blocked += max((ts - full).total_seconds(), 0.0) / 60.0
+                full = None
         if full is not None:
             end = min(r, windows[i + 1][1][0][0] if i + 1 < len(windows) else measured)
             blocked += max((end - full).total_seconds(), 0.0) / 60.0
@@ -284,19 +324,50 @@ def week_recent_basis(mins):
     return "the last %d min" % max(total, 1)
 
 
+def week_restart(history, used, reset, measured):
+    """When the current window was last reset early — a limit reset: the time of the sample before its newest drop (a
+    lower share than the one before it, among the samples of this window and the current measurement); None when it
+    was not. The reset came after that sample, so the time since it is not underestimated."""
+    if reset is None or measured is None:
+        return None
+    rows = []
+    for h in history or []:
+        if not (isinstance(h, list) and len(h) == 3):
+            continue
+        ts, r = parse_iso(str(h[0])), parse_iso(str(h[2] or ""))
+        try:
+            u = float(h[1])
+        except (TypeError, ValueError):
+            continue
+        if ts and r and ts <= measured and abs((r - reset).total_seconds()) < WEEK_NEW_WINDOW_H * 3600:
+            rows.append((ts, u))
+    rows.sort(key=lambda s: s[0])
+    rows.append((measured, float(used)))
+    start = None
+    for (t0, u0), (_t1, u1) in zip(rows, rows[1:]):
+        if u1 < u0:
+            start = t0
+    return start
+
+
 def week_rates(history, used, reset, measured, window_minutes=10080):
     """[(%/min, basis, minutes of samples)] of the week: the pace of the last 7 days from week_history when there is
     one, then the window average when it is computable — the recent pace first, so a caller that wants the one current
-    estimate (week_rate) takes it and not the higher of the two."""
+    estimate (week_rate) takes it and not the higher of the two. After a limit reset the average is the one since it."""
     out = []
     recent = week_recent_pace(history, used, reset, measured)
     if recent is not None:
         out.append((recent[0], week_recent_basis(recent[1]), recent[2]))
     if reset is None or measured is None:
         return out
-    elapsed = (measured - (reset - dt.timedelta(minutes=window_minutes))).total_seconds() / 60.0
+    start = reset - dt.timedelta(minutes=window_minutes)
+    restart = week_restart(history, used, reset, measured)
+    basis = "the week's average"
+    if restart is not None and restart > start:
+        start, basis = restart, "the average since the limit reset"
+    elapsed = (measured - start).total_seconds() / 60.0
     if elapsed >= PACE_MIN_ELAPSED:
-        out.append((used / elapsed, "the week's average", elapsed))
+        out.append((used / elapsed, basis, elapsed))
     return out
 
 
@@ -1108,6 +1179,27 @@ def watch_post_tool_due(key):
     return True
 
 
+def watch_reset_early(answer):
+    """True when the Claude window a pause waits for was reset before its time (a limit reset): the snapshot now holds
+    a lower share of it than at the pause, or a later window. The pause then ends as it would at the reset."""
+    try:
+        snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
+    except StateError:
+        return False
+    until = parse_iso(str(answer.get("until") or ""))
+    for l in answer.get("limits") or []:
+        if not isinstance(l, dict) or until is None or l.get("tie") != answer.get("until"):
+            continue
+        w = usage_window(snap, {"five_hour": "five_hour", "week": "seven_day"}.get(l.get("key"), ""))
+        try:
+            paused_at = float(l.get("used"))
+        except (TypeError, ValueError):
+            continue
+        if w and w[1] is not None and (w[0] < paused_at or (w[1] - until).total_seconds() >= 600):
+            return True
+    return False
+
+
 def watch_event(session, event):
     """A hook event for this session: the pause reminder or its end, or the one question when a limit may run out
     before it resets. None when there is nothing to say (the usual case)."""
@@ -1123,7 +1215,7 @@ def watch_event(session, event):
     answer = entry.get("answer") if isinstance(entry.get("answer"), dict) else None
     if answer and answer.get("kind") == "pause":
         until = parse_iso(str(answer.get("until") or ""))
-        if until is None or t < until:
+        if until is None or (t < until and not watch_reset_early(answer)):
             if event != "user-prompt":
                 return None
             source = answer.get("source") or "the limit"

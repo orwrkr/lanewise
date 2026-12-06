@@ -38,8 +38,11 @@ usage_assert 's["five_hour"]["used"] == 40 and s["seven_day"]["used"] == 50' "st
 usage_assert 's["updated"].startswith("2020") and s["five_hour"]["updated"].startswith("2020") and s["seven_day"]["updated"].startswith("2020")' "stale: the measurement times stay (all windows dropped, nothing written)"
 usage_assert 'len(s["history"]) == '"$h5"' and len(s["week_history"]) == '"$hw"'' "stale: no history sample"
 slw 30 $R5 60 $RW >/dev/null
-usage_assert 's["five_hour"]["used"] == 40 and s["five_hour"]["updated"].startswith("2020") and len(s["history"]) == '"$h5"'' "stale: only the lower window is dropped from an update"
-usage_assert 's["seven_day"]["used"] == 60 and not s["seven_day"]["updated"].startswith("2020")' "stale: the higher window of the same update is saved"
+usage_assert 's["five_hour"]["used"] == 40 and s["seven_day"]["used"] == 50 and s["updated"].startswith("2020") and len(s["week_history"]) == '"$hw"'' "stale: a lower 5-hour window drops the whole reading, its higher week too (one older response)"
+slw 40 $R5 45 $RW >/dev/null
+usage_assert 's["seven_day"]["used"] == 50 and s["seven_day"]["updated"].startswith("2020")' "stale: a lower week beside an equal 5-hour window is dropped"
+slw 40 $R5 60 $RW >/dev/null
+usage_assert 's["five_hour"]["used"] == 40 and s["seven_day"]["used"] == 60 and not s["seven_day"]["updated"].startswith("2020")' "stale: the higher week beside an equal 5-hour window is saved"
 usage_age
 slw 55 $R5 70 $RW >/dev/null
 usage_assert 's["five_hour"]["used"] == 55 and s["seven_day"]["used"] == 70 and not s["five_hour"]["updated"].startswith("2020") and not s["seven_day"]["updated"].startswith("2020")' "a higher reading is saved"
@@ -65,5 +68,19 @@ json.dump(s, open(p, "w", encoding="utf-8"))
 EOF
 slw 5 $((now + 18000)) 3 $((now + 604800)) >/dev/null
 usage_assert 's["five_hour"]["used"] == 5 and s["seven_day"]["used"] == 3 and not s["five_hour"]["updated"].startswith("2020")' "after the stored windows have reset, lower readings of the next ones are saved"
+# A limit reset: Claude starts a new 5-hour window before the old one has passed and lowers the week, its reset unchanged
+R5=$((now + 18000)); R5N=$((R5 + 7800)); RW=$((now + 604800))
+slw 30 $R5 90 $RW >/dev/null
+usage_age; hw=$(usage_len week_history)
+slw 0 $R5N 2 $RW >/dev/null
+usage_assert 's["five_hour"]["used"] == 0 and s["seven_day"]["used"] == 2 and not s["seven_day"]["updated"].startswith("2020")' "limit reset: a new 5-hour window vouches for the lower week of the same reading"
+usage_assert 'len(s["week_history"]) == '"$hw"' + 1 and s["week_history"][-1][1] == 2' "limit reset: the lower week is a sample of the history"
+usage_age
+slw 30 $R5 90 $RW >/dev/null
+usage_assert 's["five_hour"]["used"] == 0 and s["seven_day"]["used"] == 2 and s["updated"].startswith("2020")' "limit reset: a session idle since before it (the earlier 5-hour window) changes nothing, its higher week neither"
+slw 0 $R5N 1 $RW >/dev/null
+usage_assert 's["seven_day"]["used"] == 2' "limit reset: a lower week beside an equal 5-hour window is still a stale one"
+slw 4 $R5N 0.5 $RW >/dev/null
+usage_assert 's["five_hour"]["used"] == 4 and s["seven_day"]["used"] == 0.5' "limit reset of the week alone: a higher 5-hour share vouches for the lower week"
 $ORCH budget clear >/dev/null
 

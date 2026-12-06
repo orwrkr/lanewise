@@ -416,6 +416,22 @@ has("pause: it ends by itself with one marker", p.stdout,
 p = pause.hook("user-prompt", "p1")
 check("▶ Lanewise" not in p.stdout and "⏸ Lanewise" not in p.stdout,
       "pause: the end is said once and never repeated", p.stdout)
+# A limit reset before the pause's reset ends it the same way: a new 5-hour window, or a lower week with its reset kept.
+early = Scene("pause-early")
+write_snapshot(early, five=82, history=[(45, 70)])
+early.run("watch", "answer", "pause", sid="e1")
+write_snapshot(early, five=85, history=[(45, 70)])
+has("pause: a higher share of the same window keeps it", early.hook("user-prompt", "e1").stdout,
+    "⏸ Lanewise: this session is paused until ")
+write_snapshot(early, five=3, reset_min=290)
+has("pause: a new 5-hour window before the old one passed (a limit reset) ends it",
+    early.hook("user-prompt", "e1").stdout, "▶ Lanewise: the pause is over (the limit reset)")
+write_snapshot(early, week=85, week_history=[(420, 20)])
+early.run("watch", "answer", "pause", sid="e2")
+has("pause: the week's pause holds", early.hook("user-prompt", "e2").stdout, "this session is paused until ")
+write_snapshot(early, week=2, week_history=[(420, 20), (60, 85)])
+has("pause: a lower week with its reset kept (a limit reset) ends it",
+    early.hook("user-prompt", "e2").stdout, "▶ Lanewise: the pause is over (the limit reset)")
 
 # ── watch=off, watch_early=off, ORCH_WORKER, a broken state file ─────────────────────────────────────────────────
 off = Scene("off")

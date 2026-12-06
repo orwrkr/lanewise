@@ -664,7 +664,8 @@ def daily_limit_samples():
 def daily_limit_steps(tail, samples):
     """([(day, points)], new_tail) of one window's samples: the rise between consecutive samples of one window; a
     window whose reset time changed restarted, so its first figure counts in full. A lower figure within one window
-    is a stale reading: it adds nothing and does not lower the tail. Samples at the same moment are one."""
+    is a limit reset (stale readings never reach the samples: save_usage drops them): it adds nothing, and the rise
+    counts on from it. Samples at the same moment are one."""
     events, seen = [], set()
     state = dict(tail) if isinstance(tail, dict) else None
     for t, used, reset in sorted(samples, key=lambda s: s[0]):
@@ -688,9 +689,7 @@ def daily_limit_steps(tail, samples):
             step = max(used - float(state.get("used") or 0.0), 0.0)
         if step > 0:
             events.append((day_str(t), step))
-        same = reset == state.get("resets_at")
-        state = {"at": iso(t), "used": max(used, float(state.get("used") or 0.0)) if same else used,
-                 "resets_at": reset, "day": day_str(t)}
+        state = {"at": iso(t), "used": used, "resets_at": reset, "day": day_str(t)}
     return events, state
 
 

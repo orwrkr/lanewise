@@ -18,7 +18,8 @@ something it names: a shell task counted as waiting, or a monitor whose descript
 what it waits for. A monitor that names nothing (an artifact's live updates and similar watchers) never gives a cause,
 so describe a waiting monitor by what it waits for ("Wait for the limit reset"). The wait is the operator's when that
 task's words name them ("Wait for the operator's RESULT.md") or it is marked `operator`; with no such task, it is a
-limit the hooks saw, a scheduled wake-up, else the operator. When the task ends, the cause changes there.
+limit the hooks saw, a scheduled wake-up, else the operator. When the task ends, the cause changes there. Another
+session's message is what a wait awaited only when the turn before it sent one (the wait was for the reply).
 
 **A task that first waits, then works** (waits for free memory, then runs the suite): start it as waiting, and have
 the script run `orch activity mark work` when the work begins (and `orch activity mark wait` if it waits again). Without

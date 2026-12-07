@@ -12,6 +12,11 @@
 - **A wait on the operator through a task.** A task whose words name the operator ("Wait for the operator's
   RESULT.md"), or marked with the new `orch activity mark [TASK] operator`, makes the wait the operator's, named
   "via" the task. The hook's notice for a new background task says so, or names the mark.
+- **Another session's message is not always what a wait awaited.** A wait for the operator that another session's
+  message ended was put down to that message: 2h 37m after a turn that ended with a question to the operator showed as
+  "message from another session", because a peer's status message happened to start the next turn. Now that holds
+  only when the turn before the wait sent a message (the session awaited the reply); otherwise the wait stays the
+  operator's.
 - "owner", "maintainer" and "the user" now count as naming the operator in a task's words, like "operator".
 
 ## 0.47.0

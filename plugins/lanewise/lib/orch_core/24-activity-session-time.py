@@ -46,6 +46,7 @@ ACTIVITY_REASON_CHARS = 200
 ACTIVITY_WHOLE = dt.datetime.max.replace(tzinfo=dt.timezone.utc)   # estimated_until of a session with no lines
 ACTIVITY_DIALOG_TOOLS = ("AskUserQuestion", "ExitPlanMode")
 ACTIVITY_STOP_TOOLS = ("TaskStop", "KillShell", "KillBash")
+ACTIVITY_SEND_TOOLS = ("SendMessage", "CrossSessionMessage")   # a message to another session (or an agent)
 ACTIVITY_UNSURE_SECONDS = 180      # transcript only: a foreground tool call this long may hold a permission prompt
 ACTIVITY_WAIT_COMMAND_SECONDS = 60   # a foreground command this long whose words only wait (free memory) is idle
 ACTIVITY_SHELL_TOOLS = ("Bash", "PowerShell")
@@ -636,14 +637,17 @@ def activity_intervals(events, alive_until=None):
     running, it switches only the wait open then, until the next turn). A mark `operator` is `wait`, on the operator.
     What a wait after a Stop waited for, at each moment: the background task started last that waits on what it names
     (see awaited below), labelled by it; else a limit or an API error the hooks saw; a scheduled wake-up; else the
-    operator. When the tasks change (one ends, a mark), the cause is decided again and the wait splits there."""
+    operator. When the tasks change (one ends, a mark), the cause is decided again and the wait splits there. A wait
+    for the operator that another session's message ended was a wait for that message only when the turn before it
+    sent one (it awaited the reply); a limit's reset or a scheduled wake-up that ended it was what it waited for."""
     out = []
     overrides = {}
     for ev in events:
         if ev.get("e") == "mark" and ev.get("task") and ev.get("cls") in ACTIVITY_MARK_CLASSES:
             overrides[str(ev["task"])] = ev["cls"]
     st = {"cur": None, "state": None, "perm": None, "reason": None, "tasks": {}, "last": None, "crons": 0,
-          "floor": None, "fail": None, "held": None, "sticky": {}, "monitors": set(), "descs": {}, "forced": False}
+          "floor": None, "fail": None, "held": None, "sticky": {}, "monitors": set(), "descs": {}, "forced": False,
+          "sent": False, "asked": False}
 
     def close(t):
         cur = st["cur"]
@@ -739,6 +743,7 @@ def activity_intervals(events, alive_until=None):
 
     def begin(t, busy):
         st["state"], st["perm"], st["tasks"], st["fail"] = ("busy" if busy else "wait"), None, {}, None
+        st["sent"] = st["asked"] = False
         open_(t, "work" if busy else "idle", "turn" if busy else "operator")
 
     def wait_class(t):
@@ -800,9 +805,11 @@ def activity_intervals(events, alive_until=None):
                 begin(t, True)
             elif st["state"] == "wait":
                 cur = st["cur"]
+                # what the session really waited for (not a task on the operator); another session's message only
+                # when the turn before the wait sent one: it awaited the reply, else the message just ended the wait
                 if cur and cur["cls"] == "idle" and cur["kind"] == "operator" and not cur["detail"] and \
-                        ev.get("kind") in ("limit", "peer", "timer"):
-                    cur["kind"] = ev["kind"]   # what the session really waited for (not a task on the operator)
+                        (ev.get("kind") in ("limit", "timer") or (ev.get("kind") == "peer" and st["asked"])):
+                    cur["kind"] = ev["kind"]
                 st["state"], st["perm"], st["fail"] = "busy", None, None
                 open_(t, "work", "turn")
         elif e in ("stop", "stopfail", "interrupt"):
@@ -810,6 +817,7 @@ def activity_intervals(events, alive_until=None):
                 st["state"] = "busy"
             close(t)
             st["perm"] = None
+            st["asked"], st["sent"] = st["sent"], False     # the wait that follows awaits a reply to a message sent
             st["crons"] = int(ev.get("crons") or 0)
             st["tasks"] = dict(x for x in map(add_task, ev.get("bg") or []) if x)   # the Stop knows them all
             st["state"] = "wait"
@@ -858,6 +866,8 @@ def activity_intervals(events, alive_until=None):
             hold(start, kind, ev.get("tool") or None)
             st["perm"] = {"t": start, "tool": ev.get("tool"), "back": back}
         elif e == "tool":
+            if ev.get("tool") in ACTIVITY_SEND_TOOLS and not ev.get("sub"):
+                st["sent"] = True              # a message to another session: a reply may end the wait after the turn
             ms = ev.get("ms") if isinstance(ev.get("ms"), (int, float)) else 0
             start = t - dt.timedelta(milliseconds=ms)
             sub = bool(ev.get("sub"))

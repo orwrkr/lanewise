@@ -757,6 +757,13 @@ w("sess-c4", [
     {"t": t(11, 2), "e": "stop", "bg": [poll, live]}, {"t": t(11, 5), "e": "mark", "task": "bp", "cls": "operator"},
     {"t": t(11, 10), "e": "taskend", "task": "bp"}, {"t": t(11, 12), "e": "mark", "cls": "work"},
     {"t": t(11, 15), "e": "mark", "cls": "operator"}, {"t": t(11, 20), "e": "end", "why": "other"}])
+w("sess-c5", [
+    {"t": t(12, 0), "e": "start", "src": "startup"}, {"t": t(12, 1), "e": "prompt", "kind": "operator"},
+    {"t": t(12, 2), "e": "tool", "tool": "SendMessage", "ms": 200}, {"t": t(12, 3), "e": "stop"},
+    {"t": t(12, 10), "e": "prompt", "kind": "peer"}, {"t": t(12, 11), "e": "tool", "tool": "SendMessage", "ms": 200, "sub": 1},
+    {"t": t(12, 12), "e": "stop"},
+    {"t": t(12, 20), "e": "prompt", "kind": "peer"}, {"t": t(12, 25), "e": "stop"},
+    {"t": t(12, 30), "e": "end", "why": "other"}])
 EOF
 details() { $PY -c "
 import json, sys
@@ -781,6 +788,8 @@ same "$(spans "$out")" "work: 11:01-11:02 turn, 11:12-11:15 background work | id
   "mark TASK operator holds for the task's life; mark operator with no shell task marks the wait open then"
 same "$(details "$out")" "None | via bp Poll the staging server | None | marked as waiting for the operator" \
   "a task marked operator and a wait marked operator are named so"
+same "$(spans "$(acts sess-c5)")" "work: 12:01-12:03 turn, 12:10-12:12 turn, 12:20-12:25 turn | idle: 12:00-12:01 waiting for the operator, 12:03-12:10 message from another session, 12:12-12:20 waiting for the operator, 12:25-12:30 waiting for the operator | undecided: " \
+  "another session's message is what a wait awaited only after a turn that sent one (a subagent's send does not count)"
 out=$(CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity mark bq7 operator)
 contains "$out" "Background task bq7 counts as waiting for the operator." "orch activity mark TASK operator"
 out=$(CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity mark operator)

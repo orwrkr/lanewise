@@ -495,7 +495,8 @@ The hooks record, for every interactive session, when it works and when it only 
   tasks running then count as work, across turns, until they end or a later mark (`orch guide activity`).
 - An idle stretch is put down to the waiting background task started last (free memory, a limit's reset), or to you
   when that task's words or a mark say it waits for you; a monitor that names no wait (an artifact's live updates)
-  never gives a cause, so with no other task the wait is yours.
+  never gives a cause, so with no other task the wait is yours. Another session's message is what a wait awaited
+  only when the turn before it sent one.
 - `orch activity note "<reason>"` adds a reason to a wait; the totals never depend on it.
 - `orch activity fix HH:MM-HH:MM work|idle [--day YYYY-MM-DD] [--reason TEXT]` is your correction of a past span:
   you were reading the session's output, so it was not idle. The report applies it over what the hooks recorded and

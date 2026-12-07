@@ -10,13 +10,21 @@ executor, a subagent, a build). Not running: no Claude Code process for the sess
 
 **Background tasks.** When you start a background shell or monitor, the hook tells you, in the same turn, how the task
 counts while the session waits, and by what (its type, its words or the default). If that is wrong, correct it once:
-`orch activity mark <task-id> wait` (it only waits) or `orch activity mark <task-id> work` (it works).
+`orch activity mark <task-id> wait` (it only waits), `orch activity mark <task-id> work` (it works) or
+`orch activity mark <task-id> operator` (it waits for the operator: their file, answer or approval).
+
+**What a wait waited for.** An idle stretch after a turn is put down to the background task started last that waits on
+something it names: a shell task counted as waiting, or a monitor whose description starts with "Wait"/"Poll" and names
+what it waits for. A monitor that names nothing (an artifact's live updates and similar watchers) never gives a cause,
+so describe a waiting monitor by what it waits for ("Wait for the limit reset"). The wait is the operator's when that
+task's words name them ("Wait for the operator's RESULT.md") or it is marked `operator`; with no such task, it is a
+limit the hooks saw, a scheduled wake-up, else the operator. When the task ends, the cause changes there.
 
 **A task that first waits, then works** (waits for free memory, then runs the suite): start it as waiting, and have
 the script run `orch activity mark work` when the work begins (and `orch activity mark wait` if it waits again). Without
 a task id the mark sets the class of the background shell tasks running at that moment, across turns, until they end
 or a later mark — never a monitor's, which outlives the script; with none running, it switches only the wait open then,
-until the next turn.
+until the next turn. A script that waits for the operator runs `orch activity mark operator`.
 
 **A foreground command that only waits** counts as idle when its description starts with "Wait"/"Sleep"/"Poll" and names
 what it waits for: free memory, a limit or its reset, the operator ("Wait for 9 GB of free memory for the CI"). Name a
@@ -37,7 +45,8 @@ change). `--day`, `--since`/`--until`, `--days N`, `--session ID`, `--project PA
 `--json`. A session without hook lines (older, or before the plugin was updated) is estimated from its transcript and
 marked so; there a call the operator allowed at a prompt is idle, one that needed no prompt works, `/exit` ends the
 run, and only a long call whose entry does not say how it was allowed is "undecided". A wait while a background task
-works is work, within a turn too. The idle time is also summed by what was awaited. While the computer slept (the
+works is work, within a turn too. The idle time is also summed by what was awaited (see above); a wait on the operator
+that came through a task names it ("via <task>"). While the computer slept (the
 system log's sleep spans) no session ran: that time is "computer asleep", within the time not running. Windows' modern
 standby may let processes run, so within a sleep span the stretches where any session's activity lines follow each
 other within 10 minutes count as awake.

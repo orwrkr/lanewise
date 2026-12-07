@@ -7,7 +7,10 @@
 #                 or a background task that itself only waits (for free memory, a limit, a timer, the operator);
 #   work        — everything else while it runs: turns, tool calls, background work (a test or CI run, a subagent);
 #   not running — no Claude Code process for the session: between SessionEnd and a resume, outside its life;
-# the three add up to 24 hours a day. The transcript refines the lines while it exists (the exact start of a turn a
+# the three add up to 24 hours a day. What an idle stretch waited for: the background task started last that waits on
+# what it names (a shell task in class wait; a monitor whose words start with Wait or Poll and name it, or one marked),
+# the operator where those words or a mark say so; else a limit the hooks saw, a scheduled wake-up, else the operator.
+# A monitor that names no wait (an artifact's live updates) never gives a wait its cause. The transcript refines the lines while it exists (the exact start of a turn a
 # background task's report began, a question dialog, the end of a background task, /exit); a session with no lines at
 # all is estimated from its transcript alone, and the report says so. The operator's corrections of past spans
 # (`orch activity fix`) are lines too, applied over the intervals and marked as theirs, a span cut as sleep included.
@@ -29,7 +32,7 @@
 ACTIVITY_DIR = ORCH_HOME / "activity"
 ACTIVITY_TR_DIR = ACTIVITY_DIR / "transcripts"
 ACTIVITY_TR_CACHE_BYTES = 1 << 20  # a smaller transcript is read whole each time: a few milliseconds
-ACTIVITY_TR_VERSION = 2            # raise it when what activity_transcript gives changes (activity_task_class too)
+ACTIVITY_TR_VERSION = 3            # raise it when what activity_transcript gives changes (activity_task_class too)
 ACTIVITY_TR_MARKERS = tuple(m.encode() for m in ('"origin"', '"tool_use"', '"tool_result"', "turn_duration",
                                                   "SessionStart:", "scheduled_task_fire", '"ai-title"',
                                                   "interrupted by user", "<command-name>"))
@@ -61,7 +64,9 @@ ACTIVITY_SKIP_TYPES = ("dream", "auto-mode scan", "memory save")
 ACTIVITY_ENDED = ("completed", "failed", "killed", "stopped", "cancelled", "done", "error")
 # A background task that waits for what makes a session idle (free memory, a limit and its reset, the operator).
 ACTIVITY_IDLE_OBJECT = re.compile(r"\b(?:memory|ram|free|\d+(?:[.,]\d+)?\s*[gm]i?b|limits?|reset|quota|operator|"
-                                  r"approval)\b", re.I)
+                                  r"approval|owner|maintainer|user['’]s|the\s+user(?![-_]))\b", re.I)
+# Of those, the ones that are the operator: a task waiting on them makes the wait the operator's
+ACTIVITY_OPERATOR_OBJECT = re.compile(r"(?:operator|approval|owner|maintainer|user['’]s|the\s+user)", re.I)
 ACTIVITY_WORK_WORDS = re.compile(r"\b(?:ci|tests?|testing|suite|builds?|building|compil(?:e|ing)|lint|deploy(?:ing)?|"
                                  r"executors?|runs?|review(?:s|ing)?|deepseek|codex|install(?:ing)?|"
                                  r"download(?:ing)?|upload(?:ing)?|benchmark|render(?:ing)?)\b", re.I)
@@ -74,6 +79,8 @@ ACTIVITY_KIND_LABEL = {"operator": "waiting for the operator", "perm": "permissi
                        "command": "waiting command", "turn": "turn", "bg": "background work", "unsure": "tool call, or a permission prompt",
                        "optime": "the operator's time", "opidle": "idle by the operator's word"}
 ACTIVITY_FIX_KIND = {"work": "optime", "idle": "opidle"}   # an interval the operator corrected (orch activity fix)
+ACTIVITY_MARK_CLASSES = ("work", "wait", "operator")      # orch activity mark: operator is a wait on the operator
+ACTIVITY_MARKED = {"work": "work", "wait": "waiting", "operator": "waiting for the operator"}
 
 
 def activity_path(sid):
@@ -157,6 +164,15 @@ def activity_waiting_command(desc):
                 and not re.search(r"\bwhile\b", desc, re.I))
 
 
+def activity_awaits(desc):
+    """What a waiting task's words say it waits on: 'operator' when the first thing they name as awaited, before any
+    work, is the operator ("Wait for the operator's RESULT.md"), else 'task' (free memory, a limit, an event)."""
+    desc = str(desc or "")
+    m = ACTIVITY_IDLE_OBJECT.search(desc)
+    return "operator" if m and ACTIVITY_OPERATOR_OBJECT.fullmatch(m.group(0)) and \
+        not ACTIVITY_WORK_WORDS.search(desc[:m.start()]) else "task"
+
+
 def activity_cut(text, n=ACTIVITY_DESC_CHARS):
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[:n - 1] + "…"
@@ -230,11 +246,16 @@ def activity_record(event, data, sid):
                 tid, ttype, desc, command = launch
                 cls, by = activity_task_class(ttype, desc, command)
                 rec["bg"] = {"id": tid, "type": ttype, "cls": cls, "by": by, "desc": activity_cut(desc)}
+                op = cls == "wait" and activity_awaits(desc) == "operator" and \
+                    (ttype != "monitor" or activity_waiting_command(desc))
                 notice = ("Lanewise activity: background task %s counts as %s while the session waits (by its %s). "
-                          "Wrong? `orch activity mark %s %s`. A task that first waits (memory, a limit) and then works: "
-                          "`orch guide activity`." % (tid, "work" if cls == "work" else "waiting (the session is idle)",
-                                                     "words" if by == "words" else "type" if by == "type" else
-                                                     "default", tid, "wait" if cls == "work" else "work"))
+                          "Wrong? `orch activity mark %s %s`%s. A task that first waits (memory, a limit) and then "
+                          "works: `orch guide activity`." % (
+                              tid, "work" if cls == "work" else "waiting for the operator (the session is idle)" if op
+                              else "waiting (the session is idle)",
+                              "words" if by == "words" else "type" if by == "type" else "default",
+                              tid, "wait" if cls == "work" else "work",
+                              "" if op else " (`operator` if it waits for the operator)"))
         elif short == "notice":
             rec["type"] = str(data.get("notification_type") or "")
         if short == "tool" and data.get("agent_id"):
@@ -612,14 +633,17 @@ def activity_intervals(events, alive_until=None):
     The background tasks: those of the latest Stop, the ones started since and not ended. `mark TASK` sets a task's
     class for its whole life; `mark` alone sets the class of the shell tasks running at that moment, until a later
     mark — never a monitor's: a script that marks never runs inside one, and a monitor outlives it (with no shell task
-    running, it switches only the wait open then, until the next turn)."""
+    running, it switches only the wait open then, until the next turn). A mark `operator` is `wait`, on the operator.
+    What a wait after a Stop waited for, at each moment: the background task started last that waits on what it names
+    (see awaited below), labelled by it; else a limit or an API error the hooks saw; a scheduled wake-up; else the
+    operator. When the tasks change (one ends, a mark), the cause is decided again and the wait splits there."""
     out = []
     overrides = {}
     for ev in events:
-        if ev.get("e") == "mark" and ev.get("task") and ev.get("cls") in ("work", "wait"):
+        if ev.get("e") == "mark" and ev.get("task") and ev.get("cls") in ACTIVITY_MARK_CLASSES:
             overrides[str(ev["task"])] = ev["cls"]
     st = {"cur": None, "state": None, "perm": None, "reason": None, "tasks": {}, "last": None, "crons": 0,
-          "floor": None, "fail": None, "held": None, "sticky": {}, "monitors": set()}
+          "floor": None, "fail": None, "held": None, "sticky": {}, "monitors": set(), "descs": {}, "forced": False}
 
     def close(t):
         cur = st["cur"]
@@ -637,6 +661,7 @@ def activity_intervals(events, alive_until=None):
         if cls == "idle" and st["reason"]:
             reason, st["reason"] = st["reason"], None
         st["cur"] = {"s": t, "cls": cls, "kind": kind, "detail": detail, "reason": reason}
+        st["forced"] = False
 
     def hold(t, kind, detail=None):
         """A wait inside a turn (a permission prompt, a question dialog, a command that only waits, an undecided call):
@@ -648,10 +673,14 @@ def activity_intervals(events, alive_until=None):
             open_(t, "unsure" if kind == "unsure" else "idle", kind, detail)
         st["held"] = (kind, detail)
 
+    def name(tid):
+        """A running background task as the report names it."""
+        d, c = st["tasks"][tid]
+        return "%s (marked as %s)" % (d, ACTIVITY_MARKED[c]) if tid in st["sticky"] else d
+
     def names(cls):
         """The running background tasks of a class, as the report names them."""
-        return ["%s (marked as %s)" % (d, "work" if cls == "work" else "waiting") if tid in st["sticky"] else d
-                for tid, (d, c) in st["tasks"].items() if c == cls]
+        return [name(tid) for tid, (_, c) in st["tasks"].items() if c == cls]
 
     def add_task(task):
         """A background task from a Stop's list or a start: (id, (name, class)), or None for one not counted."""
@@ -660,38 +689,61 @@ def activity_intervals(events, alive_until=None):
         tid = str(task["id"])
         if task.get("type") == "monitor":
             st["monitors"].add(tid)
+        st["descs"][tid] = str(task.get("desc") or "")
         cls = st["sticky"].get(tid) or overrides.get(tid) or task.get("cls")
-        return (tid, (("%s %s" % (tid, task.get("desc") or "")).strip(), cls)) if cls in ("work", "wait") else None
+        return (tid, (("%s %s" % (tid, task.get("desc") or "")).strip(), cls)) if cls in ACTIVITY_MARK_CLASSES else None
+
+    def awaited(tid, cls):
+        """What a running background task makes the session wait on: 'operator' (marked so, or its words name the
+        operator), 'task' (something else it names), or None — a task that works, or a monitor that names no wait
+        and was not marked (a watcher such as an artifact's live updates says nothing of what the session waits for)."""
+        if cls == "operator":
+            return "operator"
+        if cls != "wait":
+            return None
+        desc = st["descs"].get(tid, "")
+        if tid in st["monitors"] and tid not in overrides and not activity_waiting_command(desc):
+            return None
+        return activity_awaits(desc)
+
+    def wait_target():
+        """(class, kind, detail) of the wait after a Stop, from the background tasks running now: work while one works,
+        even after a turn that a limit ended; else the cause of the wait (see the docstring above)."""
+        work = names("work")
+        if work:
+            return "work", "bg", "; ".join(work)
+        waiting = [(tid, k) for tid, (_, c) in st["tasks"].items() for k in [awaited(tid, c)] if k]
+        if waiting:
+            tid, kind = waiting[-1]           # the one started last
+            return "idle", kind, ("via " if kind == "operator" else "") + name(tid)
+        if st["fail"]:
+            return "idle", st["fail"][0], st["fail"][1]
+        if st["crons"]:
+            return "idle", "timer", None
+        return "idle", "operator", None
 
     def recheck(t):
-        """The background tasks or their classes changed: a wait open now becomes work, or stops being work."""
+        """The background tasks or their classes changed: a wait open now becomes work or stops being work, and a
+        wait after a Stop takes its cause again (one a mark with no task running set changes only with work)."""
         cur = st["cur"]
-        work = any(c == "work" for _, c in st["tasks"].values())
-        if cur is None or (cur["cls"] == "work") == work:
+        if cur is None:
             return
+        work = any(c == "work" for _, c in st["tasks"].values())
+        flips = (cur["cls"] == "work") != work
         if st["held"]:
-            hold(t, *st["held"])
+            if flips:
+                hold(t, *st["held"])
         elif st["state"] == "wait" and cur["kind"] not in ("perm", "dialog"):
-            wait_class(t)
+            if flips or (not st["forced"] and wait_target() != (cur["cls"], cur["kind"], cur["detail"])):
+                wait_class(t)
 
     def begin(t, busy):
         st["state"], st["perm"], st["tasks"], st["fail"] = ("busy" if busy else "wait"), None, {}, None
         open_(t, "work" if busy else "idle", "turn" if busy else "operator")
 
     def wait_class(t):
-        """Open the wait that follows a Stop, from the background tasks still running: work while one works, even
-        after a turn that a limit ended."""
-        work, waiting = names("work"), names("wait")
-        if work:
-            open_(t, "work", "bg", "; ".join(work))
-        elif st["fail"]:
-            open_(t, "idle", st["fail"][0], st["fail"][1])
-        elif waiting:
-            open_(t, "idle", "task", "; ".join(waiting))
-        elif st["crons"]:
-            open_(t, "idle", "timer")
-        else:
-            open_(t, "idle", "operator")
+        """Open the wait that follows a Stop, from the background tasks still running."""
+        open_(t, *wait_target())
 
     for ev in events:
         e, t = ev.get("e"), ev["_t"]
@@ -702,7 +754,7 @@ def activity_intervals(events, alive_until=None):
                     cur["reason"] = ev.get("text")
                 else:
                     st["reason"] = ev.get("text")
-            elif ev.get("cls") not in ("work", "wait"):
+            elif ev.get("cls") not in ACTIVITY_MARK_CLASSES:
                 pass
             elif ev.get("task"):
                 tid = str(ev["task"])
@@ -718,10 +770,16 @@ def activity_intervals(events, alive_until=None):
                     st["tasks"][tid] = (desc, ev["cls"])
                 recheck(t)
             elif st["state"] == "wait" and st["cur"]:      # no background task known: the wait open now
-                if ev.get("cls") == "work" and st["cur"]["cls"] == "idle":
+                cur = st["cur"]
+                if ev.get("cls") == "work" and cur["cls"] == "idle":
                     open_(t, "work", "bg", "marked as work")
-                elif ev.get("cls") == "wait" and st["cur"]["cls"] == "work":
+                    st["forced"] = True
+                elif ev.get("cls") == "wait" and cur["cls"] == "work":
                     open_(t, "idle", "task", "marked as waiting")
+                    st["forced"] = True
+                elif ev.get("cls") == "operator" and (cur["cls"], cur["kind"]) != ("idle", "operator"):
+                    open_(t, "idle", "operator", "marked as waiting for the operator")
+                    st["forced"] = True
             if st["state"] is not None:
                 st["last"] = t
             continue
@@ -742,8 +800,9 @@ def activity_intervals(events, alive_until=None):
                 begin(t, True)
             elif st["state"] == "wait":
                 cur = st["cur"]
-                if cur and cur["cls"] == "idle" and cur["kind"] == "operator" and ev.get("kind") in ("limit", "peer", "timer"):
-                    cur["kind"] = ev["kind"]   # what the session really waited for
+                if cur and cur["cls"] == "idle" and cur["kind"] == "operator" and not cur["detail"] and \
+                        ev.get("kind") in ("limit", "peer", "timer"):
+                    cur["kind"] = ev["kind"]   # what the session really waited for (not a task on the operator)
                 st["state"], st["perm"], st["fail"] = "busy", None, None
                 open_(t, "work", "turn")
         elif e in ("stop", "stopfail", "interrupt"):
@@ -1574,7 +1633,8 @@ def cmd_activity(a):
 
 
 def cmd_activity_write(a):
-    """`orch activity note TEXT` and `orch activity mark [TASK] wait|work`: a line in this session's activity file."""
+    """`orch activity note TEXT` and `orch activity mark [TASK] wait|work|operator`: a line in this session's activity
+    file."""
     sid = getattr(a, "session", None) or session_id()
     if not activity_path(sid):
         print("orch: no Claude Code session here (CLAUDE_CODE_SESSION_ID is not set): give --session ID", file=sys.stderr)
@@ -1590,17 +1650,18 @@ def cmd_activity_write(a):
         done = "Noted as the reason of the wait open now, or else of the next one: %s" % text
     else:
         args = list(a.args or [])
-        if not args or args[-1] not in ("wait", "work") or len(args) > 2:
-            print("orch: activity mark [TASK] wait|work", file=sys.stderr)
+        if not args or args[-1] not in ACTIVITY_MARK_CLASSES or len(args) > 2:
+            print("orch: activity mark [TASK] wait|work|operator", file=sys.stderr)
             return 2
         rec.update(e="mark", cls=args[-1])
+        what = ACTIVITY_MARKED[args[-1]]
         if len(args) == 2:
             rec["task"] = args[0]
-            done = "Background task %s counts as %s." % (args[0], "work" if args[-1] == "work" else "waiting")
+            done = "Background task %s counts as %s." % (args[0], what)
         else:
             done = ("From now, the background shell tasks running now (not monitors) count as %s until they end or the "
                     "next mark; with none running, the wait open now counts as %s until the next turn." % (
-                        "work" if args[-1] == "work" else "waiting", "work" if args[-1] == "work" else "idle"))
+                        what, "work" if args[-1] == "work" else "idle" if args[-1] == "wait" else what))
     if not activity_append(sid, rec):
         print("orch: could not write %s" % activity_path(sid), file=sys.stderr)
         return 1

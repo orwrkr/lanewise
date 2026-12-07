@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.47.1
+
+- **What a wait waited for, with a monitor running.** An idle stretch while a background task ran was put down to the
+  first task running. A session with one long-lived monitor (an artifact's live updates) all day had every such
+  stretch, 6h 59m, named after the monitor: 3h 26m were waits for free memory, by the session's own tasks, and 3h 33m
+  waits for the operator's answer. Now the cause is the waiting task started last: a shell task counted as waiting, or
+  a monitor whose description starts with "Wait"/"Poll" and names what it waits for; a monitor that names nothing
+  never gives one. With no waiting task, a limit the hooks saw, a scheduled wake-up, else the operator. When the task
+  ends, the cause changes there and the wait splits. A waiting task now comes before a limit the hooks saw.
+- **A wait on the operator through a task.** A task whose words name the operator ("Wait for the operator's
+  RESULT.md"), or marked with the new `orch activity mark [TASK] operator`, makes the wait the operator's, named
+  "via" the task. The hook's notice for a new background task says so, or names the mark.
+- "owner", "maintainer" and "the user" now count as naming the operator in a task's words, like "operator".
+
 ## 0.47.0
 
 Three findings in a real day's `orch activity` report, from another project's lead session.

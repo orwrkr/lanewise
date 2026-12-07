@@ -394,9 +394,9 @@ def build_parser():
     y = vs.add_parser("note", help="the reason of this session's wait: the one open now, or else the next one")
     y.add_argument("args", nargs="*", metavar="REASON")
     y.add_argument("--session", metavar="ID", default=argparse.SUPPRESS, help="another session (default: this one)")
-    y = vs.add_parser("mark", help="TASK wait|work: the class of a background task; without TASK, the class of the "
-                                   "background tasks running now, until they end or the next mark (for a script that "
-                                   "waits, then works)")
+    y = vs.add_parser("mark", help="TASK wait|work|operator: the class of a background task (operator: it waits for "
+                                   "the operator); without TASK, the class of the background shell tasks running now, "
+                                   "until they end or the next mark (for a script that waits, then works)")
     y.add_argument("args", nargs="+", metavar="ARG")
     y.add_argument("--session", metavar="ID", default=argparse.SUPPRESS, help="another session (default: this one)")
     y = vs.add_parser("fix", help="HH:MM[:SS]-HH:MM[:SS] work|idle: the operator's correction of a past span of this "

@@ -353,7 +353,7 @@ lines = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]
 assert [(l["e"], l.get("text"), l.get("task"), l.get("cls")) for l in lines] == [
     ("reason", "waiting for free memory", None, None), ("mark", None, "bq7", "wait"), ("mark", None, None, "work")], lines
 EOF
-CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity mark bq7 maybe >/dev/null 2>&1; expect_rc 2 $? "mark refuses a class other than wait or work"
+CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity mark bq7 maybe >/dev/null 2>&1; expect_rc 2 $? "mark refuses a class other than wait, work or operator"
 CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity note >/dev/null 2>&1; expect_rc 2 $? "note refuses an empty reason"
 env -u CLAUDE_CODE_SESSION_ID $ORCH activity note "x" >/dev/null 2>&1; expect_rc 2 $? "note outside a session asks for --session"
 $ORCH activity --since 2025-10-08 --until 2025-10-07 >/dev/null 2>&1; expect_rc 2 $? "--since after --until is refused"
@@ -707,13 +707,88 @@ recs = [{"t": t(17, 0), "e": "start", "src": "startup", "project": proj}, {"t": 
         {"t": t(18, 0), "e": "end", "why": "other"}]
 open(sys.argv[1] + "/sess-mo.jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in recs))
 EOF
-same "$(spans "$(acts sess-mo)")" "work: 17:01-17:03 turn, 17:10-17:20 background work, 17:40-17:45 turn, 17:50-17:55 background work, 17:55-17:56 turn | idle: 17:00-17:01 waiting for the operator, 17:03-17:10 waiting task, 17:20-17:40 waiting task, 17:45-17:50 waiting task, 17:56-18:00 waiting task | undecided: " \
+same "$(spans "$(acts sess-mo)")" "work: 17:01-17:03 turn, 17:10-17:20 background work, 17:40-17:45 turn, 17:50-17:55 background work, 17:55-17:56 turn | idle: 17:00-17:01 waiting for the operator, 17:03-17:10 waiting task, 17:20-17:40 waiting for the operator, 17:45-17:50 waiting for the operator, 17:56-18:00 waiting for the operator | undecided: " \
   "a mark without a task leaves a monitor alone: it waits once the script's task ends; with only a monitor, the wait open then switches"
 out=$($ORCH activity --day 2025-10-12 --session sess-mo)
 contains "$out" "background work: bw2 Wait for free memory, then run the suite (marked as work)" "the work is named by the script's own task"
 lacks "$out" "m1 live updates for an artifact (marked as" "the monitor is never named as marked"
 out=$(CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity mark work)
 contains "$out" "the background shell tasks running now (not monitors)" "mark without a task says it skips monitors"
+
+# what an idle stretch waited for: the waiting task started last; a monitor only when its words name a wait (or a mark
+# says so); the operator when the task's words or a mark name them; the cause changes when a task ends
+$PY - "$(native "$AH")" "$(native "$f")" <<'EOF' || bad "cannot write the cause fixtures"
+import datetime as dt, json, sys
+proj = json.loads(open(sys.argv[2], encoding="utf-8").readline())["project"]
+t = lambda h, m: dt.datetime(2025, 10, 12, h, m).astimezone().isoformat(timespec="milliseconds")
+task = lambda tid, ttype, cls, desc: {"id": tid, "type": ttype, "cls": cls, "by": "words", "desc": desc}
+live = dict(task("m1", "monitor", "wait", "live updates for an artifact"), by="default")
+mem = task("bm1", "shell", "wait", "Wait for 8 GB of free memory, then run the suite")
+reset = task("m2", "monitor", "wait", "Wait for the Claude limit reset")
+mem2 = task("bm2", "shell", "wait", "Wait for free memory")
+result = task("m3", "monitor", "wait", "Wait for the operator's RESULT.md of the manual task")
+export = task("bx", "shell", "work", "Run the export script")
+poll = task("bp", "shell", "wait", "Poll the staging server")
+def w(name, recs):
+    recs[0]["project"] = proj
+    open(sys.argv[1] + "/" + name + ".jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in recs))
+w("sess-c1", [
+    {"t": t(8, 0), "e": "start", "src": "startup"}, {"t": t(8, 1), "e": "prompt", "kind": "operator"},
+    {"t": t(8, 2), "e": "tool", "tool": "Bash", "ms": 100, "bg": mem}, {"t": t(8, 3), "e": "stop", "bg": [live, mem]},
+    {"t": t(8, 20), "e": "taskend", "task": "bm1"},
+    {"t": t(8, 30), "e": "prompt", "kind": "operator"}, {"t": t(8, 32), "e": "stop", "bg": [live]},
+    {"t": t(8, 40), "e": "end", "why": "other"}])
+w("sess-c2", [
+    {"t": t(9, 0), "e": "start", "src": "startup"}, {"t": t(9, 1), "e": "prompt", "kind": "operator"},
+    {"t": t(9, 2), "e": "stop", "bg": [reset]},
+    {"t": t(9, 10), "e": "prompt", "kind": "operator"}, {"t": t(9, 11), "e": "tool", "tool": "Bash", "ms": 100, "bg": mem2},
+    {"t": t(9, 12), "e": "stopfail", "err": "rate_limit", "bg": [reset, mem2]},
+    {"t": t(9, 20), "e": "taskend", "task": "bm2"}, {"t": t(9, 30), "e": "end", "why": "other"}])
+w("sess-c3", [
+    {"t": t(10, 0), "e": "start", "src": "startup"}, {"t": t(10, 1), "e": "prompt", "kind": "operator"},
+    {"t": t(10, 2), "e": "stop", "bg": [result]},
+    {"t": t(10, 10), "e": "prompt", "kind": "peer"}, {"t": t(10, 11), "e": "tool", "tool": "Bash", "ms": 100, "bg": export},
+    {"t": t(10, 12), "e": "stop", "bg": [result, export]}, {"t": t(10, 15), "e": "mark", "cls": "operator"},
+    {"t": t(10, 25), "e": "taskend", "task": "bx"},
+    {"t": t(10, 30), "e": "prompt", "kind": "operator"}, {"t": t(10, 31), "e": "stop"},
+    {"t": t(10, 35), "e": "end", "why": "other"}])
+w("sess-c4", [
+    {"t": t(11, 0), "e": "start", "src": "startup"}, {"t": t(11, 1), "e": "prompt", "kind": "operator"},
+    {"t": t(11, 2), "e": "stop", "bg": [poll, live]}, {"t": t(11, 5), "e": "mark", "task": "bp", "cls": "operator"},
+    {"t": t(11, 10), "e": "taskend", "task": "bp"}, {"t": t(11, 12), "e": "mark", "cls": "work"},
+    {"t": t(11, 15), "e": "mark", "cls": "operator"}, {"t": t(11, 20), "e": "end", "why": "other"}])
+EOF
+details() { $PY -c "
+import json, sys
+print(' | '.join(str(x.get('detail')) for x in json.loads(sys.argv[1])['days'][0]['sessions'][0]['idle']))
+" "$1"; }
+out=$(acts sess-c1)
+same "$(spans "$out")" "work: 08:01-08:03 turn, 08:30-08:32 turn | idle: 08:00-08:01 waiting for the operator, 08:03-08:20 waiting task, 08:20-08:30 waiting for the operator, 08:32-08:40 waiting for the operator | undecided: " \
+  "a monitor that names no wait gives no cause: the shell task that waits does, and when it ends the wait is the operator's"
+same "$(details "$out")" "None | bm1 Wait for 8 GB of free memory, then run the suite | None | None" "the wait is named by the waiting task, not the monitor"
+out=$(acts sess-c2)
+same "$(spans "$out")" "work: 09:01-09:02 turn, 09:10-09:12 turn | idle: 09:00-09:01 waiting for the operator, 09:02-09:10 waiting task, 09:12-09:20 waiting task, 09:20-09:30 waiting task | undecided: " \
+  "a monitor whose words name a wait gives the cause; a waiting task comes before a limit the hooks saw"
+same "$(details "$out")" "None | m2 Wait for the Claude limit reset | bm2 Wait for free memory | m2 Wait for the Claude limit reset" \
+  "the task started last gives the cause; when it ends, the one before"
+out=$(acts sess-c3)
+same "$(spans "$out")" "work: 10:01-10:02 turn, 10:10-10:12 turn, 10:12-10:15 background work, 10:30-10:31 turn | idle: 10:00-10:01 waiting for the operator, 10:02-10:10 waiting for the operator, 10:15-10:25 waiting for the operator, 10:25-10:30 waiting for the operator, 10:31-10:35 waiting for the operator | undecided: " \
+  "a task whose words name the operator, or a mark operator, makes the wait the operator's (a later peer message does not relabel it)"
+same "$(details "$out")" "None | via m3 Wait for the operator's RESULT.md of the manual task | via bx Run the export script (marked as waiting for the operator) | via m3 Wait for the operator's RESULT.md of the manual task | None" \
+  "a wait on the operator names the task it comes through"
+out=$(acts sess-c4)
+same "$(spans "$out")" "work: 11:01-11:02 turn, 11:12-11:15 background work | idle: 11:00-11:01 waiting for the operator, 11:02-11:10 waiting for the operator, 11:10-11:12 waiting for the operator, 11:15-11:20 waiting for the operator | undecided: " \
+  "mark TASK operator holds for the task's life; mark operator with no shell task marks the wait open then"
+same "$(details "$out")" "None | via bp Poll the staging server | None | marked as waiting for the operator" \
+  "a task marked operator and a wait marked operator are named so"
+out=$(CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity mark bq7 operator)
+contains "$out" "Background task bq7 counts as waiting for the operator." "orch activity mark TASK operator"
+out=$(CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity mark operator)
+contains "$out" "count as waiting for the operator until they end or the next mark" "orch activity mark operator (no task)"
+out=$(CLAUDE_CODE_SESSION_ID=sess-cls $ORCH hook post-tool <<<'{"session_id":"sess-cls","tool_name":"Monitor","tool_input":{"command":"until [ -f RESULT.md ]; do sleep 30; done","description":"Wait for the operator'"'"'s RESULT.md"},"tool_response":{"taskId":"mq1"},"duration_ms":30}')
+contains "$out" "background task mq1 counts as waiting for the operator" "post-tool: a monitor that waits for the operator is told so"
+out=$(CLAUDE_CODE_SESSION_ID=sess-cls $ORCH hook post-tool <<<'{"session_id":"sess-cls","tool_name":"Bash","tool_input":{"command":"sleep 600","description":"Wait for free memory","run_in_background":true},"tool_response":{"backgroundTaskId":"bq3"},"duration_ms":30}')
+contains "$out" "(\`operator\` if it waits for the operator)" "post-tool: the notice names the operator mark"
 
 # Modern standby lets processes run: within a sleep span, the stretches where any session's lines follow within
 # 10 minutes are awake; the rest stays asleep

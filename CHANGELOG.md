@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.47.0
+
+Three findings in a real day's `orch activity` report, from another project's lead session.
+
+- **A mark without a task never changes a monitor.** A script that ran `orch activity mark work` also switched a
+  long-lived monitor (live updates of an artifact) running then, and the monitor outlived the script: it stayed work
+  until the next mark, so 3h 16m of waits (for the operator, for two permission prompts) showed as background work,
+  and every interval carried the monitor's name. A script never runs inside a monitor: the mark now sets the shell
+  tasks running then, and with none, the wait open then, as before.
+- **Modern standby is not always sleep.** Windows logs Kernel-Power 506 and 507 around a modern standby, a low-power
+  idle in which processes may keep running (on AC power). On the machine the findings came from, 18 of about 30 such
+  spans since the activity log began held hook lines, some every 3–4 minutes over two hours, so turns, CI runs and
+  commits were reported as "computer asleep". Within a sleep span the stretches where any session's activity lines
+  follow each other within 10 minutes now count as awake; the rest stays asleep. A frozen computer writes no line, so
+  a real sleep (or a standby that froze the processes) stays whole.
+- **`orch activity fix` over a span cut as sleep.** A fix changed only the running time outside the sleep spans
+  (17 s of a 32-minute span), so the operator could not say the computer was awake. A fixed span is no longer cut out
+  as sleep: it is running time with the operator's class, and the confirmation says how much of it had been asleep.
+
 ## 0.46.1
 
 - **A Claude limit reset reaches the budget.** After a limit reset Claude reported a new 5-hour window and the week at

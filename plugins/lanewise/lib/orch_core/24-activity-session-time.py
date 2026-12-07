@@ -10,10 +10,13 @@
 # the three add up to 24 hours a day. The transcript refines the lines while it exists (the exact start of a turn a
 # background task's report began, a question dialog, the end of a background task, /exit); a session with no lines at
 # all is estimated from its transcript alone, and the report says so. The operator's corrections of past spans
-# (`orch activity fix`) are lines too, applied last over the intervals and marked as theirs.
-# While the computer sleeps (Windows' modern standby, sleep or hibernation; a Linux suspend; a Mac's sleep) every
-# process is frozen, so a session open then does not run: the system log's sleep spans are cut out of the intervals
-# and shown as "computer asleep" within the time not running, whether a session was open or not.
+# (`orch activity fix`) are lines too, applied over the intervals and marked as theirs, a span cut as sleep included.
+# While the computer sleeps (Windows' sleep or hibernation; a Linux suspend; a Mac's sleep) every process is frozen,
+# so a session open then does not run: the system log's sleep spans are cut out of the intervals and shown as
+# "computer asleep" within the time not running, whether a session was open or not. Windows' modern standby
+# (Kernel-Power 506 to 507) is a low-power idle, not a freeze: on AC power processes may run through it. So within a
+# sleep span the stretches where the activity lines of any session on the machine follow each other within
+# ACTIVITY_STANDBY_GAP_MIN minutes count as awake; a frozen computer writes none, so a real sleep stays whole.
 # One writer per session, so no lock: a line is one small append, written before the hook does anything else, since
 # Claude Code cancels a hook that runs past its timeout. A file goes ACTIVITY_KEEP_DAYS after its last line.
 # Subagents' tool calls come through the same hooks, marked "sub": they are background work. A permission prompt
@@ -33,6 +36,7 @@ ACTIVITY_TR_MARKERS = tuple(m.encode() for m in ('"origin"', '"tool_use"', '"too
 ACTIVITY_EXIT_COMMANDS = ("exit", "quit")   # local commands that end the session's process
 ACTIVITY_SLEEP_FILE = ACTIVITY_DIR / "sleep.json"   # the computer's sleep spans, kept past the system log's rotation
 ACTIVITY_ASLEEP = "computer asleep"
+ACTIVITY_STANDBY_GAP_MIN = 10      # minutes: activity lines this close within a sleep span show the computer awake
 ACTIVITY_KEEP_DAYS = 60
 ACTIVITY_DESC_CHARS = 80
 ACTIVITY_REASON_CHARS = 200
@@ -606,15 +610,16 @@ def activity_intervals(events, alive_until=None):
     A wait is work while a background task that works runs, else idle. With no SessionEnd the last running span ends
     at the last event, or at `alive_until` when the session is known to run still.
     The background tasks: those of the latest Stop, the ones started since and not ended. `mark TASK` sets a task's
-    class for its whole life; `mark` alone sets the class of the tasks running at that moment, until a later mark (with
-    none running, it switches only the wait open then, until the next turn)."""
+    class for its whole life; `mark` alone sets the class of the shell tasks running at that moment, until a later
+    mark — never a monitor's: a script that marks never runs inside one, and a monitor outlives it (with no shell task
+    running, it switches only the wait open then, until the next turn)."""
     out = []
     overrides = {}
     for ev in events:
         if ev.get("e") == "mark" and ev.get("task") and ev.get("cls") in ("work", "wait"):
             overrides[str(ev["task"])] = ev["cls"]
     st = {"cur": None, "state": None, "perm": None, "reason": None, "tasks": {}, "last": None, "crons": 0,
-          "floor": None, "fail": None, "held": None, "sticky": {}}
+          "floor": None, "fail": None, "held": None, "sticky": {}, "monitors": set()}
 
     def close(t):
         cur = st["cur"]
@@ -653,6 +658,8 @@ def activity_intervals(events, alive_until=None):
         if not isinstance(task, dict) or not task.get("id"):
             return None
         tid = str(task["id"])
+        if task.get("type") == "monitor":
+            st["monitors"].add(tid)
         cls = st["sticky"].get(tid) or overrides.get(tid) or task.get("cls")
         return (tid, (("%s %s" % (tid, task.get("desc") or "")).strip(), cls)) if cls in ("work", "wait") else None
 
@@ -703,8 +710,10 @@ def activity_intervals(events, alive_until=None):
                 if tid in st["tasks"]:
                     st["tasks"][tid] = (st["tasks"][tid][0], ev["cls"])
                     recheck(t)
-            elif st["tasks"] and st["state"] is not None:
+            elif st["state"] is not None and any(tid not in st["monitors"] for tid in st["tasks"]):
                 for tid, (desc, _) in list(st["tasks"].items()):
+                    if tid in st["monitors"]:
+                        continue              # a script never runs inside a monitor: the mark is not the monitor's
                     st["sticky"][tid] = ev["cls"]
                     st["tasks"][tid] = (desc, ev["cls"])
                 recheck(t)
@@ -870,9 +879,10 @@ def activity_merge(intervals):
 
 
 def activity_session(sid, path=None, transcript=None, now_t=None):
-    """One session's intervals: {session, title, project, estimated_until, intervals}. Its activity lines when it has
-    them, refined by its transcript (turn starts, question dialogs, background task ends); the time before its first
-    line (the plugin came later, or the hooks did not run) is estimated from the transcript alone."""
+    """One session's intervals: {session, title, project, estimated_until, intervals, unslept}. Its activity lines when
+    it has them, refined by its transcript (turn starts, question dialogs, background task ends); the time before its
+    first line (the plugin came later, or the hooks did not run) is estimated from the transcript alone. The computer's
+    sleep is cut out, except where the operator corrected a span (their word wins); `unslept` is before that cut."""
     now_t = now_t or now()
     events, meta = activity_read(path) if path else ([], {})
     tr_events, info = activity_transcript(transcript) if transcript else ([], {})
@@ -893,8 +903,8 @@ def activity_session(sid, path=None, transcript=None, now_t=None):
     else:
         stream = tr_events
         estimated_until = ACTIVITY_WHOLE if tr_events else None
-    intervals = activity_awake(activity_fixed(activity_intervals(stream, alive_until=alive), meta.get("fixes")),
-                               activity_sleeps(now_t))
+    unslept = activity_fixed(activity_intervals(stream, alive_until=alive), meta.get("fixes"))
+    intervals = activity_awake(unslept, activity_sleeps_unfixed(activity_sleeps(now_t), meta.get("fixes")))
     project = meta.get("project")
     if not project and info.get("cwd"):
         try:
@@ -902,13 +912,20 @@ def activity_session(sid, path=None, transcript=None, now_t=None):
         except Exception:
             project = canon_path(info["cwd"])
     return {"session": sid, "title": info.get("title"), "project": project, "estimated_until": estimated_until,
-            "intervals": intervals}
+            "intervals": intervals, "unslept": unslept}
+
+
+def activity_sleeps_unfixed(sleeps, fixes):
+    """The sleep spans less the spans the operator corrected: they say the computer was awake while the session ran."""
+    fixed = activity_union([(fx["s"], fx["e"]) for fx in fixes or []])
+    return activity_minus(sleeps, fixed) if fixed and sleeps else sleeps
 
 
 def activity_fixed(intervals, fixes):
     """The intervals with the operator's corrections applied, the later over the earlier: where the session ran, a
     fixed span takes the class the operator gave, marked as theirs; where it did not run, a correction changes
-    nothing (not running is a fact of the process, not a judgement)."""
+    nothing (not running is a fact of the process, not a judgement). The computer's sleep is no such fact: the log
+    cannot tell a frozen computer from a standby that let processes run, so a fixed span is not cut out as sleep."""
     for fx in fixes or []:
         out = []
         for iv in intervals:
@@ -1051,8 +1068,49 @@ def activity_sleeps(now_t=None):
                        compact=True)
         except Exception:                     # the report stands without its copy
             pass
+    spans = activity_sleep_trim(spans, activity_machine_times())
     _activity_sleep_memo["spans"] = spans
     return spans
+
+
+def activity_machine_times():
+    """The times of every session's activity lines on this machine, sorted: what shows the computer ran then."""
+    out = []
+    try:
+        paths = sorted(ACTIVITY_DIR.glob("*.jsonl"))
+    except OSError:
+        return out
+    for p in paths:
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for s in re.findall(r'"t":\s*"([^"]+)"', text):     # each line's own time (no nested record has one)
+            t = activity_time(s)
+            if t:
+                out.append(t)
+    out.sort()
+    return out
+
+
+def activity_sleep_trim(spans, times):
+    """The sleep spans less the stretches the computer was evidently awake: within a span that holds activity lines,
+    each stretch between two of them, or between one and the span's edge, of at most ACTIVITY_STANDBY_GAP_MIN
+    minutes (modern standby lets processes run). A span with no line inside stays whole."""
+    import bisect
+    if not times:
+        return spans
+    gap = dt.timedelta(minutes=ACTIVITY_STANDBY_GAP_MIN)
+    out = []
+    for s, e in spans:
+        inside = times[bisect.bisect_right(times, s):bisect.bisect_left(times, e)]
+        if not inside:
+            out.append((s, e))
+            continue
+        points = [s] + inside + [e]
+        awake = activity_union([(a, b) for a, b in zip(points, points[1:]) if b - a <= gap])
+        out.extend(activity_minus([(s, e)], awake))
+    return out
 
 
 def activity_sleep_between(sleeps, a, b):
@@ -1540,8 +1598,8 @@ def cmd_activity_write(a):
             rec["task"] = args[0]
             done = "Background task %s counts as %s." % (args[0], "work" if args[-1] == "work" else "waiting")
         else:
-            done = ("From now, the background tasks running now count as %s until they end or the next mark; with "
-                    "none running, the wait open now counts as %s until the next turn." % (
+            done = ("From now, the background shell tasks running now (not monitors) count as %s until they end or the "
+                    "next mark; with none running, the wait open now counts as %s until the next turn." % (
                         "work" if args[-1] == "work" else "waiting", "work" if args[-1] == "work" else "idle"))
     if not activity_append(sid, rec):
         print("orch: could not write %s" % activity_path(sid), file=sys.stderr)
@@ -1592,7 +1650,7 @@ def cmd_activity_fix(a):
         return 2
     sid, ap, tp = found[0]
     session = activity_session(sid, ap, tp, now_t)
-    ran = activity_clip(session["intervals"], s, e)
+    ran = activity_clip(session["unslept"], s, e)          # a span cut as sleep is the operator's to correct too
     stamp = "%s–%s" % (s.strftime("%Y-%m-%d %H:%M:%S"), e.strftime("%H:%M:%S"))
     if not ran:
         print("orch: session %s did not run %s: nothing to correct" % (sid[:8], stamp), file=sys.stderr)
@@ -1606,10 +1664,13 @@ def cmd_activity_fix(a):
         print("orch: could not write %s" % activity_path(sid), file=sys.stderr)
         return 1
     was = {}
-    for iv in ran:
+    for iv in activity_clip(session["intervals"], s, e):
         c = {"unsure": "undecided"}.get(iv["cls"], iv["cls"])
         was[c] = was.get(c, 0) + (iv["e"] - iv["s"]).total_seconds()
-    total = sum(was.values())
+    total = activity_secs(activity_union([(iv["s"], iv["e"]) for iv in ran]))
+    if total - sum(was.values()) >= 1:
+        was[ACTIVITY_ASLEEP] = total - sum(was.values())
+    was = {c: v for c, v in was.items() if v >= 0.5}       # a log's fraction of a second at a span's edge
     print("Session %s, %s: %s%s counts as %s, marked as %s (was %s)." % (
         sid[:8], stamp, activity_dur(total), " of running time" if total < (e - s).total_seconds() - 1 else "",
         args[-1], ACTIVITY_KIND_LABEL[ACTIVITY_FIX_KIND[args[-1]]],

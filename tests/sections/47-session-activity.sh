@@ -611,6 +611,8 @@ contains "$out" "16:11:00–16:20:00    9m 00s  the operator's time" "the fix ap
 contains "$(cd "$REPO" && $ORCH activity --day 2025-10-12 --totals)" "Session sess-pd" "the fixed session stays in its project's report"
 
 # the computer's sleep, from the system log in its three forms: not running, whatever the session did
+# (yesterday's earlier fixtures go: their lines inside the sleep spans below would show the computer awake then)
+rm -f "$AH/sess-u1.jsonl" "$AH/sess-u2.jsonl" "$AH/sess-live.jsonl"
 SL="$T/sleep"; mkdir -p "$SL"; : > "$SL/none.txt"
 $PY - "$(native "$AH")" "$(native "$f")" "$(native "$SL")" <<'EOF' || bad "cannot write the sleep fixtures"
 import datetime as dt, json, sys
@@ -688,3 +690,56 @@ assert a['all_sessions']['asleep'] == 7200 and a['days'][0]['all_sessions']['asl
 " "$out" && ok "usage --daily: the computer's sleep within the time no session ran" || bad "usage --daily: the sleep is missing"
 contains "$(ORCH_SLEEP="$(native "$SL/pmset.txt")" $ORCH usage --daily --since "$YDAY" --until "$YDAY" --project "$(native "$REPO")")" \
   "(computer asleep 2h 00m)" "usage --daily names the computer's sleep"
+
+# a mark without a task never changes a monitor: a script never runs inside one, and a monitor outlives it
+$PY - "$(native "$AH")" "$(native "$f")" <<'EOF' || bad "cannot write the monitor fixture"
+import datetime as dt, json, sys
+proj = json.loads(open(sys.argv[2], encoding="utf-8").readline())["project"]
+t = lambda h, m: dt.datetime(2025, 10, 12, h, m).astimezone().isoformat(timespec="milliseconds")
+mon = {"id": "m1", "type": "monitor", "cls": "wait", "by": "default", "desc": "live updates for an artifact"}
+job = {"id": "bw2", "type": "shell", "cls": "wait", "by": "words", "desc": "Wait for free memory, then run the suite"}
+recs = [{"t": t(17, 0), "e": "start", "src": "startup", "project": proj}, {"t": t(17, 1), "e": "prompt", "kind": "operator"},
+        {"t": t(17, 2), "e": "tool", "tool": "Bash", "ms": 100, "bg": job}, {"t": t(17, 3), "e": "stop", "bg": [mon, job]},
+        {"t": t(17, 10), "e": "mark", "cls": "work"}, {"t": t(17, 20), "e": "taskend", "task": "bw2"},
+        {"t": t(17, 40), "e": "prompt", "kind": "operator"}, {"t": t(17, 45), "e": "stop", "bg": [mon]},
+        {"t": t(17, 50), "e": "mark", "cls": "work"},
+        {"t": t(17, 55), "e": "prompt", "kind": "operator"}, {"t": t(17, 56), "e": "stop", "bg": [mon]},
+        {"t": t(18, 0), "e": "end", "why": "other"}]
+open(sys.argv[1] + "/sess-mo.jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in recs))
+EOF
+same "$(spans "$(acts sess-mo)")" "work: 17:01-17:03 turn, 17:10-17:20 background work, 17:40-17:45 turn, 17:50-17:55 background work, 17:55-17:56 turn | idle: 17:00-17:01 waiting for the operator, 17:03-17:10 waiting task, 17:20-17:40 waiting task, 17:45-17:50 waiting task, 17:56-18:00 waiting task | undecided: " \
+  "a mark without a task leaves a monitor alone: it waits once the script's task ends; with only a monitor, the wait open then switches"
+out=$($ORCH activity --day 2025-10-12 --session sess-mo)
+contains "$out" "background work: bw2 Wait for free memory, then run the suite (marked as work)" "the work is named by the script's own task"
+lacks "$out" "m1 live updates for an artifact (marked as" "the monitor is never named as marked"
+out=$(CLAUDE_CODE_SESSION_ID=sess-cli $ORCH activity mark work)
+contains "$out" "the background shell tasks running now (not monitors)" "mark without a task says it skips monitors"
+
+# Modern standby lets processes run: within a sleep span, the stretches where any session's lines follow within
+# 10 minutes are awake; the rest stays asleep
+rm -f "$AH/sleep.json"
+$PY - "$(native "$AH")" "$(native "$f")" <<'EOF' || bad "cannot write the standby fixture"
+import datetime as dt, json, sys
+proj = json.loads(open(sys.argv[2], encoding="utf-8").readline())["project"]
+y = dt.date.today() - dt.timedelta(days=1)
+t = lambda h, m: dt.datetime.combine(y, dt.time(h, m)).astimezone().isoformat(timespec="milliseconds")
+recs = [{"t": t(10, 20), "e": "start", "src": "startup", "project": proj}, {"t": t(10, 25), "e": "prompt", "kind": "operator"},
+        {"t": t(10, 30), "e": "stop"}, {"t": t(10, 31), "e": "end", "why": "other"}]
+open(sys.argv[1] + "/sess-aw.jsonl", "w", encoding="utf-8").write("".join(json.dumps(r) + "\n" for r in recs))
+EOF
+out=$(slept win.xml)
+same "$(spans "$out")" "work: 09:01-09:05 turn, 09:05-10:00 background work, 10:20-10:31 background work, 11:00-12:00 background work, 12:00-12:10 turn | idle: 09:00-09:01 waiting for the operator, 12:10-12:30 waiting for the operator | undecided: " \
+  "modern standby: another session's lines inside it show the computer awake, so this one's background work ran"
+same "$(asleep "$out")" "10:00-10:20 10:31-11:00 21:10-21:20 22:30-23:30 7140" \
+  "modern standby: only the stretches without lines within 10 minutes stay asleep; spans without lines stay whole"
+rm -f "$AH/sess-aw.jsonl" "$AH/sleep.json"
+
+# the operator's fix over a span cut as sleep: their word that the computer was awake wins
+out=$(ORCH_SLEEP="$(native "$SL/win.xml")" $ORCH activity fix --session sess-sl --day "$YDAY" 10:00-10:30 work --reason "the suite ran on")
+expect_rc 0 $? "orch activity fix over a span cut as sleep"
+contains "$out" "10:00:00–10:30:00: 30m 00s counts as work, marked as the operator's time (was computer asleep 30m 00s)." \
+  "fix: the whole span counts, and the message says it was cut as sleep"
+out=$(slept win.xml)
+same "$(spans "$out")" "work: 09:01-09:05 turn, 09:05-10:00 background work, 10:00-10:30 the operator's time, 11:00-12:00 background work, 12:00-12:10 turn | idle: 09:00-09:01 waiting for the operator, 12:10-12:30 waiting for the operator | undecided: " \
+  "fix over sleep: the span is running time with the operator's class"
+same "$(asleep "$out")" "10:30-11:00 21:10-21:20 22:30-23:30 6000" "fix over sleep: the rest of the span stays asleep"

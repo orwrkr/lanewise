@@ -106,6 +106,18 @@ chain = m.key_chain("deepseek@work/deepseek-flash")
 assert chain == ["deepseek@work/deepseek-flash", "deepseek/deepseek-flash", "deepseek@work", "deepseek"], chain
 assert m.key_chain("codex/gpt-5.6-sol") == ["codex/gpt-5.6-sol", "codex"]
 EOF
+# a project's own secrets file: a key that exists only there
+mkdir -p "$REPO/.lanewise"
+printf 'DEEPSEEK_API_KEY_PROJ=sk-project-secrets\n' > "$REPO/.lanewise/secrets.env"
+$ORCH profile set deepseek projkey --key DEEPSEEK_API_KEY_PROJ >/dev/null
+$ORCH profile use deepseek projkey >/dev/null
+out=$($ORCH profile show)
+contains "$out" "key DEEPSEEK_API_KEY_PROJ ✔" "a key only in the project's secrets.env is found"
+rm -f "$T/claude.json"
+FAKE_CLAUDE=ok $ORCH run deepseek --profile projkey "x" >/dev/null; expect_rc 0 $? "run under a key from the project's secrets.env"
+check 'e["ANTHROPIC_API_KEY"] == "sk-project-secrets"' "the project's secrets.env supplies the profile key"
+$ORCH profile rm deepseek projkey --force >/dev/null 2>&1
+rm -f "$REPO/.lanewise/secrets.env"
 echo '{broken' > "$ORCH_HOME/profiles.json"
 FAKE_CODEX=ok $ORCH run codex "x" >/dev/null; expect_rc 1 $? "broken profiles.json → refuse (an off must not turn into on)"
 out=$(echo '{}' | $ORCH hook session-start); rc=$?

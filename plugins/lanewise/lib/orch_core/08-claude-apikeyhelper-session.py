@@ -140,7 +140,7 @@ def cmd_key(a):
             return 1
     val = os.environ.get(var) or load_secrets().get(var)
     if not val:
-        print("orch: key %s is neither in the environment nor in %s" % (var, SECRETS_FILE), file=sys.stderr)
+        print("orch: key %s is neither in the environment nor in %s" % (var, secrets_files_text()), file=sys.stderr)
         return 1
     print(val)
     return 0
@@ -312,8 +312,7 @@ def cmd_profile(a):
         for n in notes:
             print(n)
         if prof.get("key") and not key_origin(prof["key"]):
-            print("no key yet: add a line %s=sk-… to %s (not to the repository, not to the chat)"
-                  % (prof["key"], SECRETS_FILE))
+            print("no key yet: %s (not to the repository, not to the chat)" % secrets_add_hint(prof["key"]))
         if prof.get("home"):
             home = Path(local_path(str(prof["home"])))
             home.mkdir(parents=True, exist_ok=True)

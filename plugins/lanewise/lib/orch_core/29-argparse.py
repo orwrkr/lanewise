@@ -228,11 +228,13 @@ def build_parser():
                                          "for, changes, a pinned status; per project")
     ts = tg.add_subparsers(dest="action", required=True)
     x = ts.add_parser("setup", help="create or update this project's settings and turn them on")
-    x.add_argument("--key", required=True, metavar="VAR",
-                   help="NAME of the variable holding the bot token (environment or secrets.env), not the token")
+    x.add_argument("--key", metavar="VAR",
+                   help="NAME of the variable holding the bot token (environment or a secrets.env), not the token; "
+                        "without it the channel plugin's own bot is used (--channel-dir or TELEGRAM_STATE_DIR)")
     x.add_argument("--chat", metavar="ID", help="numeric chat ID (default: the one user the channel's access.json allows)")
     x.add_argument("--label", metavar="TEXT", help="prefix of every message (default: the project folder's name)")
-    x.add_argument("--channel-dir", metavar="PATH", help="the channel plugin's state folder (default: TELEGRAM_STATE_DIR)")
+    x.add_argument("--channel-dir", metavar="PATH", help="the channel plugin's state folder, whose .env holds the bot "
+                                                         "token (default: TELEGRAM_STATE_DIR)")
     x = ts.add_parser("set", help="FIELD=VALUE … (%s; an empty value restores the default)" % ", ".join(TELEGRAM_FIELDS))
     x.add_argument("pairs", nargs="*", metavar="FIELD=VALUE")
     ts.add_parser("on", help="turn the messages on")

@@ -23,7 +23,7 @@ project** (files under `~/.lanewise/`). Personal data never goes into a reposito
 
 | Setting | Command / file |
 |---|---|
-| API key values | `~/.lanewise/secrets.env` (edited by hand) |
+| API key values | `~/.lanewise/secrets.env` or a project's `<project>/.lanewise/secrets.env` (edited by hand) |
 | Personal registry | `orch registry init` → `~/.lanewise/providers.yaml` |
 | Profile definitions and provider defaults | `orch profile set …`, `orch profile use … --default` → `profiles.json` |
 | Spend limits, modes, price table | `orch spend …` → `spend_limits.json`; `prices.json` |
@@ -63,25 +63,28 @@ tasks to use it for, free-form rules.
 ## API keys
 
 A profile stores **only the variable name** (`--key DEEPSEEK_API_KEY_WORK`); the value is a line
-`DEEPSEEK_API_KEY_WORK=sk-…` in `~/.lanewise/secrets.env` — the one place keys live, and only adapters that declare
-`# orch-secrets: …` ever receive a value. A session **never asks for a key's value, never prints it and never reads
-that file**; it only ever says "add `NAME=sk-…` to `~/.lanewise/secrets.env`". `orch doctor` reports whether each
-declared key is set (`✔` / missing) without showing the value. A profile's `key` is explicit-only: a stray `NAME=…`
-line alone never switches a login profile to API billing.
+`DEEPSEEK_API_KEY_WORK=sk-…` in `~/.lanewise/secrets.env` or in the project's own `<project>/.lanewise/secrets.env` —
+the two places keys live — and only adapters that declare `# orch-secrets: …` ever receive a value. The environment
+wins over both files, and the project's file over the shared one. A session **never asks for a key's value, never
+prints it and never reads either file**; it only ever says "add `NAME=sk-…`" and names the right file. `orch doctor`
+reports whether each declared key is set (`✔` / missing) without showing the value, checks both files' permissions
+(Linux, macOS, WSL) and warns when git does not ignore the project's file. A profile's `key` is explicit-only: a stray
+`NAME=…` line alone never switches a login profile to API billing.
 
 ## Telegram — `orch guide telegram`
 
-No effect until it is turned on for a project (`orch telegram setup --key VAR`); until then Lanewise sends nothing.
+No effect until it is turned on for a project (`orch telegram setup`); until then Lanewise sends nothing.
 The bot may be the Anthropic Telegram channel plugin's or another one; sending does not conflict with that plugin's
 polling.
 
-- `orch telegram set FIELD=VALUE …` changes `key`, `chat`, `label`, `digest`, `digest_max`, `waiting`, `status`,
-  `pinned_min`; an empty value restores the default.
+- `orch telegram set FIELD=VALUE …` changes `key`, `channel_dir`, `chat`, `label`, `digest`, `digest_max`, `waiting`,
+  `status`, `pinned_min`; an empty value restores the default.
 - `orch telegram on|off|remove` switches it or deletes the project's settings and queued messages; `orch telegram
   status` shows the settings, the outbox, the last send and the channel plugin with its bot pollers.
 - `orch telegram test` and `orch telegram send` send at once; `send --status` sends the status text.
-- The token is the **name** of a variable in `~/.lanewise/secrets.env` (or the environment), never the value. Choose a
-  name that does not contain `TELEGRAM_BOT_TOKEN` (that is the channel plugin's own variable), for example
+- The token comes from the channel plugin's bot (`setup` with no `--key`), or is the **name** of a variable in
+  `~/.lanewise/secrets.env`, the project's `.lanewise/secrets.env`, or the environment — never the value. Choose a name
+  that does not contain `TELEGRAM_BOT_TOKEN` (that is the channel plugin's own variable), for example
   `TG_TOKEN_WORK`. Lanewise never prints it and masks every secret before sending.
 - `ORCH_TELEGRAM=off` turns every send and every queue off.
 

@@ -321,7 +321,7 @@ def start_lead(a):
         if denied:
             raise SystemExit("orch: PROFILE_DENIED %s — %s (%s)" % (prof.label, denied, prof.source))
         declared = directives.get("secrets", "").split()
-        secret_env, remaining = profile_secret(prof, declared)
+        secret_env, remaining = profile_secret(prof, declared, cwd)
         secret_names = fallback_secret_names(directives, remaining)
     except ProfileError as ex:
         raise SystemExit("orch: PROFILE_ERROR %s — %s" % (provider, ex))
@@ -400,8 +400,8 @@ def start_lead(a):
     if window:
         missing = [] if window[2] else shell_only_keys(([str(prof.data["key"])] if secret_env else []) + secret_names)
         if missing:
-            raise SystemExit("orch: %s is set in this shell only, and the new terminal does not inherit it: put the "
-                             "line %s=… in %s, or set ORCH_TERMINAL" % (", ".join(missing), missing[0], SECRETS_FILE))
+            raise SystemExit("orch: %s is set in this shell only, and the new terminal does not inherit it: %s, "
+                             "or set ORCH_TERMINAL" % (", ".join(missing), secrets_add_hint(missing[0])))
         return open_window(window, cwd, prof.label)
     if not IS_WINDOWS and not a.hold:
         os.execve(cmd[0], cmd, lead)                # the session replaces orch

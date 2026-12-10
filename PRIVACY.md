@@ -22,7 +22,8 @@ account, no server, no telemetry and no analytics, and nothing about you or your
   `~/.lanewise/activity/sleep.json` keeps the computer's sleep spans that `orch activity` read from the system log
   (Windows' System log, systemd's journal or macOS's power log): their start and end times, nothing else, for 60
   days. `ORCH_SLEEP=0` turns the reading off.
-- `<project>/.lanewise/` in projects where you used the plugin: executor runs, task prompts and manual tasks.
+- `<project>/.lanewise/` in projects where you used the plugin: executor runs, task prompts and manual tasks, and
+  the project's own API keys if you put them in its `secrets.env`.
 
 Before 0.36.0 both folders were named `.partitura`; before 0.35.0, `.orchestra`. `orch` reads either where it is,
 and `orch migrate` moves it to the new name.
@@ -44,10 +45,11 @@ and `orch migrate` moves it to the new name.
   sent, to the chat you configured, is a digest of each turn, "the session waits for you" notices (a question
   dialog, a permission prompt, an idle session), a message when the hooks detect a change, a pinned status message
   kept up to date, and the test or status messages you ask for (`orch telegram test`, `orch telegram send`). Every
-  message carries the project label; secrets are masked before sending (the values in `secrets.env`, bot tokens and
-  `sk-…`-style keys); the bot token itself stays in `~/.lanewise/secrets.env`, and the plugin never prints or stores
-  it. `ORCH_TELEGRAM=off` turns every send and every queue off. **Telegram's chats with bots are not end-to-end
-  encrypted**: Telegram, and anyone who holds the bot's token or can open the chat, can read what is sent.
+  message carries the project label; secrets are masked before sending (the values in `~/.lanewise/secrets.env` and
+  the project's own, bot tokens and `sk-…`-style keys); the bot token itself stays in the channel plugin's folder or
+  in a `secrets.env`, and the plugin never prints or stores it. `ORCH_TELEGRAM=off` turns every send and every queue
+  off. **Telegram's chats with bots are not end-to-end encrypted**: Telegram, and anyone who holds the bot's token
+  or can open the chat, can read what is sent.
 - **Manual agents** (Antigravity and similar) receive nothing from the plugin. It writes task files into your
   project, and you hand them over yourself.
 

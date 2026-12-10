@@ -321,23 +321,27 @@ def profile_limits(prof, model, effort, mode):
     return model, effort, notes, None
 
 
-def key_origin(var):
-    """Where the key variable `var` is set: "environment", the secrets file's path, or None. Never the value."""
+def key_origin(var, where=None):
+    """Where the key variable `var` is set: "environment", the path of the secrets file that holds it (the project's
+    file first, then the global one), or None. Never the value."""
     if os.environ.get(var):
         return "environment"
-    return str(SECRETS_FILE) if load_secrets().get(var) else None
+    proj = project_secrets_file(where)
+    if proj and _secrets_values(proj).get(var):
+        return str(proj)
+    return str(SECRETS_FILE) if _secrets_values(SECRETS_FILE).get(var) else None
 
 
-def profile_secret(prof, names):
-    """Profile field `key` names the variable (environment or secrets.env) whose value the adapter receives
-    as its first declared secret → (env, secrets still to load the usual way)."""
+def profile_secret(prof, names, where=None):
+    """Profile field `key` names the variable (environment, then the project's or the global secrets file) whose value
+    the adapter receives as its first declared secret → (env, secrets still to load the usual way)."""
     var = prof.data.get("key") if prof.explicit else None
     if not var or not names:
         return {}, names
-    val = os.environ.get(var) or load_secrets().get(var)
+    val = os.environ.get(var) or load_secrets(where).get(var)
     if not val:
         raise ProfileError("profile %s: key %s is neither in the environment nor in %s (line %s=…)" % (
-            prof.label, var, SECRETS_FILE, var))
+            prof.label, var, secrets_files_text(where), var))
     return {names[0]: val}, names[1:]
 
 
@@ -408,7 +412,7 @@ def describe_profile(prof, profs=None):
     else:
         parts = ["%s (%s)" % (prof.name, prof.source)]
     if d.get("key"):
-        parts.append("key %s %s" % (d["key"], "✔" if key_origin(d["key"]) else "✘ not in secrets.env"))
+        parts.append("key %s %s" % (d["key"], "✔" if key_origin(d["key"]) else "✘ in no secrets.env"))
     for f in sorted(set(d) - set(RULE_FIELDS) - {"key", "max_open"}):
         parts.append("%s %s" % (f, d[f]))
     if d.get("models"):
@@ -522,8 +526,8 @@ def parse_profile_value(field, raw):
             raise SystemExit("orch: --%s must be a number %g–%g" % (field.replace("_", "-"), lo, hi))
         return int(value) if value == int(value) else value
     if field == "key" and not VAR_RE.fullmatch(raw):
-        raise SystemExit("orch: --key takes a variable name (e.g. DEEPSEEK_API_KEY_WORK), not the key itself: "
-                         "put the key as a NAME=sk-… line in %s" % SECRETS_FILE)
+        raise SystemExit("orch: --key takes a variable name (e.g. DEEPSEEK_API_KEY_WORK), not the key itself: %s"
+                         % secrets_add_hint("NAME"))
     return raw
 
 

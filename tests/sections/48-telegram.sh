@@ -675,6 +675,189 @@ while IFS='|' read -r _kind _name; do
   [[ "$_kind" == ok ]] && ok "$_name" || bad "$_name"
 done <<< "$TG_OUT"
 
+# ── the channel plugin's own bot as the token source
+CHAN="$T/chan"; CH="$(native "$CHAN")"; CHANE="$T/chan-empty"; CHE="$(native "$CHANE")"
+CHTOK="345678912:CCfakeSelfTokenOfTheChannelBotZz"
+PROJTOK="456789123:DDfakeSelfTokenFromProjectSecretsZz"
+DUPTOK="567891234:EEfakeSelfTokenProjectValueWinsZz"
+mkdir -p "$CHAN" "$CHANE"
+printf 'TELEGRAM_BOT_TOKEN=%s\nOTHER=not-a-token\n' "$CHTOK" > "$CHAN/.env"
+printf '{"dmPolicy": "allowlist", "allowFrom": ["4242"], "groups": {}}' > "$CHAN/access.json"
+tg_json() { $PY - "$TH/telegram.json" "$(native "$TP")" "$1" <<'EOF'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+proj = sys.argv[2]
+e = next(v for v in d["projects"].values()
+         if os.path.normcase(os.path.abspath(str(v.get("dir") or ""))) == os.path.normcase(os.path.abspath(proj)))
+print(eval(sys.argv[3], {"e": e, "os": os}))
+EOF
+}
+tg_state() { $PY - "$TH/telegram.json" "$TH/telegram_state.json" "$(native "$TP")" "$1" <<'EOF'
+import json, os, sys
+tfile, sfile, proj, expr = sys.argv[1:5]
+d = json.load(open(tfile, encoding="utf-8"))
+np = os.path.normcase(os.path.abspath(proj))
+key = next(k for k, v in d["projects"].items()
+           if os.path.normcase(os.path.abspath(str(v.get("dir") or ""))) == np)
+try:
+    s = json.load(open(sfile, encoding="utf-8"))
+except (OSError, ValueError):
+    s = {}
+print(eval(expr, {"p": s.get("projects", {}).get(key, {}), "s": s, "key": key}))
+EOF
+}
+tg_queue() { $PY - "$TH/telegram.json" "$TH/telegram_state.json" "$(native "$TP")" "$1" <<'EOF'
+import datetime, json, os, sys
+tfile, sfile, proj, text = sys.argv[1:5]
+d = json.load(open(tfile, encoding="utf-8"))
+np = os.path.normcase(os.path.abspath(proj))
+key = next(k for k, v in d["projects"].items()
+           if os.path.normcase(os.path.abspath(str(v.get("dir") or ""))) == np)
+try:
+    s = json.load(open(sfile, encoding="utf-8"))
+except (OSError, ValueError):
+    s = {}
+s.setdefault("outbox", []).append({"id": "queued-%d" % len(s["outbox"]),
+                                   "t": datetime.datetime.now().astimezone().isoformat(), "project": key,
+                                   "dir": proj, "kind": "digest", "attempts": 0, "text": text})
+s.setdefault("projects", {}).setdefault(key, {})
+json.dump(s, open(sfile, "w", encoding="utf-8"))
+EOF
+}
+
+out=$(tg setup --channel-dir "$CH" 2>&1); rc=$?
+expect_rc 0 $rc "setup without --key takes the channel plugin's bot"
+contains "$out" "bot token: the channel plugin's bot (its .env in " "setup: the channel plugin's bot is the source"
+lacks "$out" "$CHTOK" "setup: the channel's token is never printed"
+[[ "$(tg_json 'os.path.isabs(e.get("channel_dir", "")) and "key" not in e and e.get("chat") == "4242"')" == "True" ]] \
+  && ok "setup: the entry holds the absolute channel_dir and no key" || bad "setup entry: $(tg_json 'e')"
+: > "$T/tg.log"
+out=$(tg test); rc=$?
+expect_rc 0 $rc "test sends with the channel plugin's bot"
+[[ "$(tg_last 'r["token"] == "'"$CHTOK"'"')" == "True" ]] && ok "the channel .env's token is the one used" \
+  || bad "channel token: $(tail -1 "$T/tg.log")"
+out=$(tg status); rc=$?
+expect_rc 0 $rc "status with a channel bot"
+contains "$out" "bot token: the channel plugin's bot (its .env in " "status: the channel plugin's bot is the source"
+contains "$out" "policy allowlist, 1 allowed" "status: inspects the entry's channel folder"
+lacks "$out" "$CHTOK" "status holds no token"
+out=$(tg status --json)
+$PY -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["token_source"] == "channel" and d["channel_dir"] and d["token_found"] == "the channel plugin\x27s .env" and d["key_variable"] is None, d' "$out" \
+  && ok "status --json: the channel plugin's bot and no variable" || bad "status --json: $out"
+lacks "$out" "$CHTOK" "status --json holds no token"
+
+out=$(TELEGRAM_STATE_DIR="$CH" tg setup 2>&1); rc=$?
+expect_rc 0 $rc "setup reads the bot from TELEGRAM_STATE_DIR's folder"
+[[ "$(tg_json 'os.path.isabs(e.get("channel_dir", "")) and os.path.basename(e["channel_dir"]) == "chan" and "key" not in e')" == "True" ]] \
+  && ok "setup with TELEGRAM_STATE_DIR stores that folder as channel_dir" || bad "state-dir entry: $(tg_json 'e')"
+
+out=$(tg setup 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok "setup without --key, --channel-dir or TELEGRAM_STATE_DIR refuses" || bad "setup without a bot source: rc=$rc"
+contains "$out" "--key VAR" "the refusal names the variable way"
+contains "$out" "channel plugin's folder" "the refusal names the channel folder way"
+out=$(tg setup --channel-dir "$(native "$T/no-such-chan")" 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok "setup refuses a channel folder that does not exist" || bad "a missing channel folder was accepted"
+contains "$out" "must exist" "the refusal says the folder must exist"
+
+# one token source at a time
+tg setup --channel-dir "$CH" >/dev/null
+tg set key=TG_TOKEN_A >/dev/null
+[[ "$(tg_json 'e.get("key") == "TG_TOKEN_A" and "channel_dir" not in e')" == "True" ]] \
+  && ok "set key=… clears channel_dir" || bad "set key: $(tg_json 'e')"
+tg setup --channel-dir "$CH" >/dev/null
+tg setup --key TG_TOKEN_A >/dev/null
+[[ "$(tg_json 'e.get("key") == "TG_TOKEN_A" and "channel_dir" not in e')" == "True" ]] \
+  && ok "setup --key after a channel setup clears channel_dir" || bad "setup --key: $(tg_json 'e')"
+tg set channel_dir="$CH" >/dev/null
+[[ "$(tg_json 'e.get("channel_dir") and "key" not in e')" == "True" ]] \
+  && ok "set channel_dir=… clears key" || bad "set channel_dir: $(tg_json 'e')"
+
+# a channel folder without .env: no token, and the process environment's TELEGRAM_BOT_TOKEN is not used
+tg setup --channel-dir "$CHE" --chat 4242 >/dev/null
+out=$(tg status)
+contains "$out" "NOT found: no TELEGRAM_BOT_TOKEN line in its .env" "status: a channel folder without .env says NOT found"
+: > "$T/tg.log"
+out=$(TELEGRAM_BOT_TOKEN="$CHTOK" tg test 2>&1); rc=$?
+expect_rc 1 $rc "a missing channel token stops test even with TELEGRAM_BOT_TOKEN in the environment"
+contains "$out" "channel plugin's bot" "test says which bot has no token"
+[[ $(tg_count) -eq 0 ]] && ok "no request with a missing channel token" || bad "a request was sent with a missing token"
+tg_queue "queued while the channel bot has no token"
+: > "$T/tg.log"
+out=$(TELEGRAM_BOT_TOKEN="$CHTOK" tg flush 2>&1); rc=$?
+expect_rc 0 $rc "flush with a missing channel token does not crash"
+[[ $(tg_count) -eq 0 ]] && ok "the flusher sends nothing with a missing channel token" || bad "flush sent a request"
+err=$(tg_state 'p.get("last_error", {}).get("message", "")')
+contains "$err" "channel plugin's bot" "the drop reason names the channel plugin's bot"
+contains "$err" "NOT found" "the drop reason says the token was not found"
+lacks "$err" "$CHTOK" "the drop reason holds no token"
+
+# a project's own secrets file
+mkdir -p "$TP/.lanewise"
+PLAIN="plain-project-secret-42"      # not token-shaped: only the project file's values mask it
+printf 'TG_PROJ_TOKEN=%s\nTG_DUP=%s\nTG_PLAIN=%s\n' "$PROJTOK" "$DUPTOK" "$PLAIN" > "$TP/.lanewise/secrets.env"
+printf 'TG_DUP=global-value-not-used\n' >> "$TGH/secrets.env"
+out=$(tg setup --key TG_PROJ_TOKEN --chat 4242 2>&1); rc=$?
+expect_rc 0 $rc "setup with a key only in the project's secrets.env"
+contains "$out" "found in project secrets.env" "setup: the project's secrets.env is the source"
+: > "$T/tg.log"
+out=$(tg test); rc=$?
+expect_rc 0 $rc "test sends with a key only in the project's secrets.env"
+[[ "$(tg_last 'r["token"] == "'"$PROJTOK"'"')" == "True" ]] && ok "the project secrets.env's value is used" \
+  || bad "project token: $(tail -1 "$T/tg.log")"
+out=$(tg status)
+contains "$out" "found in project secrets.env" "status: the key was found in the project secrets.env"
+lacks "$out" "$PROJTOK" "status holds no project token"
+out=$(tg setup --key TG_DUP --chat 4242 2>&1)
+: > "$T/tg.log"
+tg test >/dev/null
+[[ "$(tg_last 'r["token"] == "'"$DUPTOK"'"')" == "True" ]] \
+  && ok "the project file's value wins over the global file's" || bad "duplicate name: $(tail -1 "$T/tg.log")"
+tg send "value $PLAIN end" >/dev/null
+[[ "$(tg_last '"plain-project-secret" not in r["body"]["text"] and r["body"]["text"].endswith("end")')" == "True" ]] \
+  && ok "a project secrets.env value is masked in a message" || bad "project value masked: $(tail -1 "$T/tg.log")"
+out=$($PY - "$(native "$PLUGIN/bin/orch")" "$TH" "$(native "$TP")" "$PLAIN" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+orch, home, proj, token = sys.argv[1:5]
+os.environ.update(ORCH_HOME=home, ORCH_PROJECT_DIR=proj)
+loader = importlib.machinery.SourceFileLoader("tg_mask", orch)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("tg_mask", loader)); loader.exec_module(m)
+_, root = m.telegram_project()
+print("masked" if token not in m.telegram_mask("before " + token + " after", root=root) else "leaked")
+EOF
+)
+[[ "$out" == "masked" ]] && ok "a project secrets.env value is masked for a digest" || bad "project digest mask: $out"
+# orch run from the folder that holds the personal folder: its ".lanewise/secrets.env" is the global file, not a project's
+HH="$T/home-as-project"; mkdir -p "$HH/.lanewise"
+out=$($PY - "$(native "$PLUGIN/bin/orch")" "$(native "$HH/.lanewise")" "$(native "$HH")" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+orch, home, proj = sys.argv[1:4]
+os.environ.update(ORCH_HOME=home, ORCH_PROJECT_DIR=proj)
+loader = importlib.machinery.SourceFileLoader("tg_home", orch)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("tg_home", loader)); loader.exec_module(m)
+hint = m.secrets_add_hint("X")
+print("one" if m.project_secrets_file() is None and "this project only" not in hint
+      and m.secrets_files_text() == str(m.SECRETS_FILE) else "two: " + hint)
+EOF
+)
+[[ "$out" == "one" ]] && ok "from the home folder the global secrets.env is not also a project's" || bad "home folder: $out"
+
+# ── orch doctor: the project's secrets.env, its mode and whether git would publish it
+DP="$T/doc-proj"; DPN="$(native "$DP")"
+mkdir -p "$DP/.lanewise"
+( cd "$DP" && git init -q ) || die "cannot initialize the doctor project"
+printf 'DEEPSEEK_API_KEY=sk-doctor-project-only\n' > "$DP/.lanewise/secrets.env"
+out=$(DEEPSEEK_API_KEY= ORCH_HOME="$TH" ORCH_PROJECT_DIR="$DPN" $ORCH doctor </dev/null 2>&1)
+contains "$out" "project secrets.env" "doctor: names the project's secrets.env"
+contains "$out" "is not ignored by git" "doctor: warns that the project secrets.env is not ignored"
+contains "$out" "DEEPSEEK_API_KEY.*set: .*secrets.env" "doctor: a key only in the project secrets.env is found"
+printf '.lanewise/secrets.env\n' >> "$DP/.git/info/exclude"
+out=$(DEEPSEEK_API_KEY= ORCH_HOME="$TH" ORCH_PROJECT_DIR="$DPN" $ORCH doctor </dev/null 2>&1)
+lacks "$out" "is not ignored by git" "doctor: no warning once the project file is ignored"
+contains "$out" "ignored by git" "doctor: the ignored project file is a plain ok row"
+
+tg setup --key TG_TOKEN_A --chat 4242 >/dev/null
+rm -f "$TP/.lanewise/secrets.env"
+
 # ── SessionStart: another live session on the same bot
 tg_ss() { printf '{"session_id":"%s"}' "$1" | ORCH_HOME="$TH" ORCH_PROJECT_DIR="$TP" TELEGRAM_STATE_DIR="$2" $ORCH hook session-start; }
 out=$(tg_ss tg-s1 "$TCH1"); lacks "$out" "another live session" "SessionStart: one session on a bot, no warning"
@@ -686,5 +869,5 @@ out=$(printf '{"session_id":"tg-s4"}' | ORCH_HOME="$TH" ORCH_PROJECT_DIR="$TP" $
 lacks "$out" "Telegram" "SessionStart: a session without the channel plugin, no warning"
 
 tg_stop
-leaks=$(grep -rlE "AAfakeSelf|BBfakeSelf" "$TGH" 2>/dev/null | grep -v "secrets.env$")
+leaks=$(grep -rlE "AAfakeSelf|BBfakeSelf|CCfakeSelf|DDfakeSelf|EEfakeSelf" "$TGH" 2>/dev/null | grep -v "secrets.env$")
 [[ -z "$leaks" ]] && ok "no token in any file under the home except secrets.env" || bad "a token is stored in: $leaks"

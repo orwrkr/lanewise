@@ -29,6 +29,7 @@ check '"WebFetch" not in a[a.index("--tools") + 1] and "WebSearch" not in a[a.in
 check 'a[a.index("--effort") + 1] == "high"' "effort passed"
 check 'r["role"] and r["claude_md"]' "role + project CLAUDE.md in system prompt"
 check '{"Read(**/.env)", "Read(**/.env.*)"} <= set(r["disallowed"])' "worker is denied .env reads"
+check '"Read(**/secrets.env)" in r["disallowed"]' "worker is denied a project secrets.env read"
 check '{"Bash(grep *)", "Bash(rg *)", "Bash(git grep *--no-index*)", "Bash(git grep *--untracked*)"} <= set(r["disallowed"])' "worker is denied Bash searches that read ignored files"
 check 'not any(".env" in x for x in r["allowed"])' "no allow rule pretends to reopen a .env file (a deny outranks it)"
 check 'r["no_vision"] and not r["pdf_pages"]' "Pro: the system prompt says the model cannot see images (no PDF pages note)"

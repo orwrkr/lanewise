@@ -68,12 +68,9 @@ def adapter_command(adapter, head):
 SECRETS_FILE = ORCH_HOME / "secrets.env"
 
 
-def load_secrets():
-    """KEY=value lines of ~/.lanewise/secrets.env (API keys for adapters; never stored in a repository)."""
-    try:
-        text = SECRETS_FILE.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
-        return {}
+def parse_env_text(text):
+    """NAME=value lines of a secrets file: an `export ` prefix, a NAME matching [A-Za-z_][A-Za-z0-9_]*, matching
+    quotes stripped, other lines ignored."""
     out = {}
     for line in text.splitlines():
         line = line.strip()
@@ -87,6 +84,46 @@ def load_secrets():
             v = v[1:-1]
         out[k] = v
     return out
+
+
+def _secrets_values(path):
+    try:
+        return parse_env_text(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError):
+        return {}
+
+
+def project_secrets_file(where=None):
+    """<project>/.lanewise/secrets.env — keys for this project only, or None where that is the global file itself
+    (orch run from the home folder, whose .lanewise is ORCH_HOME). Never creates the folder."""
+    root = project_root(Path(where) if where else project_dir())
+    path = root / state_dir_name(root) / "secrets.env"
+    same = os.path.normcase(str(path.resolve())) == os.path.normcase(str(SECRETS_FILE.resolve()))
+    return None if same else path
+
+
+def load_secrets(where=None):
+    """The global ~/.lanewise/secrets.env, with the project's own secrets.env on top (its value wins for the same
+    name). API keys for adapters; never stored in a repository. A missing or unreadable file is ignored."""
+    out = _secrets_values(SECRETS_FILE)
+    own = project_secrets_file(where)
+    if own:
+        out.update(_secrets_values(own))
+    return out
+
+
+def secrets_files_text(where=None):
+    """'<project file> or <global file>' for messages that say where a key was not found."""
+    own = project_secrets_file(where)
+    return "%s or %s" % (own, SECRETS_FILE) if own else str(SECRETS_FILE)
+
+
+def secrets_add_hint(var, where=None):
+    """Where to put a key: the global file (all projects) or the project's own (this project only)."""
+    own = project_secrets_file(where)
+    if not own:
+        return "add a line %s=… to %s" % (var, SECRETS_FILE)
+    return "add a line %s=… to %s (all projects) or to %s (this project only)" % (var, SECRETS_FILE, own)
 
 
 # Variables of the orchestrating Claude Code session (messaging socket and token, session id, effort, …) must not
@@ -107,7 +144,7 @@ def lead_vars():
     return {v for v in os.environ.get("ORCH_LEAD_ENV", "").split(",") if v}
 
 
-def worker_env(extra, secrets=()):
+def worker_env(extra, secrets=(), where=None):
     lead = lead_vars()          # a DeepSeek lead's endpoint and token are not the worker's business
     keep = set(secrets)         # names the adapter declares (# orch-secrets, not explicit): the real env wins
     drop = set(WORKER_LEAK_VARS) | profile_key_vars()
@@ -122,7 +159,7 @@ def worker_env(extra, secrets=()):
             continue
         if k in keep or not (k in drop or anthropic_key_var(k)):
             env[k] = v
-    stored = load_secrets() if secrets else {}
+    stored = load_secrets(where) if secrets else {}
     for name in secrets:          # only the keys the adapter declares (# orch-secrets: …), real environment wins
         if name in stored and not env.get(name):
             env[name] = stored[name]
@@ -260,7 +297,7 @@ def cmd_run(a):
             print("Pick a slot the profile allows (orch profile show) or another provider.")
             return EXIT_QUOTA
         declared = directives.get("secrets", "").split()
-        secret_env, remaining = profile_secret(prof, declared)
+        secret_env, remaining = profile_secret(prof, declared, cwd)
         secret_names = fallback_secret_names(directives, remaining)
     except ProfileError as ex:
         print("PROFILE_ERROR %s — %s" % (provider, ex))
@@ -326,7 +363,7 @@ def cmd_run(a):
              "ORCH_HOME": str(ORCH_HOME), "ORCH_WORKER": run_id, "ORCH_PROFILE": prof.name if prof.explicit else ""}
     extra.update(profile_env(prof, directives))     # profile fields the adapter declares (CODEX_HOME, …)
     extra.update(secret_env)                         # the profile's key under the adapter's secret name
-    env = worker_env(extra, secrets=secret_names)
+    env = worker_env(extra, secrets=secret_names, where=cwd)
     timeout = parse_duration(a.timeout) if a.timeout else None
     # own process group (POSIX) / kill-on-close job (Windows, started suspended until it is in the job):
     # on timeout or stop the whole tree goes, not just the adapter

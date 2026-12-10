@@ -68,8 +68,8 @@ PRIVACY.md, the README's storage table or network section, or the CHANGELOG says
 - Executors are isolated from the orchestrator session: `orch` strips `CLAUDECODE`/`CLAUDE_*` and the variables of a
   non-Claude lead (`ORCH_LEAD_ENV`: its endpoint, token, models) from their environment and sets `ORCH_WORKER`; with
   it set, `orch run`/`orch handoff`/`orch launch` refuse and hooks stay silent. API keys — only in
-  `~/.lanewise/secrets.env` and only for adapters that declare `# orch-secrets: …`. A non-Claude lead never gets
-  the user's `ANTHROPIC_*` credentials.
+  `~/.lanewise/secrets.env` or a project's git-ignored `.lanewise/secrets.env`, and only for adapters that declare
+  `# orch-secrets: …`. A non-Claude lead never gets the user's `ANTHROPIC_*` credentials.
 - Project rules reach every executor exactly once: `orch` assembles CLAUDE.md (with `@` imports expanded) and
   AGENTS.md into `ORCH_CONTEXT_FILE`, minus the files the agent reads on its own (`# orch-context-native:`).
 - Executor profiles (`~/.lanewise/profiles.json`, `orch profile …`): `off`, models, effort ceiling, write ban and

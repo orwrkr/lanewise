@@ -97,7 +97,7 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
   - `orch launch deepseek`: an interactive Claude Code session whose every model request goes to DeepSeek.
 - **Claude subagents** (`orch-*`) run inside your session, like any Claude Code subagent.
 - **Manual agents** (Antigravity and similar) are never started or driven: Lanewise writes task files and reads the results.
-- **Keys** live in `~/.lanewise/secrets.env` or the environment. Each reaches only the adapter that declares it (`# orch-secrets: …`), and `orch key` hands a Claude API-key profile's key to Claude Code as its `apiKeyHelper`. They are not plugin options (`userConfig`), which Claude Code keeps in secure storage. Claude Code passes those values to hooks and MCP servers but not to commands run through the Bash tool, and that is how `orch run` starts. Exporting a key into the session instead would hand it to every command the session runs.
+- **Keys** live in `~/.lanewise/secrets.env`, a project's own `<project>/.lanewise/secrets.env`, or the environment. Each reaches only the adapter that declares it (`# orch-secrets: …`), and `orch key` hands a Claude API-key profile's key to Claude Code as its `apiKeyHelper`. They are not plugin options (`userConfig`), which Claude Code keeps in secure storage. Claude Code passes those values to hooks and MCP servers but not to commands run through the Bash tool, and that is how `orch run` starts. Exporting a key into the session instead would hand it to every command the session runs.
 
 ### Codex
 Requires Codex CLI signed in with ChatGPT: `npm i -g @openai/codex && codex login`. The login is stored in `~/.codex` and is separate for Windows and WSL. The adapter is written in Python and drives `codex exec --json`: from the event stream it builds a compact log and a token count. On Windows it runs the native `codex.exe` from the npm package, bypassing the `codex.cmd` wrapper, and needs no Git Bash. If only the Codex app is installed, the adapter finds the `codex.exe` bundled with it. You can also point it at a binary explicitly: `ORCH_CODEX_BIN=<path>`. `codex debug models` lists the models available to your account.
@@ -538,10 +538,11 @@ and contacts Telegram only once you turn it on with `orch telegram setup`:
   pause, Codex, session-token and spend lines the status line shows;
 - the status on request (`orch telegram send --status`), when `ask` is one of the project's `status` modes.
 
-Setup, the channel plugin, every field and its default: `orch guide telegram`. The bot token is a **variable name** in
-`~/.lanewise/secrets.env`, never a value in the settings; Lanewise masks every secret before sending and scrubs the
-token from every error. Telegram's chats with bots are not end-to-end encrypted: never put keys, tokens or passwords
-in a message.
+Setup, the channel plugin, every field and its default: `orch guide telegram`. The bot token stays in the channel
+plugin's folder (the plugin's own bot) or is a **variable name** in a secrets file — the project's
+`.lanewise/secrets.env` or `~/.lanewise/secrets.env` — never a value in the settings; Lanewise masks every secret
+before sending and scrubs the token from every error. Telegram's chats with bots are not end-to-end encrypted: never
+put keys, tokens or passwords in a message.
 
 ## Project rules for every executor
 
@@ -596,7 +597,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
 | `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`) |
-| `~/.lanewise/telegram.json` | Telegram settings per project (`orch telegram`): on/off, the variable name holding the bot token, chat, label, digest size, and the `waiting` and `status` modes |
+| `~/.lanewise/telegram.json` | Telegram settings per project (`orch telegram`): on/off, the variable name holding the bot token or the channel plugin's folder (`key` / `channel_dir`), chat, label, digest size, and the `waiting` and `status` modes |
 | `~/.lanewise/telegram_state.json` | the Telegram outbox: messages the hooks queued until the detached sender sends them, the last send result and error per project, and the pinned status message's ID |
 | `~/.lanewise/spend_limits.json` | spend limits, their mode and reset, per scope (`orch spend`) |
 | `~/.lanewise/session_budget.json` | each session's starting account balance, for the per-session budgets (`session_soft`, `session_hard`, `balance_floor`) |
@@ -604,6 +605,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/prices/` | one folder per `orch prices check` run: the task written for an agent, then its report |
 | `~/.lanewise/workers/deepseek-<platform>/` | isolated Claude Code config for the DeepSeek executor |
 | `<project>/.lanewise/runs/` | executor runs: prompt, role, project rules, response, log, tokens |
+| `<project>/.lanewise/secrets.env` | API keys for this project only, the same format as `~/.lanewise/secrets.env`; read by `orch` working in the project; the DeepSeek and Claude executors are denied reading it |
 | `<project>/.lanewise/handoffs/AG-…/` | manual tasks: meta, BODY.md, TASK.md, RESULT.md |
 | `<project>/.lanewise/MANUAL.md` | the manual task board: pool, assigned, completed |
 | `<project>/.lanewise/wt/<id>/` | the worktree of a manual task that changes files (inside the project folder, git-ignored) |

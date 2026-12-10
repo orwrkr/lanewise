@@ -14,11 +14,11 @@ from pathlib import Path
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 GIT_READ = ["Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git blame:*)"]
 # Never let a worker read secret files; whatever it reads goes to its provider. A deny outranks an allow, so `.env.*`
-# covers `.env.example` too: a tracked one stays readable with `git show HEAD:.env.example`. Claude Code applies Read
-# rules to a Bash command that names the file (`cat .env`), but a search that walks the tree prints what it finds in
-# ignored files, and it auto-approves such commands as read-only. So those are denied: the Grep tool does the same job
-# and skips ignored and hidden files.
-ENV_FILE_DENY = ["Read(**/.env)", "Read(**/.env.*)",
+# covers `.env.example` too: a tracked one stays readable with `git show HEAD:.env.example`. A project's own
+# secrets.env is denied the same way. Claude Code applies Read rules to a Bash command that names the file
+# (`cat .env`), but a search that walks the tree prints what it finds in ignored files, and it auto-approves such
+# commands as read-only. So those are denied: the Grep tool does the same job and skips ignored and hidden files.
+ENV_FILE_DENY = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/secrets.env)",
                "Bash(grep *)", "Bash(egrep *)", "Bash(fgrep *)", "Bash(rg *)", "Bash(ag *)", "Bash(ack *)",
                "Bash(git grep *--no-index*)", "Bash(git grep *--untracked*)"]
 EXIT_QUOTA = 75

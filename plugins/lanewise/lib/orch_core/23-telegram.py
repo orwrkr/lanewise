@@ -4,8 +4,9 @@
 # its reply tool; Lanewise adds its own outbound messages through the same or another bot, per project
 # (~/.lanewise/telegram.json, keyed like the heartbeat entries): a turn digest at Stop, "the session waits for you"
 # (a question dialog, a permission prompt, an idle session), the changes the hooks already detect, and a pinned status
-# message edited in place. The settings hold the NAME of the variable with the bot token (environment, then
-# secrets.env); the token is never stored, printed or logged, and every error text is scrubbed of it.
+# message edited in place. The settings hold the NAME of the variable with the bot token (environment, then the
+# secrets files), or the channel plugin's own folder whose .env holds it; the token is never stored, printed or
+# logged, and every error text is scrubbed of it.
 # Hooks never wait on the network: they append to the outbox in ~/.lanewise/telegram_state.json and start one
 # detached `orch telegram flush --quiet` when none runs. The flusher holds .telegram-flush.lock for its life (the OS
 # drops it when the process dies); it reads the outbox under the home lock, sends with the lock released, and records
@@ -24,9 +25,10 @@ TELEGRAM_ATTEMPTS = 5             # a failing entry is dropped after this many a
 TELEGRAM_MAX_AGE = 3600           # … or once it is this many seconds old (a pinned status is rebuilt: no age)
 TELEGRAM_OUTBOX_CAP = 200         # the oldest entries go first past this
 TELEGRAM_REPLIED_DAYS = 7         # a session's reply mark is forgotten after this
-TELEGRAM_FIELDS = ("enabled", "key", "chat", "label", "digest", "digest_max", "waiting", "status", "pinned_min")
-TELEGRAM_DEFAULTS = {"enabled": False, "key": None, "chat": None, "label": None, "digest": True, "digest_max": 3500,
-                     "waiting": "auto", "status": "change,pinned", "pinned_min": 5}
+TELEGRAM_FIELDS = ("enabled", "key", "channel_dir", "chat", "label", "digest", "digest_max", "waiting", "status",
+                   "pinned_min")
+TELEGRAM_DEFAULTS = {"enabled": False, "key": None, "channel_dir": None, "chat": None, "label": None, "digest": True,
+                     "digest_max": 3500, "waiting": "auto", "status": "change,pinned", "pinned_min": 5}
 TELEGRAM_WAITING = ("question", "permission", "idle")
 TELEGRAM_STATUS = ("line", "change", "pinned", "ask")
 TELEGRAM_KINDS = ("digest", "waiting", "change", "pinned", "text")
@@ -68,7 +70,8 @@ def telegram_settings():
 
 def telegram_save(data):
     data["_readme"] = ("Lanewise Telegram settings per project: orch telegram setup|set|on|off|remove|status. "
-                       "`key` is the NAME of the variable holding the bot token, never the token.")
+                       "`key` is the NAME of the variable holding the bot token, or `channel_dir` the channel "
+                       "plugin's folder whose .env holds it; never the token.")
     data.setdefault("version", 1)
     write_json(TELEGRAM_FILE, data)
 
@@ -135,8 +138,13 @@ def parse_telegram_value(field, raw):
     if field == "key":
         if not VAR_RE.fullmatch(raw):
             raise SystemExit("orch: key takes the NAME of the variable holding the bot token (e.g. TG_TOKEN_WORK), "
-                             "not the token itself: put the token as a NAME=… line in %s" % SECRETS_FILE)
+                             "not the token itself: %s" % secrets_add_hint("NAME"))
         return raw
+    if field == "channel_dir":
+        path = Path(local_path(raw)).expanduser().resolve()
+        if not path.is_dir():
+            raise SystemExit("orch: channel_dir takes the channel plugin's state folder, which must exist: %s" % path)
+        return str(path)
     if field == "chat":
         if not re.fullmatch(r"-?[0-9]{1,20}", raw):
             raise SystemExit("orch: chat takes the numeric chat ID (your Telegram user ID for a private chat)")
@@ -157,14 +165,63 @@ def parse_telegram_value(field, raw):
     return telegram_list_value(field, raw, TELEGRAM_STATUS, ("none",))
 
 
-def telegram_token(var):
-    """The bot token the way a run resolves a key: the environment first, then secrets.env. Never shown."""
-    return (os.environ.get(var) or load_secrets().get(var)) if var else None
+def telegram_has_bot(entry):
+    """A project is configured with a bot when it names the token's variable or the channel plugin's folder."""
+    entry = entry or {}
+    return bool(entry.get("key") or entry.get("channel_dir"))
 
 
-def telegram_mask(text, token=None):
-    """Every value of secrets.env and the bot token (8 characters or more), any bot token and sk-… key → '…'."""
-    values = {v for v in load_secrets().values() if len(v) >= 8}
+def telegram_token(cfg, root):
+    """The bot token: the variable `key` (the environment first, then the secrets files), or the channel plugin's
+    `TELEGRAM_BOT_TOKEN` from the .env in `channel_dir` (never the process environment). Never shown."""
+    var = cfg.get("key")
+    if var:
+        return os.environ.get(var) or load_secrets(root).get(var)
+    channel = cfg.get("channel_dir")
+    if channel:
+        try:
+            return parse_env_text(Path(channel, ".env").read_text(encoding="utf-8-sig")).get("TELEGRAM_BOT_TOKEN")
+        except (OSError, UnicodeDecodeError):
+            return None
+    return None
+
+
+def telegram_token_where(cfg, root):
+    """'environment', 'secrets.env', 'project secrets.env', "the channel plugin's .env", or None. Never a value."""
+    var = cfg.get("key")
+    if var:
+        origin = key_origin(var, root)
+        if origin is None:
+            return None
+        if origin == "environment":
+            return "environment"
+        return "secrets.env" if origin == str(SECRETS_FILE) else "project secrets.env"
+    if cfg.get("channel_dir"):
+        return "the channel plugin's .env" if telegram_token(cfg, root) else None
+    return None
+
+
+def telegram_token_text(cfg, root):
+    """Where the bot token comes from — never its value; says what is missing when it is not found."""
+    var = cfg.get("key")
+    if var:
+        where = telegram_token_where(cfg, root)
+        if where:
+            return "bot token from %s (found in %s)" % (var, where)
+        return "bot token from %s — NOT found: %s (or set it in the environment)" % (var, secrets_add_hint(var, root))
+    channel = cfg.get("channel_dir")
+    if channel:
+        if telegram_token(cfg, root):
+            return "bot token: the channel plugin's bot (its .env in %s)" % channel
+        return ("bot token: the channel plugin's bot (%s) — NOT found: no TELEGRAM_BOT_TOKEN line in its .env; "
+                "set the bot up there with /telegram:configure" % channel)
+    return "bot token: none set"
+
+
+def telegram_mask(text, token=None, root=None):
+    """Every value of the secrets files (the project's too) and the bot token (8 characters or more), any bot token and
+    sk-… key → '…'."""
+    values = {v for v in load_secrets(root).values() if len(v) >= 8}
     if token and len(token) >= 8:
         values.add(token)
     for v in sorted(values, key=len, reverse=True):
@@ -183,9 +240,9 @@ def telegram_cut(text, limit, more="…"):
     return text if len(text) <= limit else text[:max(0, limit - len(more))].rstrip() + more
 
 
-def telegram_text(label, body, token=None):
+def telegram_text(label, body, token=None, root=None):
     """What is sent: '<label>: <body>', secrets masked, at most 4096 characters."""
-    body = telegram_mask(str(body), token)
+    body = telegram_mask(str(body), token, root)
     return telegram_cut("%s: %s" % (label, body) if label else body, TELEGRAM_MAX_CHARS)
 
 
@@ -364,7 +421,7 @@ def telegram_hook_config():
         return None
     key, root = telegram_project()
     entry = telegram_settings()["projects"].get(key)
-    if not entry or not entry.get("enabled") or not entry.get("key") or not entry.get("chat"):
+    if not entry or not entry.get("enabled") or not telegram_has_bot(entry) or not entry.get("chat"):
         return None
     return key, root, telegram_effective(entry, root)
 
@@ -410,7 +467,7 @@ def telegram_hook(event, data, sid):
             msg = data.get("last_assistant_message")
             digest = None
             if cfg["digest"] and isinstance(msg, str) and msg.strip():
-                text = telegram_cut(telegram_mask(msg.strip()), int(cfg["digest_max"]), TELEGRAM_DIGEST_MORE)
+                text = telegram_cut(telegram_mask(msg.strip(), root=root), int(cfg["digest_max"]), TELEGRAM_DIGEST_MORE)
                 digest = telegram_entry("digest", key, root, text, sid=sid)
             pinned = [telegram_entry("pinned", key, root, sid=sid, transcript=data.get("transcript_path"))] \
                 if "pinned" in telegram_status_modes(cfg) else []
@@ -513,17 +570,18 @@ def telegram_plan(state, settings, attempted, report, t):
         key = e.get("project")
         entry = settings["projects"].get(key) if key else None
         proj = state["projects"].setdefault(key, {}) if key else {}
+        root = (entry or {}).get("dir") or e.get("dir") or key
+        cfg = telegram_effective(entry, root) if entry else None
         reason = None
         if not entry or not entry.get("enabled") or e.get("kind") not in TELEGRAM_KINDS:
             reason = ""                                   # off or removed: dropped quietly
-        elif not entry.get("key") or not entry.get("chat"):
+        elif not telegram_has_bot(entry) or not entry.get("chat"):
             reason = "Telegram is not configured for this project (orch telegram setup)"
         else:
             if key not in tokens:
-                tokens[key] = telegram_token(entry["key"])
+                tokens[key] = telegram_token(cfg, root)
             if not tokens[key]:
-                reason = "the bot token variable %s is set neither in the environment nor in %s" % (
-                    entry["key"], SECRETS_FILE)
+                reason = telegram_token_text(cfg, root)
         age = (t - (parse_iso(str(e.get("t") or "")) or t)).total_seconds()
         if reason is None and e.get("kind") != "pinned" and age > TELEGRAM_MAX_AGE:
             reason = "not sent within an hour%s" % ((": " + e["error"]) if e.get("error") else "")
@@ -537,7 +595,6 @@ def telegram_plan(state, settings, attempted, report, t):
         if e["id"] in attempted:
             continue
         attempted.add(e["id"])
-        cfg = telegram_effective(entry, e.get("dir") or key)
         if e["kind"] == "pinned" and not telegram_pinned_due(proj.get("pinned"), cfg, t):
             report["waiting"] += 1                        # throttled: a later flush sends it
             continue
@@ -559,9 +616,9 @@ def telegram_deliver(e, cfg, token, pinned):
                 line = quietly(telegram_claude_line, where)
                 if line:
                     body += "\n\n" + line
-            telegram_send(token, chat, telegram_text(label, body, token))
+            telegram_send(token, chat, telegram_text(label, body, token, where))
             return {"result": "sent"}
-        text = telegram_text(label, telegram_status_text(where, e.get("sid"), e.get("transcript")), token)
+        text = telegram_text(label, telegram_status_text(where, e.get("sid"), e.get("transcript")), token, where)
         same_chat = pinned.get("id") and str(pinned.get("chat")) == chat
         if same_chat and pinned.get("text") == text:
             return {"result": "unchanged"}
@@ -760,22 +817,6 @@ def telegram_poller_lines(pollers, error):
 
 # ───────────── the command ─────────────
 
-def telegram_key_where(var):
-    """'environment' / 'secrets.env' / None for a variable name (never its value)."""
-    if not var:
-        return None
-    origin = key_origin(var)
-    return None if origin is None else "environment" if origin == "environment" else "secrets.env"
-
-
-def telegram_key_text(var):
-    where = telegram_key_where(var)
-    if where:
-        return "bot token from %s (found in %s)" % (var, where)
-    return ("bot token from %s — NOT found: add a line %s=<the token BotFather gave you> to %s (or set it in the "
-            "environment)" % (var, var, SECRETS_FILE))
-
-
 def telegram_refuse_worker(a):
     if os.environ.get("ORCH_WORKER") and a.action != "status":
         if not getattr(a, "quiet", False):
@@ -824,8 +865,13 @@ def telegram_chat_from_channel(channel_dir):
 
 def cmd_telegram_setup(a, key, root):
     var = parse_telegram_value("key", a.key or "")
-    if var is None:
-        raise SystemExit("orch: setup needs --key VAR: the name of the variable holding the bot token")
+    channel_dir = None
+    if var is None:                     # no --key: the bot of the channel plugin's own folder
+        raw = getattr(a, "channel_dir", None) or os.environ.get("TELEGRAM_STATE_DIR")
+        if not raw:
+            raise SystemExit("orch: setup needs --key VAR (a variable holding the bot token) or the channel plugin's "
+                             "folder (--channel-dir PATH, or TELEGRAM_STATE_DIR in this session) to use its bot")
+        channel_dir = parse_telegram_value("channel_dir", raw)
     label = parse_telegram_value("label", a.label) if a.label is not None else None
     note = None
     with state_lock(ORCH_HOME / ".state.lock"):
@@ -843,13 +889,19 @@ def cmd_telegram_setup(a, key, root):
                 raise SystemExit("orch: no chat ID: %s. Pass --chat ID: your numeric Telegram user ID (the channel "
                                  "plugin lists it in access.json, allowFrom), or point --channel-dir at that "
                                  "plugin's state folder" % why)
-        entry.update({"enabled": True, "key": var, "chat": chat, "dir": str(root)})
+        entry.update({"enabled": True, "chat": chat, "dir": str(root)})
+        if channel_dir is None:
+            entry["key"] = var
+            entry.pop("channel_dir", None)
+        else:
+            entry["channel_dir"] = channel_dir
+            entry.pop("key", None)
         if label is not None:
             entry["label"] = label
         data["projects"][key] = entry
         telegram_save(data)
     cfg = telegram_effective(entry, root)
-    print("Telegram for %s: on — %s, chat %s, label %r." % (root, telegram_key_text(var), chat, cfg["label"]))
+    print("Telegram for %s: on — %s, chat %s, label %r." % (root, telegram_token_text(cfg, root), chat, cfg["label"]))
     if note:
         print("  " + note)
     print("  Messages: digest %s, waiting %s, status %s. Check it: orch telegram test" % (
@@ -863,7 +915,7 @@ def cmd_telegram_change(a, key, root):
         data = telegram_settings()
         entry = data["projects"].get(key)
         if not entry:
-            raise SystemExit("orch: Telegram is not set up for %s: orch telegram setup --key VAR first" % root)
+            raise SystemExit("orch: Telegram is not set up for %s: orch telegram setup [--key VAR] first" % root)
         if a.action == "remove":
             del data["projects"][key]
             telegram_save(data)
@@ -874,8 +926,9 @@ def cmd_telegram_change(a, key, root):
             print("Telegram settings for %s removed (and its queued messages)." % root)
             return 0
         if a.action in ("on", "off"):
-            if a.action == "on" and not (entry.get("key") and entry.get("chat")):
-                raise SystemExit("orch: set key and chat first (orch telegram setup --key VAR)")
+            if a.action == "on" and not (telegram_has_bot(entry) and entry.get("chat")):
+                raise SystemExit("orch: set the bot (--key VAR, or the channel plugin's folder) and chat first "
+                                 "(orch telegram setup [--key VAR])")
             entry["enabled"] = a.action == "on"
         else:
             if not getattr(a, "pairs", None):
@@ -887,13 +940,17 @@ def cmd_telegram_change(a, key, root):
                 if not sep:
                     raise SystemExit("orch: %r is not FIELD=VALUE" % pair)
                 changes[field.strip()] = parse_telegram_value(field.strip(), value)
-            for field, value in changes.items():
+            for field, value in changes.items():      # one token source: setting it clears the other
                 if value is None:
                     entry.pop(field, None)
                 else:
                     entry[field] = value
-            if entry.get("enabled") and not (entry.get("key") and entry.get("chat")):
-                raise SystemExit("orch: Telegram on needs key and chat")
+                    if field == "key":
+                        entry.pop("channel_dir", None)
+                    elif field == "channel_dir":
+                        entry.pop("key", None)
+            if entry.get("enabled") and not (telegram_has_bot(entry) and entry.get("chat")):
+                raise SystemExit("orch: Telegram on needs the bot (--key VAR, or the channel plugin's folder) and chat")
         entry["dir"] = str(root)
         telegram_save(data)
     cfg = telegram_effective(entry, root)
@@ -907,11 +964,16 @@ def telegram_status_data(key, root, channel_dir):
     state = telegram_state() if TELEGRAM_STATE_FILE.exists() else {"outbox": [], "projects": {}, "replied": {}}
     proj = state["projects"].get(key) or {}
     out = {"project": key, "configured": bool(entry), "enabled": False}
+    stored_channel = None
     if entry:
         cfg = telegram_effective(entry, root)
+        stored_channel = cfg["channel_dir"]
+        source = "key" if cfg["key"] else "channel" if cfg["channel_dir"] else None
         out.update({"enabled": bool(cfg["enabled"]), "key_variable": cfg["key"],
-                    "key_found": telegram_key_where(cfg["key"]), "chat": cfg["chat"], "label": cfg["label"],
-                    "digest": cfg["digest"], "digest_max": cfg["digest_max"], "waiting": cfg["waiting"],
+                    "key_found": telegram_token_where(cfg, root) if cfg["key"] else None, "chat": cfg["chat"],
+                    "label": cfg["label"], "token_source": source, "channel_dir": cfg["channel_dir"],
+                    "token_found": telegram_token_where(cfg, root), "digest": cfg["digest"],
+                    "digest_max": cfg["digest_max"], "waiting": cfg["waiting"],
                     "waiting_effective": telegram_waiting_modes(cfg), "status": cfg["status"],
                     "status_effective": telegram_status_modes(cfg), "pinned_min": cfg["pinned_min"]})
     out.update({"outbox": len([e for e in state["outbox"] if e.get("project") == key]),
@@ -919,7 +981,7 @@ def telegram_status_data(key, root, channel_dir):
                 "pinned_message_id": (proj.get("pinned") or {}).get("id"),
                 "pinned_at": (proj.get("pinned") or {}).get("at"),
                 "sending_off": telegram_off()})
-    info = telegram_channel_info(channel_dir)
+    info = telegram_channel_info(channel_dir or stored_channel)
     if info:
         info.pop("allow_from", None)
     out["channel"] = info
@@ -940,11 +1002,11 @@ def cmd_telegram_status(a, key, root):
         print(json.dumps(d, ensure_ascii=False, indent=2))
         return 0
     if not d["configured"]:
-        print("Telegram for %s: not set up (off). Set it up: orch telegram setup --key VAR [--chat ID]" % root)
+        print("Telegram for %s: not set up (off). Set it up: orch telegram setup [--key VAR] [--chat ID]" % root)
     else:
         print("Telegram for %s: %s%s" % (root, "on" if d["enabled"] else "off",
                                          " (sending is off here: ORCH_TELEGRAM)" if d["sending_off"] else ""))
-        print("  %s" % telegram_key_text(d["key_variable"]) if d["key_variable"] else "  bot token: no variable set")
+        print("  %s" % telegram_token_text({"key": d["key_variable"], "channel_dir": d.get("channel_dir")}, root))
         print("  chat %s · label %r" % (d["chat"] or "not set", d["label"]))
         print("  digest: %s · waiting: %s → %s · status: %s → %s%s" % (
             "on, up to %d characters" % d["digest_max"] if d["digest"] else "off",
@@ -988,17 +1050,18 @@ def telegram_send_now(key, root, kind, body_fn):
         return 1
     entry = telegram_settings()["projects"].get(key)
     if not entry:
-        raise SystemExit("orch: Telegram is not set up for %s: orch telegram setup --key VAR" % root)
+        raise SystemExit("orch: Telegram is not set up for %s: orch telegram setup [--key VAR]" % root)
     cfg = telegram_effective(entry, root)
     if not cfg["enabled"]:
         raise SystemExit("orch: Telegram is off for %s (orch telegram on)" % root)
-    if not cfg["key"] or not cfg["chat"]:
-        raise SystemExit("orch: Telegram needs key and chat (orch telegram setup --key VAR)")
-    token = telegram_token(cfg["key"])
+    if not telegram_has_bot(cfg) or not cfg["chat"]:
+        raise SystemExit("orch: Telegram needs the bot (--key VAR, or the channel plugin's folder) and chat "
+                         "(orch telegram setup [--key VAR])")
+    token = telegram_token(cfg, root)
     if not token:
-        raise SystemExit("orch: %s" % telegram_key_text(cfg["key"]))
+        raise SystemExit("orch: %s" % telegram_token_text(cfg, root))
     try:
-        telegram_send(token, str(cfg["chat"]), telegram_text(cfg["label"], body_fn(cfg), token))
+        telegram_send(token, str(cfg["chat"]), telegram_text(cfg["label"], body_fn(cfg), token, root))
     except TelegramError as ex:
         error = telegram_scrub(str(ex), token)
         telegram_record_send(key, kind, error)

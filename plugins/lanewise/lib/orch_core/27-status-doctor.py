@@ -136,8 +136,8 @@ def cmd_doctor(a):
         row("lead", True, "%s · %s %s" % (scope_name(os.environ["ORCH_LEAD"]),
                                           display_name(os.environ.get("ORCH_LEAD_MODEL")) or "?", lead_via_text()))
     src = key_origin("DEEPSEEK_API_KEY")
-    row("DEEPSEEK_API_KEY", bool(src), ("set: " + src) if src else "missing — add a line DEEPSEEK_API_KEY=sk-… to %s"
-        % SECRETS_FILE, optional=True)
+    row("DEEPSEEK_API_KEY", bool(src), ("set: " + src) if src else "missing — " + secrets_add_hint("DEEPSEEK_API_KEY"),
+        optional=True)
     if not IS_WINDOWS:                 # Windows has no mode bits; WSL is Linux and is checked
         try:
             mode = SECRETS_FILE.stat().st_mode & 0o777
@@ -151,6 +151,26 @@ def cmd_doctor(a):
                       % ("secrets.env", SECRETS_FILE, mode, SECRETS_FILE))
             else:
                 row("secrets.env mode", True, "%04o" % mode)
+    proj_secrets = project_secrets_file()
+    if proj_secrets and proj_secrets.exists():    # the project's own secrets file: its mode, whether git publishes it
+        if not IS_WINDOWS:
+            try:
+                mode = proj_secrets.stat().st_mode & 0o777
+            except OSError as ex:
+                print("⚠ %-22s cannot read its permissions: %s" % ("project secrets.env", ex))
+            else:
+                if mode & 0o077:
+                    print("⚠ %-22s %s can be read or written by group or others (%04o): run chmod 600 %s"
+                          % ("project secrets.env", proj_secrets, mode, proj_secrets))
+                else:
+                    row("project secrets.env mode", True, "%04o" % mode)
+        check = git(["check-ignore", "-q", str(proj_secrets)], proj_secrets.parent.parent)   # the main tree
+        if check is not None and check.returncode in (0, 1):
+            if check.returncode == 0:
+                row("project secrets.env", True, "ignored by git")
+            else:
+                print("⚠ project secrets.env %s is not ignored by git: a commit would publish it — add it to "
+                      ".gitignore or .git/info/exclude" % proj_secrets)
     data, err = load_profiles()
     if err:
         row("profiles", False, err)
@@ -162,7 +182,7 @@ def cmd_doctor(a):
                 if d.get("key"):
                     src = key_origin(d["key"])
                     row("%s@%s key" % (display_name(provider), name), bool(src), ("%s set: %s" % (d["key"], src)) if src else
-                        "missing — add a line %s=… to %s" % (d["key"], SECRETS_FILE), optional=True)
+                        "missing — " + secrets_add_hint(d["key"]), optional=True)
                 if provider == "codex" and d.get("home") and not d.get("key") and cx:
                     home = local_path(str(d["home"]))
                     try:

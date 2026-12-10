@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.49.0
+
+**Where a bot token and an API key may live.** A project can use the Telegram channel plugin's own bot without
+copying its token anywhere, and keys may sit in the project's own `.lanewise/secrets.env` as well as in the shared
+`~/.lanewise/secrets.env`. Details: `orch guide telegram`, `orch guide settings`.
+
+- **The channel plugin's bot.** `orch telegram setup` with no `--key` takes the bot of the channel plugin's folder —
+  `--channel-dir PATH`, else `TELEGRAM_STATE_DIR` — and reads its `TELEGRAM_BOT_TOKEN` from that folder's `.env` at
+  each send, never showing it; the setting is `channel_dir` in `~/.lanewise/telegram.json`. A project has either
+  `key` or `channel_dir`, and setting one clears the other. With no `--key`, `--channel-dir` or `TELEGRAM_STATE_DIR`
+  the setup refuses; the process environment's `TELEGRAM_BOT_TOKEN` is never used. The channel's poller and
+  Lanewise's sends share the bot, because sending does not poll.
+- **A project's own secrets file.** `<project>/.lanewise/secrets.env`, the same format as `~/.lanewise/secrets.env`,
+  is read for every key `orch` resolves — a Telegram `--key`, a profile's `key`, an adapter's declared secrets — only
+  by `orch` working in that project (a worktree maps to its project). The order is the environment, then the project
+  file, then the shared file. `orch doctor` checks its permissions (Linux, macOS, WSL) and warns when git does not
+  ignore it. The DeepSeek and Claude executors are denied reading any `secrets.env`, as they already were any `.env`.
+- **A clearer guide.** `orch guide telegram` now lays out the three token sources — the channel plugin's bot, the
+  project's secrets file, the shared one — with when to choose each, and says plainly that a line in a shared file
+  turns nothing on until `setup` in a project binds that project to it.
+
 ## 0.48.0
 
 **Telegram: what needs you, on the phone.** Anthropic's Telegram channel plugin brings the chat into a Claude Code

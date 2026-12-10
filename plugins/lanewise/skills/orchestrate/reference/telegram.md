@@ -11,8 +11,8 @@ Lanewise is **off by default** and per project. It sends nothing until `orch tel
 `ORCH_TELEGRAM=off` turns every send and every queue off.
 
 **What it is not.** Lanewise does not poll Telegram, receive your messages or run a bot of its own: inbound and
-`reply` are the channel plugin's job. It does not replace the plugin, and it never sends secrets: values from
-`~/.lanewise/secrets.env`, bot-token shapes and `sk-…` keys are masked before a message leaves, and the token is
+`reply` are the channel plugin's job. It does not replace the plugin, and it never sends secrets: values of both
+secrets files, bot-token shapes and `sk-…` keys are masked before a message leaves, and the token is
 scrubbed from every error. One Telegram bot serves one running session (Telegram allows one `getUpdates` consumer per
 token); this is not a broker for many sessions.
 
@@ -84,21 +84,52 @@ Lanewise's warning at SessionStart covers the second point: when another live se
 
 ### The token
 
-Lanewise keeps only the **name** of a variable, never the token. Put the token as a line in `~/.lanewise/secrets.env`
-(the file is none of a session's business: never read it, never print it):
+The token may live in three places. A project uses one of them.
+
+**1. The channel plugin's bot (recommended).** `orch telegram setup` with no `--key` takes the bot of the channel
+plugin's folder: `--channel-dir PATH`, else `TELEGRAM_STATE_DIR` in this session. The token stays in that folder's
+`.env`, exactly where `/telegram:configure` put it — one bot per project, nothing in a shared file. Choose it when
+the project already has the channel plugin:
+
+```
+orch telegram setup --channel-dir /path/to/<project>/.local/telegram --chat ID
+```
+
+The channel's poller and Lanewise's sends share the bot without conflict: sending does not poll.
+
+**2. The project's own `<project>/.lanewise/secrets.env`.** The same format as the shared file. Add the line and pass
+its name to `--key`; only this project sees it. Keep it out of git: `orch doctor` warns when it is not ignored, and
+once the plugin has used the project, the `.git/info/exclude` line for `.lanewise/` covers it. Keep the session out
+of it too, with `"Read(//path/to/<project>/.lanewise/secrets.env)"` in the deny list of step 2. Choose it when the
+bot belongs to this project only, with no channel plugin of its own:
+
+```
+TG_TOKEN_<NAME>=<the token BotFather gave you>
+orch telegram setup --key TG_TOKEN_<NAME> --chat ID
+```
+
+**3. The shared `~/.lanewise/secrets.env`.** Choose it for a bot several projects share:
 
 ```
 TG_TOKEN_WORK=<the token BotFather gave you>
+orch telegram setup --key TG_TOKEN_WORK --chat ID
 ```
 
+A line there turns nothing on anywhere: only `setup` in a project binds that project to the variable's name, so give
+each bot its own name.
+
+The environment wins over both files, and the project's file over the shared one. Run `setup` again (or
+`set key=…` / `set channel_dir=…`) to switch the source; a project has either `key` or `channel_dir`, and setting one
+clears the other. Never read either file in a session and never print it: the file is none of a session's business.
+
 Choose a name that does **not** contain `TELEGRAM_BOT_TOKEN` — that is the channel plugin's own variable, and the two
-must never be confused. Lanewise resolves the name from the environment first, then from `secrets.env`. The same
-variable may point at the channel plugin's bot or at another bot you made for Lanewise.
+must never be confused. The same variable may point at the channel plugin's bot or at another bot you made for
+Lanewise.
 
 ### Commands
 
 ```
-orch telegram setup --key TG_TOKEN_WORK [--chat ID] [--label TEXT] [--channel-dir PATH]
+orch telegram setup [--key VAR | --channel-dir PATH] [--chat ID] [--label TEXT]
 orch telegram set FIELD=VALUE …
 orch telegram on | off | remove
 orch telegram status [--json] [--channel-dir PATH]
@@ -109,15 +140,17 @@ orch telegram flush [--quiet]
 
 Every command takes `--dir PATH` to act on another project (default: the current one).
 
-- **`setup`** creates or updates the project's settings and turns them on. Without `--chat` it takes the ID from the
-  channel plugin's `access.json` — found through `--channel-dir PATH` or `$TELEGRAM_STATE_DIR` — when it allows exactly
-  one user (that numeric ID is also your private chat ID); otherwise pass `--chat`. It says whether the token
-  variable was found (environment or `secrets.env`) and, if not, how to add it, never showing a value.
+- **`setup`** creates or updates the project's settings and turns them on. Without `--key` it uses the channel
+  plugin's bot from `--channel-dir PATH`, else `$TELEGRAM_STATE_DIR`; with neither it refuses. Without `--chat` it
+  takes the ID from the channel plugin's `access.json` — found through `--channel-dir PATH` or `$TELEGRAM_STATE_DIR` —
+  when it allows exactly one user (that numeric ID is also your private chat ID); otherwise pass `--chat`. It says
+  where the token comes from and, if it is missing, how to add it, never showing a value.
 - **`set`** changes one or several fields at once (`set digest=off status=change,pinned,ask`); an empty value
   (`set label=`) restores the default. Unknown fields and invalid values are refused.
 - **`on` / `off`** switch the messages; `off` keeps the settings, `remove` deletes them and the project's queued
   messages.
-- **`status`** shows the settings (the variable name and whether it was found, never the value), the effective
+- **`status`** shows the settings (the token's source — the variable name or the channel plugin's folder — and
+  whether it was found, never the value), the effective
   `waiting` and `status` modes, the outbox length, the last send result or error and when, the pinned message's ID,
   and the channel plugin for this project (its policy, allowlist size and `bot.pid`) with the bot pollers.
 - **`test`** sends one test message now and reports success or the error; **`send`** sends text, and
@@ -133,7 +166,8 @@ changes these settings.
 | Field | Default | Meaning |
 |---|---|---|
 | `enabled` | `off` | the integration for this project (`setup` turns it on) |
-| `key` | none | the **name** of the variable holding the bot token |
+| `key` | none | the **name** of the variable holding the bot token; a project has `key` or `channel_dir`, not both |
+| `channel_dir` | none | absolute path of the channel plugin's folder, whose `.env` holds the bot token |
 | `chat` | none | the chat ID (your numeric user ID for a private chat) |
 | `label` | the project folder's name | short prefix of every message (`<label>: …`, at most 40 characters) |
 | `digest` | `on` | send a digest of each turn at Stop |

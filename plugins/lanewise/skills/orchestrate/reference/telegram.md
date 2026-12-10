@@ -57,8 +57,10 @@ Then per project:
    `/telegram:access policy allowlist`, so strangers get no answer at all.
 6. **The digest rule**: tell the session once, so it keeps it in the project's memory: "When the Telegram channel is
    on, at the end of every turn send me through reply what I need to read or answer, including what needs my
-   decision. Never send tokens, keys, passwords, or paths to signing keys." Put it in the project's memory; in
-   `~/.claude/CLAUDE.md` it would apply to every project at once.
+   decision. Quote each message I send from Telegram in full, word for word, at the start of your answer in the
+   terminal. Never send tokens, keys, passwords, or paths to signing keys." Claude Code shows a channel message
+   shortened in the terminal, so without the quote its history is hard to follow later. Put the rule in the project's
+   memory; in `~/.claude/CLAUDE.md` it would apply to every project at once.
 
 **Pitfalls:**
 

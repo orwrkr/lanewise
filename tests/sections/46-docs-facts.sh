@@ -37,6 +37,8 @@ NET_IMPORT = re.compile(
 NETWORK_IMPORTERS = {
     "plugins/lanewise/lib/orch_core/15-provider-account-balances.py":
         "reads the provider's own account balance: GET https://api.deepseek.com/user/balance",
+    "plugins/lanewise/lib/orch_core/23-telegram.py":
+        "sends the user's own Telegram messages when they turned it on: POST https://api.telegram.org/bot<token>/…",
 }
 
 # A URL literal in those files is a request unless it is listed here with a reason. Every other host must be named
@@ -100,6 +102,7 @@ PY_CACHE = re.compile(r"_os\.path\.join\(home,\s*[\"']([^\"']+)[\"']")
 
 INTERNAL_HOME_FILES = {
     ".daily-fold": "mtime throttles machine-wide daily limit scans and stale counter batches, without reading the store",
+    ".telegram-flush.lock": "held by the one Telegram flusher while it runs, so hooks start at most one",
     ".balance-refresh": "when a hook last started a detached balance fetch, so hooks start at most one every two minutes",
     ".watch-post-tool": "the limit-watch marker per session after a tool call",
     ".watch-spend.json": "the spend figures the watcher compares between checks",

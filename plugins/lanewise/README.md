@@ -83,7 +83,13 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
   - The cache is keyed by a SHA-256 of those sources and the Python version, so a changed file or another Python compiles anew. `PYTHONDONTWRITEBYTECODE=1` keeps it from writing the cache.
   - Nothing is downloaded, and nothing but these files is decoded or run.
 - **Nothing is installed for you.** Commands in this README that install software, such as `npm i -g @openai/codex` for the optional Codex executor, are for you to run if you want that tool; the plugin downloads and installs nothing.
-- **`orch`'s only network request** is DeepSeek's balance, `GET https://api.deepseek.com/user/balance`, sent with each DeepSeek key your profiles use. It happens on `orch balance`, `orch status` and `orch spend`, before a DeepSeek run that a per-session budget checks and after every DeepSeek run, and on SessionStart and on each user prompt through a detached `orch balance --quiet` when any stored figure is older than 10 minutes. That covers every key, including the ones the current project does not use; hooks start at most one fetch every two minutes. `ORCH_BALANCE=off` turns it off everywhere. `orch prices check` makes no web request: it writes a task for an agent.
+- **`orch`'s own network requests**, two, each off by its own switch (`orch prices check` makes none: it writes a task for an agent):
+  - **DeepSeek's balance**, `GET https://api.deepseek.com/user/balance`, sent with each DeepSeek key your profiles use. It happens on `orch balance`, `orch status` and `orch spend`, before a DeepSeek run that a per-session budget checks and after every DeepSeek run, and on SessionStart and on each user prompt through a detached `orch balance --quiet` when any stored figure is older than 10 minutes. That covers every key, including the ones the current project does not use; hooks start at most one fetch every two minutes. `ORCH_BALANCE=off` turns it off everywhere.
+  - **Telegram**, `POST https://api.telegram.org/bot<token>/<method>`, **only when you have turned the Telegram
+    integration on** for a project (`orch telegram setup`) — **it is off by default**. It sends the turn digest, "the
+    session waits for you" notices, the changes the hooks detect, a pinned status message and the test or status
+    messages you ask for, to the chat you configured, with secrets masked. `ORCH_TELEGRAM=off` turns every send and
+    queue off. See [Telegram](#telegram-what-needs-you-on-the-phone).
 - **Executors** start only through `orch run …` or `orch launch`. Each sends its provider the task prompt, the project rules (CLAUDE.md, AGENTS.md) and whatever files it reads or commands it runs in its working folder:
   - Codex: `codex exec` → OpenAI, on your Codex login or API key;
   - DeepSeek: headless Claude Code (`claude -p`) → `https://api.deepseek.com/anthropic` with your DeepSeek key (`ORCH_DEEPSEEK_BASE_URL` changes the address);
@@ -515,6 +521,28 @@ The hooks record, for every interactive session, when it works and when it only 
   otherwise is read again from its start.
 - A session's record is removed 60 days after its last line. `ORCH_ACTIVITY=0` turns the record off.
 
+## Telegram: what needs you, on the phone
+
+Anthropic's Telegram channel plugin brings the chat into a Claude Code session: your messages reach the session, and
+the session answers through the plugin's `reply` tool. Lanewise adds its own outbound messages through the same bot
+or another one, so a session that needs you can say so where you will see it. It is **off by default**, per project,
+and contacts Telegram only once you turn it on with `orch telegram setup`:
+
+- a **turn digest** at the end of each turn, from Claude Code's own last message — skipped when the turn already
+  answered in the chat;
+- **"the session waits for you"**: a question dialog, a permission prompt (unless the channel plugin relays it
+  itself) or an idle session;
+- a message on each **change** the hooks detect: the budget or Codex mode, spend thresholds, the limit-watch
+  question, the end of a pause, a fallback move;
+- a **pinned status** message, edited in place at most every few minutes and only on a change, with the Claude,
+  pause, Codex, session-token and spend lines the status line shows;
+- the status on request (`orch telegram send --status`), when `ask` is one of the project's `status` modes.
+
+Setup, the channel plugin, every field and its default: `orch guide telegram`. The bot token is a **variable name** in
+`~/.lanewise/secrets.env`, never a value in the settings; Lanewise masks every secret before sending and scrubs the
+token from every error. Telegram's chats with bots are not end-to-end encrypted: never put keys, tokens or passwords
+in a message.
+
 ## Project rules for every executor
 
 Different agents read project rules from different files:
@@ -568,6 +596,8 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
 | `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`) |
+| `~/.lanewise/telegram.json` | Telegram settings per project (`orch telegram`): on/off, the variable name holding the bot token, chat, label, digest size, and the `waiting` and `status` modes |
+| `~/.lanewise/telegram_state.json` | the Telegram outbox: messages the hooks queued until the detached sender sends them, the last send result and error per project, and the pinned status message's ID |
 | `~/.lanewise/spend_limits.json` | spend limits, their mode and reset, per scope (`orch spend`) |
 | `~/.lanewise/session_budget.json` | each session's starting account balance, for the per-session budgets (`session_soft`, `session_hard`, `balance_floor`) |
 | `~/.lanewise/prices.json` | your price overrides and the dated entries `orch prices apply` writes |

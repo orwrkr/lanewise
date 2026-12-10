@@ -142,6 +142,7 @@ while it is exhausted: `orch profile show` already shows the effective profile, 
 - "How much did we spend / who did what" → `orch usage` (`orch guide usage`).
 - "How long did the session work or wait" → `orch activity`; a background task's class notice, or the operator says a
   past wait was not idle (`orch activity fix`) → `orch guide activity`.
+- The operator asks in the Telegram chat for the status and `ask` is on → `orch telegram send --status` (`orch guide telegram`).
 
 ## Never
 

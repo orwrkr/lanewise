@@ -447,8 +447,10 @@ def budget_settings(where=None):
 
 
 @locked("home")
-def heartbeat(key, where=None, kind="session"):
-    """Mark a session (or a running Claude executor) as a Claude consumer; at most once a minute."""
+def heartbeat(key, where=None, kind="session", telegram=False):
+    """Mark a session (or a running Claude executor) as a Claude consumer; at most once a minute. `telegram`: the
+    canonical TELEGRAM_STATE_DIR of a hook's environment (None for none), written at once when it changes; False (any
+    other caller) keeps the recorded one."""
     if not key:
         return
     data = read_json(SESSIONS_FILE, {}, recover_corrupt=True)
@@ -456,7 +458,9 @@ def heartbeat(key, where=None, kind="session"):
     t = now()
     e = data.get(key) if isinstance(data.get(key), dict) else {}
     seen, lead = parse_iso(e.get("seen") or ""), os.environ.get("ORCH_LEAD") or None
-    if seen and (t - seen).total_seconds() < HEARTBEAT_MIN_SECONDS and e.get("lead") == lead:
+    tg = e.get("telegram") if telegram is False else telegram
+    if seen and (t - seen).total_seconds() < HEARTBEAT_MIN_SECONDS and e.get("lead") == lead \
+            and e.get("telegram") == tg:
         return
     data = {k: v for k, v in data.items() if isinstance(v, dict) and parse_iso(v.get("seen") or "")
             and (t - parse_iso(v["seen"])).total_seconds() < 86400}
@@ -464,6 +468,8 @@ def heartbeat(key, where=None, kind="session"):
     if where is not None or not project:
         project = canon_path(project_root(Path(where) if where else project_dir()))
     data[key] = {"seen": iso(t), "since": e.get("since") or iso(t), "kind": kind, "lead": lead, "project": project}
+    if tg:
+        data[key]["telegram"] = tg
     write_json(SESSIONS_FILE, data)
 
 

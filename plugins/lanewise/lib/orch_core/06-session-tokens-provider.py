@@ -529,6 +529,29 @@ def session_status_part(sid, transcript_path, where=None, spend=None):
     return ("Session in/out: " if parts else "") + "\n  ".join(parts + loose)
 
 
+def claude_status_line(where, name):
+    """The Claude part of the status line from saved state: windows, projections, sessions, budget mode, staleness
+    (`orch statusline`, and the status text `orch telegram` sends). Reads files only."""
+    snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
+    five, week = usage_window(snap, "five_hour"), usage_window(snap, "seven_day")
+    mode, budget_line = claude_budget(where)
+    n = sum(1 for v in claude_consumers().values() if v.get("kind") != "executor")
+    five_projection = window_projection(snap, "five_hour", 5) if five and five[1] else None
+    week_projection = window_projection(snap, "seven_day", 7) if week else None
+    shown = [k for k, w in (("five_hour", five and five[1]), ("seven_day", week)) if w]
+    measured = oldest_measured([measured_at(snap, k) for k in shown])   # the older of the windows shown
+    return provider_line(
+        name,
+        (five[0], five[1]) if five and five[1] else None,
+        (week[0], week[1]) if week else None,
+        short_mode(mode, budget_line, where, week_shown=week_projection is not None),
+        measured,
+        sessions=n,
+        five_projection=five_projection,
+        week_projection=week_projection,
+    )
+
+
 def cmd_statusline(a):
     """Claude Code statusLine command: keep the subscription usage for routing; print a short status line.
     Never fails (a broken status line would be visible on every screen)."""
@@ -554,24 +577,7 @@ def cmd_statusline(a):
         if data.get("session_id") and not api_billed:
             quietly(heartbeat, str(data["session_id"]), cwd)  # this session counts among the Claude consumers
         if not api_billed:
-            snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
-            five, week = usage_window(snap, "five_hour"), usage_window(snap, "seven_day")
-            mode, budget_line = claude_budget(Path(cwd) if cwd else None)
-            n = sum(1 for v in claude_consumers().values() if v.get("kind") != "executor")
-            five_projection = window_projection(snap, "five_hour", 5) if five and five[1] else None
-            week_projection = window_projection(snap, "seven_day", 7) if week else None
-            shown = [n for n, w in (("five_hour", five and five[1]), ("seven_day", week)) if w]
-            measured = oldest_measured([measured_at(snap, n) for n in shown])   # the older of the windows shown
-            claude_line = provider_line(
-                claude_status_name(model),
-                (five[0], five[1]) if five and five[1] else None,
-                (week[0], week[1]) if week else None,
-                short_mode(mode, budget_line, Path(cwd) if cwd else None, week_shown=week_projection is not None),
-                measured,
-                sessions=n,
-                five_projection=five_projection,
-                week_projection=week_projection,
-            )
+            claude_line = claude_status_line(Path(cwd) if cwd else None, claude_status_name(model))
             if claude_line:
                 parts.append(claude_line)
         elif model:

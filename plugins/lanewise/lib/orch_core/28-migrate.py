@@ -5,7 +5,7 @@
 # personal folder to the new name and points what is stored inside at the new path. A dry run is the default:
 # nothing changes without --yes.
 
-HOME_LOCKS = (".state.lock", ".settings.lock", ".usage.lock", ".session_budget.lock")
+HOME_LOCKS = (".state.lock", ".settings.lock", ".usage.lock", ".session_budget.lock", ".telegram-flush.lock")
 HOME_SKIP_JSON = ("sessions.json", "session_budget.json")     # session bookkeeping: no home paths to rewrite
 RUN_STALE_S = 24 * 3600      # an unfinished run older than this was killed (no run lasts a day): it blocks nothing
 

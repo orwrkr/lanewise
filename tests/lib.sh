@@ -35,6 +35,8 @@ unset CLAUDE_PROJECT_DIR ORCH_PROJECT_DIR ORCH_WORKER ORCH_CODEX_BIN ORCH_CLAUDE
 # the suite's own ANTHROPIC_* would make every orch process a detected lead (a test runs inside a lead session too)
 unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_MODEL ORCH_LEAD ORCH_LEAD_ENV ORCH_LEAD_VIA ORCH_LEAD_KEY
 export ORCH_BALANCE=off     # no check reaches a real provider for a balance; the balance section turns it on against a local server
+export ORCH_TELEGRAM=off    # no check sends to Telegram; the telegram section turns it on against a local server
+unset ORCH_TELEGRAM_API TELEGRAM_STATE_DIR    # nor reads this machine's channel plugin state
 export CODEX_HOME; CODEX_HOME="$(native "$T/no-codex")"     # the status line must never read the real ~/.codex here
 pass=0; fail=0
 last_check=$SECONDS

@@ -22,7 +22,7 @@ def statusline_args(argv):
 
 
 HOOK_EVENTS = ("session-start", "user-prompt", "post-tool", "stop", "session-end") + ACTIVITY_ONLY_EVENTS + \
-    ACTIVITY_RETIRED_EVENTS
+    ACTIVITY_RETIRED_EVENTS + TELEGRAM_ONLY_EVENTS
 
 
 def hook_args(argv):
@@ -223,6 +223,33 @@ def build_parser():
     x.add_argument("name")
     x.add_argument("--force", action="store_true", help="also drop the default/bindings that use it")
     f.set_defaults(fn=cmd_profile)
+
+    tg = sub.add_parser("telegram", help="Telegram messages (off by default): turn digest, what the session waits "
+                                         "for, changes, a pinned status; per project")
+    ts = tg.add_subparsers(dest="action", required=True)
+    x = ts.add_parser("setup", help="create or update this project's settings and turn them on")
+    x.add_argument("--key", required=True, metavar="VAR",
+                   help="NAME of the variable holding the bot token (environment or secrets.env), not the token")
+    x.add_argument("--chat", metavar="ID", help="numeric chat ID (default: the one user the channel's access.json allows)")
+    x.add_argument("--label", metavar="TEXT", help="prefix of every message (default: the project folder's name)")
+    x.add_argument("--channel-dir", metavar="PATH", help="the channel plugin's state folder (default: TELEGRAM_STATE_DIR)")
+    x = ts.add_parser("set", help="FIELD=VALUE … (%s; an empty value restores the default)" % ", ".join(TELEGRAM_FIELDS))
+    x.add_argument("pairs", nargs="*", metavar="FIELD=VALUE")
+    ts.add_parser("on", help="turn the messages on")
+    ts.add_parser("off", help="turn the messages off (the settings stay)")
+    ts.add_parser("remove", help="delete this project's settings and queued messages")
+    x = ts.add_parser("status", help="settings, outbox, last send, the channel plugin and its bot pollers")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--channel-dir", metavar="PATH", help="the channel plugin's state folder (default: TELEGRAM_STATE_DIR)")
+    ts.add_parser("test", help="send one test message now")
+    x = ts.add_parser("send", help="send a text now; --status: the status text (needs `ask` among the status modes)")
+    x.add_argument("--status", action="store_true")
+    x.add_argument("text", nargs="*", metavar="TEXT")
+    x = ts.add_parser("flush", help="send the queued messages (what the hooks start, detached)")
+    x.add_argument("--quiet", action="store_true", help="print nothing, always exit 0")
+    for x in ts.choices.values():
+        x.add_argument("--dir", metavar="PATH", help="another project (default: the current one)")
+    tg.set_defaults(fn=cmd_telegram)
 
     w = sub.add_parser("worktree", help="git worktree helpers")
     ws = w.add_subparsers(dest="action", required=True)

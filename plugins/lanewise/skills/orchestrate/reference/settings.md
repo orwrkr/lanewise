@@ -17,6 +17,7 @@ project** (files under `~/.lanewise/`). Personal data never goes into a reposito
 | Profile for a directory above it | `orch profile use <provider> <profile> --path /path/to/dir` | same file |
 | This project's own spend limit / mode | `orch spend limit <scope> N --project` | `~/.lanewise/spend_limits.json`, keyed by path |
 | Claude key profile's `apiKeyHelper` | written by `orch profile use claude <key-profile>` | `.claude/settings.local.json`, git-excluded |
+| Telegram messages (off by default) | `orch telegram setup --key VAR` / `orch telegram set FIELD=VALUE` | `~/.lanewise/telegram.json`, keyed by path |
 
 **Every project (personal, under `~/.lanewise/`):**
 
@@ -67,6 +68,24 @@ A profile stores **only the variable name** (`--key DEEPSEEK_API_KEY_WORK`); the
 that file**; it only ever says "add `NAME=sk-…` to `~/.lanewise/secrets.env`". `orch doctor` reports whether each
 declared key is set (`✔` / missing) without showing the value. A profile's `key` is explicit-only: a stray `NAME=…`
 line alone never switches a login profile to API billing.
+
+## Telegram — `orch guide telegram`
+
+No effect until it is turned on for a project (`orch telegram setup --key VAR`); until then Lanewise sends nothing.
+The bot may be the Anthropic Telegram channel plugin's or another one; sending does not conflict with that plugin's
+polling.
+
+- `orch telegram set FIELD=VALUE …` changes `key`, `chat`, `label`, `digest`, `digest_max`, `waiting`, `status`,
+  `pinned_min`; an empty value restores the default.
+- `orch telegram on|off|remove` switches it or deletes the project's settings and queued messages; `orch telegram
+  status` shows the settings, the outbox, the last send and the channel plugin with its bot pollers.
+- `orch telegram test` and `orch telegram send` send at once; `send --status` sends the status text.
+- The token is the **name** of a variable in `~/.lanewise/secrets.env` (or the environment), never the value. Choose a
+  name that does not contain `TELEGRAM_BOT_TOKEN` (that is the channel plugin's own variable), for example
+  `TG_TOKEN_WORK`. Lanewise never prints it and masks every secret before sending.
+- `ORCH_TELEGRAM=off` turns every send and every queue off.
+
+Details, the channel plugin's per-project setup and the pitfalls: `orch guide telegram`.
 
 ## Spend limits — `orch guide spend`
 

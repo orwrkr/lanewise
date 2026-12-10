@@ -1,0 +1,1053 @@
+# ───────────────────────── Telegram: what needs the user, on the phone (orch telegram) ─────────────────────────
+#
+# Off by default. Anthropic's Telegram channel plugin runs one bot per session and sends only what the model passes to
+# its reply tool; Lanewise adds its own outbound messages through the same or another bot, per project
+# (~/.lanewise/telegram.json, keyed like the heartbeat entries): a turn digest at Stop, "the session waits for you"
+# (a question dialog, a permission prompt, an idle session), the changes the hooks already detect, and a pinned status
+# message edited in place. The settings hold the NAME of the variable with the bot token (environment, then
+# secrets.env); the token is never stored, printed or logged, and every error text is scrubbed of it.
+# Hooks never wait on the network: they append to the outbox in ~/.lanewise/telegram_state.json and start one
+# detached `orch telegram flush --quiet` when none runs. The flusher holds .telegram-flush.lock for its life (the OS
+# drops it when the process dies); it reads the outbox under the home lock, sends with the lock released, and records
+# the outcome under the lock again. It releases its own lock while it still holds the home lock and has found nothing
+# left to send, and a hook checks that lock while it holds the home lock: so what a hook queues is either seen by the
+# running flusher or starts a new one. A failed entry is retried by the next flush and dropped after
+# TELEGRAM_ATTEMPTS attempts or TELEGRAM_MAX_AGE seconds; the last error stays for `orch telegram status`.
+
+TELEGRAM_FILE = ORCH_HOME / "telegram.json"
+TELEGRAM_STATE_FILE = ORCH_HOME / "telegram_state.json"
+TELEGRAM_FLUSH_LOCK = ORCH_HOME / ".telegram-flush.lock"
+TELEGRAM_API = "https://api.telegram.org"
+TELEGRAM_TIMEOUT = 10             # seconds a Bot API call may take
+TELEGRAM_MAX_CHARS = 4096         # Telegram's limit for one message
+TELEGRAM_ATTEMPTS = 5             # a failing entry is dropped after this many attempts …
+TELEGRAM_MAX_AGE = 3600           # … or once it is this many seconds old (a pinned status is rebuilt: no age)
+TELEGRAM_OUTBOX_CAP = 200         # the oldest entries go first past this
+TELEGRAM_REPLIED_DAYS = 7         # a session's reply mark is forgotten after this
+TELEGRAM_FIELDS = ("enabled", "key", "chat", "label", "digest", "digest_max", "waiting", "status", "pinned_min")
+TELEGRAM_DEFAULTS = {"enabled": False, "key": None, "chat": None, "label": None, "digest": True, "digest_max": 3500,
+                     "waiting": "auto", "status": "change,pinned", "pinned_min": 5}
+TELEGRAM_WAITING = ("question", "permission", "idle")
+TELEGRAM_STATUS = ("line", "change", "pinned", "ask")
+TELEGRAM_KINDS = ("digest", "waiting", "change", "pinned", "text")
+TELEGRAM_REPLY_TOOL = re.compile(r"^mcp__.*telegram.*__reply$")
+TELEGRAM_ONLY_EVENTS = ("pre-tool",)          # hook events that do nothing but queue for Telegram
+TELEGRAM_PERMISSION_TYPES = ("permission_prompt", "worker_permission_prompt")
+TELEGRAM_DIGEST_MORE = "… (the rest is in the terminal)"
+TELEGRAM_BOT_TOKEN_RE = re.compile(r"(?<![0-9])[0-9]{6,12}:[A-Za-z0-9_-]{30,}")
+TELEGRAM_SK_RE = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}")
+
+
+class TelegramError(Exception):
+    """A Bot API call failed. The text is safe to show and to store: it never contains the token."""
+    def __init__(self, message, description=""):
+        Exception.__init__(self, message)
+        self.description = description or ""
+
+
+def telegram_off():
+    """ORCH_TELEGRAM=off|0|no|false: nothing is sent and nothing is queued (the self-test sets it)."""
+    return (os.environ.get("ORCH_TELEGRAM") or "").strip().lower() in ("off", "0", "no", "false")
+
+
+def telegram_project(where=None):
+    """(key, root) of a directory's project: the key heartbeat entries use, and the main working tree."""
+    root = project_root(Path(where).resolve() if where else project_dir())
+    return canon_path(root), root
+
+
+def telegram_settings():
+    """The settings file; StateError when it cannot be read (the CLI reports it, hooks stay silent)."""
+    data = read_json(TELEGRAM_FILE, {})
+    projects = data.get("projects", {})
+    if not isinstance(projects, dict) or any(not isinstance(v, dict) for v in projects.values()):
+        raise StateError("cannot read %s: invalid projects" % TELEGRAM_FILE)
+    data["projects"] = projects
+    return data
+
+
+def telegram_save(data):
+    data["_readme"] = ("Lanewise Telegram settings per project: orch telegram setup|set|on|off|remove|status. "
+                       "`key` is the NAME of the variable holding the bot token, never the token.")
+    data.setdefault("version", 1)
+    write_json(TELEGRAM_FILE, data)
+
+
+def telegram_state():
+    """{outbox: [entry], projects: {key: {last, last_error, pinned}}, replied: {sid: time}}; a corrupt file is
+    preserved as .corrupt and starts empty (it holds only queued messages and send results)."""
+    data = read_json(TELEGRAM_STATE_FILE, {}, recover_corrupt=True)
+    out = data if isinstance(data, dict) else {}
+    out["outbox"] = [e for e in out.get("outbox") or [] if isinstance(e, dict) and e.get("id")] \
+        if isinstance(out.get("outbox"), list) else []
+    for k in ("projects", "replied"):
+        out[k] = out[k] if isinstance(out.get(k), dict) else {}
+    return out
+
+
+def telegram_effective(entry, root):
+    """The project's settings with the defaults filled in; the label defaults to the project folder's name."""
+    cfg = dict(TELEGRAM_DEFAULTS)
+    cfg.update({k: v for k, v in (entry or {}).items() if k in TELEGRAM_FIELDS and v is not None})
+    if not cfg.get("label"):
+        cfg["label"] = Path(str(root)).name or "Claude Code"
+    return cfg
+
+
+def telegram_waiting_modes(cfg):
+    """`auto` = question, plus permission when the channel plugin is not configured here (it relays those itself)."""
+    w = str(cfg.get("waiting") or "auto")
+    if w == "auto":
+        return ["question"] + ([] if os.environ.get("TELEGRAM_STATE_DIR") else ["permission"])
+    return [] if w == "none" else [x for x in TELEGRAM_WAITING if x in w.split(",")]
+
+
+def telegram_status_modes(cfg):
+    s = str(cfg.get("status") if cfg.get("status") is not None else TELEGRAM_DEFAULTS["status"])
+    return [] if s == "none" else [x for x in TELEGRAM_STATUS if x in s.split(",")]
+
+
+def telegram_list_value(field, raw, allowed, extra):
+    v = raw.lower().replace(" ", "")
+    if v in extra:
+        return v
+    items = [x for x in v.split(",") if x]
+    bad = [x for x in items if x not in allowed]
+    if bad or not items:
+        raise SystemExit("orch: %s takes %s, or a comma list of %s" % (field, " or ".join(extra), ", ".join(allowed)))
+    return ",".join(x for x in allowed if x in items)
+
+
+def parse_telegram_value(field, raw):
+    """CLI text → stored value; '' restores the default (None). Refuses what the settings cannot hold."""
+    if field not in TELEGRAM_FIELDS:
+        raise SystemExit("orch: unknown Telegram setting %r (settings: %s)" % (field, ", ".join(TELEGRAM_FIELDS)))
+    raw = raw.strip()
+    if raw == "":
+        return None
+    if field in ("enabled", "digest"):
+        v = raw.lower()
+        if v in ("on", "yes", "true", "1"):
+            return True
+        if v in ("off", "no", "false", "0"):
+            return False
+        raise SystemExit("orch: %s=on|off" % field)
+    if field == "key":
+        if not VAR_RE.fullmatch(raw):
+            raise SystemExit("orch: key takes the NAME of the variable holding the bot token (e.g. TG_TOKEN_WORK), "
+                             "not the token itself: put the token as a NAME=… line in %s" % SECRETS_FILE)
+        return raw
+    if field == "chat":
+        if not re.fullmatch(r"-?[0-9]{1,20}", raw):
+            raise SystemExit("orch: chat takes the numeric chat ID (your Telegram user ID for a private chat)")
+        return raw
+    if field == "label":
+        label = " ".join(raw.split())
+        if len(label) > 40:
+            raise SystemExit("orch: label is a short prefix: at most 40 characters")
+        return label
+    if field in ("digest_max", "pinned_min"):
+        lo, hi = (200, 4000) if field == "digest_max" else (1, 120)
+        if not raw.isdigit() or not lo <= int(raw) <= hi:
+            raise SystemExit("orch: %s must be a whole number %d–%d%s" % (
+                field, lo, hi, " (characters)" if field == "digest_max" else " (minutes)"))
+        return int(raw)
+    if field == "waiting":
+        return telegram_list_value(field, raw, TELEGRAM_WAITING, ("auto", "none"))
+    return telegram_list_value(field, raw, TELEGRAM_STATUS, ("none",))
+
+
+def telegram_token(var):
+    """The bot token the way a run resolves a key: the environment first, then secrets.env. Never shown."""
+    return (os.environ.get(var) or load_secrets().get(var)) if var else None
+
+
+def telegram_mask(text, token=None):
+    """Every value of secrets.env and the bot token (8 characters or more), any bot token and sk-… key → '…'."""
+    values = {v for v in load_secrets().values() if len(v) >= 8}
+    if token and len(token) >= 8:
+        values.add(token)
+    for v in sorted(values, key=len, reverse=True):
+        text = text.replace(v, "…")
+    return TELEGRAM_SK_RE.sub("…", TELEGRAM_BOT_TOKEN_RE.sub("…", text))
+
+
+def telegram_scrub(text, token):
+    text = str(text)
+    if token:
+        text = text.replace(token, "…")
+    return TELEGRAM_BOT_TOKEN_RE.sub("…", text)
+
+
+def telegram_cut(text, limit, more="…"):
+    return text if len(text) <= limit else text[:max(0, limit - len(more))].rstrip() + more
+
+
+def telegram_text(label, body, token=None):
+    """What is sent: '<label>: <body>', secrets masked, at most 4096 characters."""
+    body = telegram_mask(str(body), token)
+    return telegram_cut("%s: %s" % (label, body) if label else body, TELEGRAM_MAX_CHARS)
+
+
+def telegram_description(raw):
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except (ValueError, AttributeError):
+        return ""
+    return str(data.get("description") or "") if isinstance(data, dict) else ""
+
+
+def telegram_call(token, method, payload):
+    """POST `payload` as JSON to <base>/bot<token>/<method> → the answer's `result`. Every failure is a TelegramError
+    with the token scrubbed out; a redirect is never followed (it would carry the token on)."""
+    import socket
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    base = (os.environ.get("ORCH_TELEGRAM_API") or TELEGRAM_API).rstrip("/")
+    try:            # a malformed address raises with the whole URL, token included, in its message: never shown
+        req = urllib.request.Request("%s/bot%s/%s" % (base, token, method),
+                                     data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json", "Accept": "application/json",
+                                              "User-Agent": "orch"})
+    except ValueError:
+        raise TelegramError("the Telegram API address is not a usable URL (ORCH_TELEGRAM_API)")
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=TELEGRAM_TIMEOUT) as r:
+            raw = r.read(65536)
+    except urllib.error.HTTPError as ex:
+        try:
+            desc = telegram_description(ex.read(65536))
+        except Exception:
+            desc = ""
+        desc = telegram_scrub(desc, token)
+        raise TelegramError("Telegram answered HTTP %d%s" % (ex.code, (": " + desc) if desc else ""), desc)
+    except urllib.error.URLError as ex:
+        if isinstance(ex.reason, (socket.timeout, TimeoutError)):
+            raise TelegramError("Telegram did not answer within %d s" % TELEGRAM_TIMEOUT)
+        raise TelegramError("cannot reach Telegram (%s)" % type(ex.reason).__name__)
+    except (socket.timeout, TimeoutError):
+        raise TelegramError("Telegram did not answer within %d s" % TELEGRAM_TIMEOUT)
+    except Exception as ex:
+        raise TelegramError("no usable answer from Telegram (%s)" % type(ex).__name__)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise TelegramError("Telegram sent an answer that is not JSON")
+    if not isinstance(data, dict):
+        raise TelegramError("Telegram sent an unexpected answer")
+    if not data.get("ok"):
+        desc = telegram_scrub(str(data.get("description") or ""), token)
+        raise TelegramError("Telegram refused %s: %s" % (method, desc or "error %s" % data.get("error_code")), desc)
+    return data.get("result")
+
+
+def telegram_send(token, chat, text, silent=False):
+    """sendMessage, plain text, link previews off → the new message's ID."""
+    payload = {"chat_id": chat, "text": text, "link_preview_options": {"is_disabled": True}}
+    if silent:
+        payload["disable_notification"] = True
+    result = telegram_call(token, "sendMessage", payload)
+    return result.get("message_id") if isinstance(result, dict) else None
+
+
+# ───────────── the status text: what the status line shows, from saved state ─────────────
+
+def telegram_claude_line(where):
+    """The Claude part of the status line, named "Claude"; None where the lead bills an API key."""
+    if session_paid_via(where) == "api":
+        return None
+    return claude_status_line(where, "Claude")
+
+
+def telegram_status_text(where, sid=None, transcript=None):
+    """The Claude line, the pause, the Codex line, this session's tokens and the spend, as the status line shows them."""
+    spend = quietly(spend_status_items, where) or []
+    parts = [quietly(telegram_claude_line, where), quietly(watch_pause_line, sid), quietly(codex_status_part, where),
+             quietly(session_status_part, sid, transcript, where, spend)]
+    return "\n".join(p for p in parts if p) or "no status data yet"
+
+
+# ───────────── queueing (hooks) ─────────────
+
+def telegram_entry(kind, key, root, text=None, sid=None, transcript=None):
+    e = {"id": "%x-%s" % (time.time_ns(), os.urandom(3).hex()), "t": iso(now()), "project": key, "dir": str(root),
+         "kind": kind, "attempts": 0}
+    if text is not None:
+        e["text"] = text
+    if sid:
+        e["sid"] = str(sid)
+    if transcript:
+        e["transcript"] = str(transcript)
+    return e
+
+
+def telegram_flusher_running():
+    """True while a flusher holds its lock. Called with the home lock held (see the head of this part)."""
+    try:
+        with state_lock(TELEGRAM_FLUSH_LOCK, wait=0):
+            return False
+    except StateError:
+        return True
+
+
+def telegram_spawn_flusher():
+    """Start `orch telegram flush --quiet` detached, as balance_start_refresh starts its fetch. Never raises."""
+    if telegram_off() or os.environ.get("ORCH_WORKER"):
+        return
+    try:
+        import subprocess
+        kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
+        if IS_WINDOWS:
+            kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "telegram", "flush", "--quiet"], **kw)
+    except Exception:
+        pass
+
+
+def telegram_pinned_due(pinned, cfg, t=None):
+    """A pinned status may be sent: none yet, another chat, or the last update is pinned_min minutes old."""
+    if not isinstance(pinned, dict) or not pinned.get("id") or str(pinned.get("chat")) != str(cfg.get("chat")):
+        return True
+    at = parse_iso(str(pinned.get("at") or ""))
+    return at is None or ((t or now()) - at).total_seconds() >= int(cfg.get("pinned_min") or 5) * 60
+
+
+def telegram_enqueue(key, cfg, entries, sid=None, mark_reply=False, stop=False, digest=None):
+    """Add entries to the outbox under the home lock and start a flusher when one is needed and none runs.
+    `mark_reply`: the session called the channel's reply tool; `stop`: a Stop consumes that mark, and `digest` is
+    queued only when there was none. A pinned entry replaces the project's queued one. The hook's cost: one small
+    file write and, at most, one Popen."""
+    spawn = False
+    with state_lock(ORCH_HOME / ".state.lock"):
+        state = telegram_state()
+        t = now()
+        replied = state["replied"]
+        for k in list(replied):
+            at = parse_iso(str(replied[k] or ""))
+            if at is None or (t - at).total_seconds() > TELEGRAM_REPLIED_DAYS * 86400:
+                del replied[k]
+        if mark_reply and sid:
+            replied[str(sid)] = iso(t)
+        if stop:
+            if replied.pop(str(sid or ""), None) is None and digest is not None:
+                entries = [digest] + list(entries)
+        due = False
+        for e in entries:
+            if e["kind"] == "pinned":
+                old = [x for x in state["outbox"] if x.get("kind") == "pinned" and x.get("project") == key]
+                if old:
+                    old[0].update({k: e[k] for k in ("sid", "transcript", "dir") if e.get(k)})
+                else:
+                    state["outbox"].append(e)
+                due = due or telegram_pinned_due((state["projects"].get(key) or {}).get("pinned"), cfg, t)
+            else:
+                state["outbox"].append(e)
+                due = True
+        state["outbox"] = state["outbox"][-TELEGRAM_OUTBOX_CAP:]
+        if not entries and not mark_reply and not stop:
+            return
+        write_json(TELEGRAM_STATE_FILE, state)
+        spawn = due and not telegram_flusher_running()
+    if spawn:
+        telegram_spawn_flusher()
+
+
+def telegram_hook_config():
+    """(key, root, cfg) of the hook's project when Telegram is on and configured there, else None. Silent."""
+    if telegram_off() or os.environ.get("ORCH_WORKER") or not TELEGRAM_FILE.exists():
+        return None
+    key, root = telegram_project()
+    entry = telegram_settings()["projects"].get(key)
+    if not entry or not entry.get("enabled") or not entry.get("key") or not entry.get("chat"):
+        return None
+    return key, root, telegram_effective(entry, root)
+
+
+def telegram_question_text(data):
+    inp = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    qs = [q for q in inp.get("questions") or [] if isinstance(q, dict)]
+    lines = ["❓ The session asks you:"]
+    for i, q in enumerate(qs):
+        text = str(q.get("question") or q.get("header") or "").strip()
+        lines.append(("%d. %s" % (i + 1, text)) if len(qs) > 1 else text)
+        for opt in q.get("options") or []:
+            label = opt.get("label") if isinstance(opt, dict) else opt
+            if label:
+                lines.append("   – %s" % label)
+    lines.append("Answer in the terminal.")
+    return "\n".join(lines)
+
+
+def telegram_hook(event, data, sid):
+    """Right after the activity line: a reply-tool mark (post-tool), the turn digest and the pinned status (stop), a
+    question dialog (pre-tool), a permission prompt or an idle session (notification). Never raises, prints nothing."""
+    try:
+        if not isinstance(data, dict):
+            return
+        name = str(data.get("tool_name") or "")
+        if event == "post-tool":
+            if not TELEGRAM_REPLY_TOOL.match(name):
+                return
+        elif event == "pre-tool":
+            if name != "AskUserQuestion":
+                return
+        elif event not in ("stop", "notification"):
+            return
+        conf = telegram_hook_config()
+        if conf is None:
+            return
+        key, root, cfg = conf
+        if event == "post-tool":
+            telegram_enqueue(key, cfg, [], sid=sid, mark_reply=True)
+            return
+        if event == "stop":
+            msg = data.get("last_assistant_message")
+            digest = None
+            if cfg["digest"] and isinstance(msg, str) and msg.strip():
+                text = telegram_cut(telegram_mask(msg.strip()), int(cfg["digest_max"]), TELEGRAM_DIGEST_MORE)
+                digest = telegram_entry("digest", key, root, text, sid=sid)
+            pinned = [telegram_entry("pinned", key, root, sid=sid, transcript=data.get("transcript_path"))] \
+                if "pinned" in telegram_status_modes(cfg) else []
+            telegram_enqueue(key, cfg, pinned, sid=sid, stop=True, digest=digest)
+            return
+        waiting = telegram_waiting_modes(cfg)
+        text = None
+        if event == "pre-tool" and "question" in waiting:
+            text = telegram_question_text(data)
+        elif event == "notification":
+            kind = str(data.get("notification_type") or "")
+            if kind in TELEGRAM_PERMISSION_TYPES and "permission" in waiting:
+                text = "🔐 %s\nAnswer in the terminal." % (str(data.get("message") or "").strip()
+                                                         or "Claude needs your permission")
+            elif kind == "idle_prompt" and "idle" in waiting:
+                text = "⏳ The session is waiting for your input."
+        if text:
+            telegram_enqueue(key, cfg, [telegram_entry("waiting", key, root, text, sid=sid)])
+    except Exception:
+        pass
+
+
+def telegram_changes(sid, events, watch=None, transcript=None):
+    """The user-prompt and post-tool hooks' own event strings (computed once, never again here) as one `change`
+    entry, and the pinned status with it. The pause reminder repeated at each prompt is no message of its own: it
+    only refreshes the pinned status, which shows the pause; the watch question says where to answer. Never raises,
+    prints nothing."""
+    try:
+        if not events:
+            return
+        conf = telegram_hook_config()
+        if conf is None:
+            return
+        key, root, cfg = conf
+        modes = telegram_status_modes(cfg)
+        items, paused = [], False
+        for e in events:
+            if not e:
+                continue
+            if e.startswith("⏸ Lanewise: this session is paused"):
+                paused = True
+                continue
+            if e is watch and e.startswith("⚠"):
+                e += "\nThe session will ask you: answer in the session%s." % (
+                    " or in this chat" if os.environ.get("TELEGRAM_STATE_DIR") else "")
+            items.append(e)
+        add = []
+        if items and "change" in modes:
+            add.append(telegram_entry("change", key, root, "\n".join(items), sid=sid))
+        if (items or paused) and "pinned" in modes:
+            add.append(telegram_entry("pinned", key, root, sid=sid, transcript=transcript))
+        if add:
+            telegram_enqueue(key, cfg, add)
+    except Exception:
+        pass
+
+
+# ───────────── a second session on the same bot (SessionStart) ─────────────
+
+def telegram_channel_key():
+    """The canonical TELEGRAM_STATE_DIR of this environment (the channel plugin's state folder), or None."""
+    v = os.environ.get("TELEGRAM_STATE_DIR")
+    if not v:
+        return None
+    try:
+        return canon_path(Path(local_path(v)).expanduser().resolve())
+    except Exception:
+        return canon_path(v)
+
+
+def telegram_session_warning(sid):
+    """One line when another live session records the same channel state folder as this one."""
+    mine = telegram_channel_key()
+    if not mine:
+        return None
+    data = read_json(SESSIONS_FILE, {}, recover_corrupt=True)
+    t = now()
+    for k, v in (data.items() if isinstance(data, dict) else []):
+        if k == sid or not isinstance(v, dict) or v.get("telegram") != mine:
+            continue
+        seen = parse_iso(str(v.get("seen") or ""))
+        live = seen is not None and (t - seen).total_seconds() < ACTIVE_MIN * 60
+        if not live:
+            path = activity_path(k)
+            live = bool(path is not None and path.exists() and activity_maybe_live(k, path))
+        if live:
+            return ("⚠ Telegram: another live session uses this project's bot (%s); one bot serves one session — close "
+                    "one or give it its own bot (orch guide telegram)." % (mine.rstrip("/").rsplit("/", 1)[-1] or mine))
+    return None
+
+
+# ───────────── the flusher ─────────────
+
+def telegram_plan(state, settings, attempted, report, t):
+    """Under the home lock: drop what can no longer go (a project off or misconfigured, an entry too old) and pick
+    what to send now → ([(entry, cfg, token, pinned state)], changed)."""
+    todo, keep, changed = [], [], False
+    tokens = {}
+    for e in state["outbox"]:
+        key = e.get("project")
+        entry = settings["projects"].get(key) if key else None
+        proj = state["projects"].setdefault(key, {}) if key else {}
+        reason = None
+        if not entry or not entry.get("enabled") or e.get("kind") not in TELEGRAM_KINDS:
+            reason = ""                                   # off or removed: dropped quietly
+        elif not entry.get("key") or not entry.get("chat"):
+            reason = "Telegram is not configured for this project (orch telegram setup)"
+        else:
+            if key not in tokens:
+                tokens[key] = telegram_token(entry["key"])
+            if not tokens[key]:
+                reason = "the bot token variable %s is set neither in the environment nor in %s" % (
+                    entry["key"], SECRETS_FILE)
+        age = (t - (parse_iso(str(e.get("t") or "")) or t)).total_seconds()
+        if reason is None and e.get("kind") != "pinned" and age > TELEGRAM_MAX_AGE:
+            reason = "not sent within an hour%s" % ((": " + e["error"]) if e.get("error") else "")
+        if reason is not None:
+            changed = True
+            report["dropped"] += 1
+            if reason and key:
+                proj["last_error"] = {"at": iso(t), "message": "%s entry dropped: %s" % (e.get("kind"), reason)}
+            continue
+        keep.append(e)
+        if e["id"] in attempted:
+            continue
+        attempted.add(e["id"])
+        cfg = telegram_effective(entry, e.get("dir") or key)
+        if e["kind"] == "pinned" and not telegram_pinned_due(proj.get("pinned"), cfg, t):
+            report["waiting"] += 1                        # throttled: a later flush sends it
+            continue
+        todo.append((dict(e), cfg, tokens[key], dict(proj.get("pinned") or {})))
+    state["outbox"] = keep
+    for k in [k for k, v in state["projects"].items() if not v]:
+        del state["projects"][k]
+    return todo, changed
+
+
+def telegram_deliver(e, cfg, token, pinned):
+    """Send one entry (network, no lock held) → {result: sent|failed|unchanged, error?, pinned?, warning?}."""
+    chat, label = str(cfg["chat"]), cfg["label"]
+    where = Path(local_path(str(e.get("dir")))) if e.get("dir") else None
+    try:
+        if e["kind"] != "pinned":
+            body = str(e.get("text") or "")
+            if e["kind"] == "digest" and "line" in telegram_status_modes(cfg):
+                line = quietly(telegram_claude_line, where)
+                if line:
+                    body += "\n\n" + line
+            telegram_send(token, chat, telegram_text(label, body, token))
+            return {"result": "sent"}
+        text = telegram_text(label, telegram_status_text(where, e.get("sid"), e.get("transcript")), token)
+        same_chat = pinned.get("id") and str(pinned.get("chat")) == chat
+        if same_chat and pinned.get("text") == text:
+            return {"result": "unchanged"}
+        stamp = {"chat": chat, "text": text, "at": iso(now())}
+        if same_chat:
+            try:
+                telegram_call(token, "editMessageText", {"chat_id": chat, "message_id": pinned["id"], "text": text,
+                                                         "link_preview_options": {"is_disabled": True}})
+                return {"result": "sent", "pinned": dict(stamp, id=pinned["id"])}
+            except TelegramError as ex:
+                d = ex.description.lower()
+                if "message is not modified" in d:
+                    return {"result": "sent", "pinned": dict(stamp, id=pinned["id"])}
+                if not ("message to edit not found" in d or "message can't be edited" in d
+                        or "message_id_invalid" in d):
+                    raise
+        mid = telegram_send(token, chat, text, silent=True)
+        out = {"result": "sent", "pinned": dict(stamp, id=mid)}
+        try:
+            telegram_call(token, "pinChatMessage", {"chat_id": chat, "message_id": mid, "disable_notification": True})
+        except TelegramError as ex:
+            out["warning"] = "the status was sent but not pinned: %s" % ex
+        return out
+    except TelegramError as ex:
+        return {"result": "failed", "error": telegram_scrub(str(ex), token)}
+    except Exception as ex:
+        return {"result": "failed", "error": "could not build the message (%s)" % type(ex).__name__}
+
+
+def telegram_apply(state, results, report, t):
+    """Under the home lock: record what the sends did; a failed entry stays for the next flush until its limit."""
+    by_id = {e["id"]: e for e in state["outbox"]}
+    gone = set()
+    for e, out in results:
+        key = e.get("project")
+        proj = state["projects"].setdefault(key, {})
+        cur = by_id.get(e["id"])
+        r = out["result"]
+        if r in ("sent", "unchanged"):
+            gone.add(e["id"])
+            if r == "sent":
+                report["sent"] += 1
+                proj["last"] = {"at": iso(t), "ok": True, "kind": e["kind"]}
+                proj.pop("last_error", None)          # an older failure is over
+            if out.get("pinned"):
+                proj["pinned"] = out["pinned"]
+            if out.get("warning"):
+                proj["last_error"] = {"at": iso(t), "message": out["warning"]}
+            continue
+        report["failed"] += 1
+        proj["last"] = {"at": iso(t), "ok": False, "kind": e["kind"], "error": out.get("error")}
+        proj["last_error"] = {"at": iso(t), "message": out.get("error")}
+        if cur is not None:
+            cur["attempts"] = int(cur.get("attempts") or 0) + 1
+            cur["error"] = out.get("error")
+            if cur["attempts"] >= TELEGRAM_ATTEMPTS:
+                gone.add(e["id"])
+                report["dropped"] += 1
+                proj["last_error"] = {"at": iso(t), "message": "%s entry dropped after %d attempts: %s" % (
+                    e["kind"], cur["attempts"], out.get("error"))}
+    state["outbox"] = [e for e in state["outbox"] if e["id"] not in gone]
+
+
+def telegram_flush():
+    """Send the outbox; one flusher at a time (→ None when another runs). Returns {sent, failed, dropped, waiting}."""
+    from contextlib import ExitStack
+    if telegram_off():
+        return {"sent": 0, "failed": 0, "dropped": 0, "waiting": 0, "off": True}
+    stack = ExitStack()
+    try:
+        stack.enter_context(state_lock(TELEGRAM_FLUSH_LOCK, wait=0))
+    except StateError:
+        return None
+    report = {"sent": 0, "failed": 0, "dropped": 0, "waiting": 0}
+    attempted = set()
+    try:
+        while True:
+            with state_lock(ORCH_HOME / ".state.lock"):
+                t = now()
+                settings = telegram_settings()
+                state = telegram_state()
+                todo, changed = telegram_plan(state, settings, attempted, report, t)
+                if changed:
+                    write_json(TELEGRAM_STATE_FILE, state)
+                if not todo:
+                    stack.close()      # still under the home lock: a hook queueing after this starts a new flusher
+                    return report
+            results = [(e, telegram_deliver(e, cfg, token, pinned)) for e, cfg, token, pinned in todo]
+            with state_lock(ORCH_HOME / ".state.lock"):
+                state = telegram_state()
+                telegram_apply(state, results, report, now())
+                write_json(TELEGRAM_STATE_FILE, state)
+    finally:
+        stack.close()
+
+
+# ───────────── the channel plugin and its pollers ─────────────
+
+def telegram_channel_info(channel_dir=None):
+    """The channel plugin's state folder for this project (--channel-dir, else TELEGRAM_STATE_DIR): its access
+    policy, how many users it allows, bot.pid. Never reads its .env."""
+    raw, source = (channel_dir, "--channel-dir") if channel_dir else (os.environ.get("TELEGRAM_STATE_DIR"),
+                                                                       "TELEGRAM_STATE_DIR")
+    if not raw:
+        return None
+    d = Path(local_path(raw)).expanduser()
+    info = {"dir": str(d), "source": source, "exists": d.is_dir(), "policy": None, "allowed": None,
+            "allow_from": [], "access_error": None, "bot_pid": None, "bot_pid_running": None}
+    access = d / "access.json"
+    if access.exists():
+        try:
+            a = json.loads(access.read_text(encoding="utf-8"))
+            allow = a.get("allowFrom") if isinstance(a, dict) else None
+            info["policy"] = a.get("dmPolicy") if isinstance(a, dict) else None
+            info["allow_from"] = [str(x) for x in allow] if isinstance(allow, list) else []
+            info["allowed"] = len(info["allow_from"])
+        except (OSError, ValueError) as ex:
+            info["access_error"] = "cannot read %s (%s)" % (access, type(ex).__name__)
+    try:
+        info["bot_pid"] = int((d / "bot.pid").read_text(encoding="utf-8").strip())
+        info["bot_pid_running"] = activity_pid_alive(info["bot_pid"])
+    except (OSError, ValueError):
+        pass
+    return info
+
+
+def telegram_process_list():
+    """[(pid, parent pid, command line)] of every process: one PowerShell CIM query on Windows, `ps` elsewhere.
+    Replaced in the self-test."""
+    import subprocess
+    if IS_WINDOWS:
+        script = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | "
+                  "Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress")
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60,
+                           creationflags=0x08000000)
+        if r.returncode != 0:
+            raise RuntimeError("PowerShell exited with %d" % r.returncode)
+        data = json.loads(r.stdout.decode("utf-8", "replace") or "[]")
+        data = [data] if isinstance(data, dict) else data
+        return [(int(p.get("ProcessId") or 0), int(p.get("ParentProcessId") or 0), str(p.get("CommandLine") or ""))
+                for p in data if isinstance(p, dict)]
+    r = subprocess.run(["ps", "-eo", "pid=,ppid=,args="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError("ps exited with %d" % r.returncode)
+    out = []
+    for line in r.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            out.append((int(parts[0]), int(parts[1]), parts[2] if len(parts) > 2 else ""))
+    return out
+
+
+def telegram_pollers(bot_pid=None):
+    """([{pid, ppid, parent_alive, bot_pid, folder_known}], error): the processes running the Telegram plugin's
+    server.ts — its own command line or its parent's names a telegram folder; a bare `bun server.ts` whose parent is
+    gone counts too, its folder unknown. A parent that is gone (or init) means a session that closed or crashed."""
+    try:
+        procs = telegram_process_list()
+    except Exception as ex:
+        return None, "cannot list the processes (%s)" % (str(ex) or type(ex).__name__)
+    by_pid = {p[0]: p for p in procs}
+    out = []
+    for pid, ppid, cmd in procs:
+        if not re.search(r"server\.ts\b", cmd):
+            continue
+        parent = by_pid.get(ppid)
+        known = "telegram" in cmd.lower() or bool(parent and "telegram" in parent[2].lower())
+        bare = re.search(r"\bbun(?:\.exe)?[\"']?\s+(?:\S+\s+)*server\.ts\b", cmd, re.I)
+        if not known and not (bare and parent is None):
+            continue
+        out.append({"pid": pid, "ppid": ppid, "parent_alive": parent is not None and ppid > 1,
+                    "bot_pid": bot_pid is not None and pid == bot_pid, "folder_known": known})
+    return out, None
+
+
+def telegram_poller_lines(pollers, error):
+    lines = ["Bot pollers (processes running the Telegram plugin's server.ts):"]
+    if error:
+        return lines + ["  " + error]
+    if not pollers:
+        return lines + ["  none running"]
+    for p in pollers:
+        text = "  PID %d — parent %d %s" % (p["pid"], p["ppid"], "running" if p["parent_alive"] else "gone")
+        if p["bot_pid"]:
+            text += " · this project's bot.pid"
+        if not p["folder_known"]:
+            text += " · its plugin folder is unknown"
+        if not p["parent_alive"]:
+            text += (": probably left by a closed session, and it may hold a bot token (another poller then gets "
+                     "409 Conflict). Stop it: %s" % (("taskkill /PID %d /F" if IS_WINDOWS else "kill %d") % p["pid"]))
+        lines.append(text)
+    return lines
+
+
+# ───────────── the command ─────────────
+
+def telegram_key_where(var):
+    """'environment' / 'secrets.env' / None for a variable name (never its value)."""
+    if not var:
+        return None
+    origin = key_origin(var)
+    return None if origin is None else "environment" if origin == "environment" else "secrets.env"
+
+
+def telegram_key_text(var):
+    where = telegram_key_where(var)
+    if where:
+        return "bot token from %s (found in %s)" % (var, where)
+    return ("bot token from %s — NOT found: add a line %s=<the token BotFather gave you> to %s (or set it in the "
+            "environment)" % (var, var, SECRETS_FILE))
+
+
+def telegram_refuse_worker(a):
+    if os.environ.get("ORCH_WORKER") and a.action != "status":
+        if not getattr(a, "quiet", False):
+            print("orch: you are an executor (ORCH_WORKER) — executors never message the user; only the orchestrator "
+                  "uses orch telegram %s" % a.action, file=sys.stderr)
+        return True
+    return False
+
+
+def telegram_record_send(key, kind, error=None):
+    """The last synchronous send's result, for `status`. A busy lock costs only this record."""
+    try:
+        with state_lock(ORCH_HOME / ".state.lock"):
+            state = telegram_state()
+            proj = state["projects"].setdefault(key, {})
+            t = iso(now())
+            proj["last"] = {"at": t, "ok": error is None, "kind": kind}
+            if error:
+                proj["last"]["error"] = error
+                proj["last_error"] = {"at": t, "message": error}
+            else:
+                proj.pop("last_error", None)
+            write_json(TELEGRAM_STATE_FILE, state)
+    except StateError:
+        pass
+
+
+def telegram_chat_from_channel(channel_dir):
+    """(chat, where it came from) from the channel plugin's access.json when it allows exactly one user, else
+    (None, why not)."""
+    info = telegram_channel_info(channel_dir)
+    if info is None:
+        return None, "no --chat, no --channel-dir and no TELEGRAM_STATE_DIR to read the channel's access.json from"
+    path = Path(info["dir"]) / "access.json"
+    if info["access_error"]:
+        return None, info["access_error"]
+    if info["allowed"] is None:
+        return None, "%s does not exist or allows nobody" % path
+    if info["allowed"] != 1:
+        return None, "%s allows %d users, not exactly one" % (path, info["allowed"])
+    chat = info["allow_from"][0]
+    if not re.fullmatch(r"-?[0-9]{1,20}", chat):
+        return None, "%s holds an allowed ID that is not numeric" % path
+    return chat, "from %s (%s, its one allowed user)" % (path, info["source"])
+
+
+def cmd_telegram_setup(a, key, root):
+    var = parse_telegram_value("key", a.key or "")
+    if var is None:
+        raise SystemExit("orch: setup needs --key VAR: the name of the variable holding the bot token")
+    label = parse_telegram_value("label", a.label) if a.label is not None else None
+    note = None
+    with state_lock(ORCH_HOME / ".state.lock"):
+        data = telegram_settings()
+        entry = dict(data["projects"].get(key) or {})
+        if a.chat:
+            chat = parse_telegram_value("chat", a.chat)
+        else:
+            chat, why = telegram_chat_from_channel(getattr(a, "channel_dir", None))
+            if chat:
+                note = "chat %s %s" % (chat, why)
+            elif entry.get("chat"):
+                chat, note = entry["chat"], "chat %s kept from the settings (%s)" % (entry["chat"], why)
+            else:
+                raise SystemExit("orch: no chat ID: %s. Pass --chat ID: your numeric Telegram user ID (the channel "
+                                 "plugin lists it in access.json, allowFrom), or point --channel-dir at that "
+                                 "plugin's state folder" % why)
+        entry.update({"enabled": True, "key": var, "chat": chat, "dir": str(root)})
+        if label is not None:
+            entry["label"] = label
+        data["projects"][key] = entry
+        telegram_save(data)
+    cfg = telegram_effective(entry, root)
+    print("Telegram for %s: on — %s, chat %s, label %r." % (root, telegram_key_text(var), chat, cfg["label"]))
+    if note:
+        print("  " + note)
+    print("  Messages: digest %s, waiting %s, status %s. Check it: orch telegram test" % (
+        "on" if cfg["digest"] else "off", ", ".join(telegram_waiting_modes(cfg)) or "none",
+        ", ".join(telegram_status_modes(cfg)) or "none"))
+    return 0
+
+
+def cmd_telegram_change(a, key, root):
+    with state_lock(ORCH_HOME / ".state.lock"):
+        data = telegram_settings()
+        entry = data["projects"].get(key)
+        if not entry:
+            raise SystemExit("orch: Telegram is not set up for %s: orch telegram setup --key VAR first" % root)
+        if a.action == "remove":
+            del data["projects"][key]
+            telegram_save(data)
+            state = telegram_state()
+            state["outbox"] = [e for e in state["outbox"] if e.get("project") != key]
+            state["projects"].pop(key, None)
+            write_json(TELEGRAM_STATE_FILE, state)
+            print("Telegram settings for %s removed (and its queued messages)." % root)
+            return 0
+        if a.action in ("on", "off"):
+            if a.action == "on" and not (entry.get("key") and entry.get("chat")):
+                raise SystemExit("orch: set key and chat first (orch telegram setup --key VAR)")
+            entry["enabled"] = a.action == "on"
+        else:
+            if not getattr(a, "pairs", None):
+                raise SystemExit("orch: orch telegram set FIELD=VALUE … (fields: %s; an empty value restores the "
+                                 "default)" % ", ".join(TELEGRAM_FIELDS))
+            changes = {}
+            for pair in a.pairs:
+                field, sep, value = pair.partition("=")
+                if not sep:
+                    raise SystemExit("orch: %r is not FIELD=VALUE" % pair)
+                changes[field.strip()] = parse_telegram_value(field.strip(), value)
+            for field, value in changes.items():
+                if value is None:
+                    entry.pop(field, None)
+                else:
+                    entry[field] = value
+            if entry.get("enabled") and not (entry.get("key") and entry.get("chat")):
+                raise SystemExit("orch: Telegram on needs key and chat")
+        entry["dir"] = str(root)
+        telegram_save(data)
+    cfg = telegram_effective(entry, root)
+    print("Telegram for %s: %s." % (root, "on" if cfg["enabled"] else "off"))
+    return 0
+
+
+def telegram_status_data(key, root, channel_dir):
+    data = telegram_settings()
+    entry = data["projects"].get(key)
+    state = telegram_state() if TELEGRAM_STATE_FILE.exists() else {"outbox": [], "projects": {}, "replied": {}}
+    proj = state["projects"].get(key) or {}
+    out = {"project": key, "configured": bool(entry), "enabled": False}
+    if entry:
+        cfg = telegram_effective(entry, root)
+        out.update({"enabled": bool(cfg["enabled"]), "key_variable": cfg["key"],
+                    "key_found": telegram_key_where(cfg["key"]), "chat": cfg["chat"], "label": cfg["label"],
+                    "digest": cfg["digest"], "digest_max": cfg["digest_max"], "waiting": cfg["waiting"],
+                    "waiting_effective": telegram_waiting_modes(cfg), "status": cfg["status"],
+                    "status_effective": telegram_status_modes(cfg), "pinned_min": cfg["pinned_min"]})
+    out.update({"outbox": len([e for e in state["outbox"] if e.get("project") == key]),
+                "last": proj.get("last"), "last_error": proj.get("last_error"),
+                "pinned_message_id": (proj.get("pinned") or {}).get("id"),
+                "pinned_at": (proj.get("pinned") or {}).get("at"),
+                "sending_off": telegram_off()})
+    info = telegram_channel_info(channel_dir)
+    if info:
+        info.pop("allow_from", None)
+    out["channel"] = info
+    pollers, error = telegram_pollers(info.get("bot_pid") if info else None)
+    out["pollers"] = pollers
+    out["pollers_error"] = error
+    return out
+
+
+def telegram_when(at):
+    t = parse_iso(str(at or ""))
+    return "%s (%s)" % (t.strftime("%d.%m %H:%M"), human_delta(t)) if t else "?"
+
+
+def cmd_telegram_status(a, key, root):
+    d = telegram_status_data(key, root, getattr(a, "channel_dir", None))
+    if getattr(a, "json", False):
+        print(json.dumps(d, ensure_ascii=False, indent=2))
+        return 0
+    if not d["configured"]:
+        print("Telegram for %s: not set up (off). Set it up: orch telegram setup --key VAR [--chat ID]" % root)
+    else:
+        print("Telegram for %s: %s%s" % (root, "on" if d["enabled"] else "off",
+                                         " (sending is off here: ORCH_TELEGRAM)" if d["sending_off"] else ""))
+        print("  %s" % telegram_key_text(d["key_variable"]) if d["key_variable"] else "  bot token: no variable set")
+        print("  chat %s · label %r" % (d["chat"] or "not set", d["label"]))
+        print("  digest: %s · waiting: %s → %s · status: %s → %s%s" % (
+            "on, up to %d characters" % d["digest_max"] if d["digest"] else "off",
+            d["waiting"], ", ".join(d["waiting_effective"]) or "none",
+            d["status"], ", ".join(d["status_effective"]) or "none",
+            " (pinned at most every %d min)" % d["pinned_min"] if "pinned" in d["status_effective"] else ""))
+        print("  outbox: %d waiting" % d["outbox"])
+        last = d["last"]
+        if last:
+            print("  last send: %s %s, %s" % ("ok" if last.get("ok") else "FAILED", telegram_when(last.get("at")),
+                                             last.get("kind")) + ("" if last.get("ok") else ": %s" % last.get("error")))
+        if d["last_error"] and (not last or last.get("ok")):
+            print("  last error: %s — %s" % (telegram_when(d["last_error"].get("at")), d["last_error"].get("message")))
+        if d["pinned_message_id"]:
+            print("  pinned status message: %s (updated %s)" % (d["pinned_message_id"], telegram_when(d["pinned_at"])))
+    c = d["channel"]
+    if c is None:
+        print("Channel plugin: TELEGRAM_STATE_DIR is not set here (pass --channel-dir PATH to inspect one)")
+    else:
+        parts = ["%s=%s" % (c["source"], c["dir"])]
+        if not c["exists"]:
+            parts.append("the folder does not exist")
+        elif c["access_error"]:
+            parts.append(c["access_error"])
+        elif c["allowed"] is not None:
+            parts.append("policy %s, %d allowed" % (c["policy"] or "?", c["allowed"]))
+        else:
+            parts.append("no access.json")
+        if c["bot_pid"] is not None:
+            parts.append("bot.pid %d (%s)" % (c["bot_pid"], "running" if c["bot_pid_running"] else "not running"))
+        print("Channel plugin: " + " · ".join(parts))
+    for line in telegram_poller_lines(d["pollers"], d["pollers_error"]):
+        print(line)
+    return 0
+
+
+def telegram_send_now(key, root, kind, body_fn):
+    """A synchronous send for test/send: → exit code, the result printed."""
+    if telegram_off():
+        print("orch: sending to Telegram is off (ORCH_TELEGRAM=%s)" % os.environ.get("ORCH_TELEGRAM"), file=sys.stderr)
+        return 1
+    entry = telegram_settings()["projects"].get(key)
+    if not entry:
+        raise SystemExit("orch: Telegram is not set up for %s: orch telegram setup --key VAR" % root)
+    cfg = telegram_effective(entry, root)
+    if not cfg["enabled"]:
+        raise SystemExit("orch: Telegram is off for %s (orch telegram on)" % root)
+    if not cfg["key"] or not cfg["chat"]:
+        raise SystemExit("orch: Telegram needs key and chat (orch telegram setup --key VAR)")
+    token = telegram_token(cfg["key"])
+    if not token:
+        raise SystemExit("orch: %s" % telegram_key_text(cfg["key"]))
+    try:
+        telegram_send(token, str(cfg["chat"]), telegram_text(cfg["label"], body_fn(cfg), token))
+    except TelegramError as ex:
+        error = telegram_scrub(str(ex), token)
+        telegram_record_send(key, kind, error)
+        print("orch: Telegram: not sent — %s" % error, file=sys.stderr)
+        return 1
+    telegram_record_send(key, kind)
+    print("Sent to Telegram chat %s." % cfg["chat"])
+    return 0
+
+
+def cmd_telegram(a):
+    if telegram_refuse_worker(a):
+        return EXIT_QUOTA
+    if a.action == "flush":
+        try:
+            report = telegram_flush()
+        except Exception:
+            if getattr(a, "quiet", False):
+                return 0
+            raise
+        if not getattr(a, "quiet", False):
+            if report is None:
+                print("Another flusher is sending; it sends what is queued before it exits.")
+            elif report.get("off"):
+                print("Sending to Telegram is off (ORCH_TELEGRAM).")
+            else:
+                print("Telegram: %(sent)d sent, %(failed)d failed (retried by the next flush), %(dropped)d dropped, "
+                      "%(waiting)d waiting for the pinned status's interval." % report)
+        return 0
+    key, root = telegram_project(getattr(a, "dir", None))
+    if a.action == "setup":
+        return cmd_telegram_setup(a, key, root)
+    if a.action in ("set", "on", "off", "remove"):
+        return cmd_telegram_change(a, key, root)
+    if a.action == "status":
+        return cmd_telegram_status(a, key, root)
+    if a.action == "test":
+        return telegram_send_now(key, root, "text", lambda cfg: "Lanewise test message: messages from %s reach you "
+                                                                 "here." % cfg["label"])
+    if a.action == "send":
+        if getattr(a, "status", False):
+            entry = telegram_settings()["projects"].get(key)
+            if entry and "ask" not in telegram_status_modes(telegram_effective(entry, root)):
+                raise SystemExit("orch: the status on request is off for this project: orch telegram set "
+                                 "status=<modes>,ask turns it on")
+            sid = session_id()
+            return telegram_send_now(key, root, "status", lambda cfg: telegram_status_text(root, sid))
+        text = " ".join(getattr(a, "text", None) or []).strip()
+        if not text:
+            raise SystemExit("orch: orch telegram send TEXT… (or --status)")
+        return telegram_send_now(key, root, "text", lambda cfg: text)
+    return 1

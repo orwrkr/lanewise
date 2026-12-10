@@ -259,6 +259,8 @@ def activity_record(event, data, sid):
                               "" if op else " (`operator` if it waits for the operator)"))
         elif short == "notice":
             rec["type"] = str(data.get("notification_type") or "")
+            if rec["type"] not in ACTIVITY_NOTICE_TYPES:
+                return None           # an idle prompt (wired for Telegram) is no prompt the session waits on
         if short == "tool" and data.get("agent_id"):
             rec["sub"] = 1                    # a subagent's call, not the main thread's
         activity_append(sid, rec)

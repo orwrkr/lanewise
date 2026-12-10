@@ -1,0 +1,690 @@
+# needs:
+echo "── Telegram: digest, waits, changes and a pinned status (a fake Bot API on localhost)"
+TGH="$T/tg-home"; TH="$(native "$TGH")"
+TP="$(native "$T/tg-proj")"; TQ="$(native "$T/tg-other")"; TR="$(native "$T/tg-third")"
+TCH1="$(native "$T/tg-chan-1")"; TCH2="$(native "$T/tg-chan-2")"
+TANS="$(native "$T/tg.answers")"; TLOG="$(native "$T/tg.log")"; TPORT="$T/tg.port"
+mkdir -p "$TGH" "$T/tg-proj" "$T/tg-other" "$T/tg-third" "$T/tg-chan-1" "$T/tg-chan-2"
+# made-up tokens: one in secrets.env, one in the environment; neither is real
+TG_TOK="123456789:AAfakeSelfTestTokenNeverRealAbCdEf_123"
+TG_ENV_TOK="234567891:BBfakeSelfTestTokenFromTheEnvironmentXy"
+printf 'TG_TOKEN_A=%s\nOTHER_SECRET=sk-fake-other-secret-value\n' "$TG_TOK" > "$TGH/secrets.env"
+# the server logs each call {method, token, body, ua}; answers: {method: [answer, …] (used once each) or answer}
+# answer: {"status": N, "description": "… {token} …"} (an error) — a method with no answer succeeds
+cat > "$T/tg_server.py" <<'EOF' || die "cannot write the fake Bot API"
+import json, os, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+port_file, answers_file, log_file = sys.argv[1:4]
+lock = threading.Lock()
+counter = [100]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/quit":
+            self.send_response(200); self.end_headers(); self.wfile.write(b"bye")
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+        self.send_response(404); self.end_headers()
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        parts = self.path.strip("/").split("/")
+        token = parts[0][3:] if parts and parts[0].startswith("bot") else ""
+        method = parts[1] if len(parts) > 1 else ""
+        with lock:
+            try:
+                answers = json.load(open(answers_file, encoding="utf-8"))
+            except (OSError, ValueError):
+                answers = {}
+            a = answers.get(method)
+            if isinstance(a, list):
+                a = a.pop(0) if a else None
+                json.dump(answers, open(answers_file, "w", encoding="utf-8"))
+            counter[0] += 1
+            mid = counter[0]
+            try:
+                parsed = json.loads(body.decode("utf-8") or "{}")
+            except ValueError:
+                parsed = {"raw": body.decode("utf-8", "replace")}
+            with open(log_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"method": method, "token": token, "body": parsed,
+                                    "ua": self.headers.get("User-Agent")}, ensure_ascii=False) + "\n")
+        if a is None:
+            status, out = 200, {"ok": True, "result": {"message_id": mid} if method == "sendMessage" else True}
+        else:
+            status = a.get("status", 400)
+            out = {"ok": False, "error_code": status, "description": a.get("description", "").replace("{token}", token)}
+        data = json.dumps(out).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(data)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+open(port_file, "w").write(str(server.server_address[1]))
+timer = threading.Timer(900, lambda: os._exit(0)); timer.daemon = True; timer.start()   # never outlives a forgotten run
+server.serve_forever()
+EOF
+tg_answers() { printf '%s' "$1" > "$T/tg.answers"; }
+tg_start() {
+  rm -f "$TPORT"; : > "$T/tg.log"; tg_answers '{}'
+  $PY "$(native "$T/tg_server.py")" "$(native "$TPORT")" "$TANS" "$TLOG" >/dev/null 2>&1 &
+  TSRV=$!
+  for _ in $(seq 1 60); do [[ -s "$TPORT" ]] && break; sleep 0.25; done
+  [[ -s "$TPORT" ]] || { bad "the fake Bot API did not start"; return 1; }
+  TGURL="http://127.0.0.1:$(cat "$TPORT")"
+}
+tg_stop() {
+  $PY -c 'import sys, urllib.request; urllib.request.urlopen("http://127.0.0.1:%s/quit" % sys.argv[1], timeout=5).read()' "$(cat "$TPORT")" >/dev/null 2>&1
+  wait "$TSRV" 2>/dev/null
+}
+tg_count() { echo $(( $(wc -l < "$T/tg.log") )); }
+# orch telegram ACTION … for the test project (or TGDIR), sending on, to the fake server
+tg() { local act=$1; shift
+  ORCH_HOME="$TH" ORCH_PROJECT_DIR="$TP" ORCH_TELEGRAM="${TG_MODE:-on}" ORCH_TELEGRAM_API="${TGURL:-}" \
+    NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 $ORCH telegram "$act" --dir "${TGDIR:-$TP}" "$@"; }
+tg_last() { $PY - "$TLOG" "$1" <<'EOF'
+import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]
+print(eval(sys.argv[2], {"r": lines[-1] if lines else {}, "all": lines}))
+EOF
+}
+
+tg_start || die "no fake Bot API"
+
+# ── settings: setup, set, on, off, remove, status; validation
+out=$(tg status); rc=$?
+expect_rc 0 $rc "telegram status before setup"
+contains "$out" "not set up (off)" "status: a project without settings is off"
+out=$(tg setup --key TG_TOKEN_A 2>&1); rc=$?
+expect_rc 1 $rc "setup without a chat and no channel folder fails"
+contains "$out" "Pass --chat ID" "setup without a chat says how to give one"
+printf '{"dmPolicy": "allowlist", "allowFrom": []}' > "$T/tg-chan-1/access.json"
+out=$(tg setup --key TG_TOKEN_A --channel-dir "$TCH1" 2>&1); rc=$?
+expect_rc 1 $rc "setup: access.json with no allowed user gives no chat"
+printf '{"dmPolicy": "allowlist", "allowFrom": ["111", "222"]}' > "$T/tg-chan-1/access.json"
+out=$(tg setup --key TG_TOKEN_A --channel-dir "$TCH1" 2>&1); rc=$?
+expect_rc 1 $rc "setup: access.json with two allowed users gives no chat"
+contains "$out" "allows 2 users, not exactly one" "setup: says why the chat is not taken"
+printf '{"dmPolicy": "allowlist", "allowFrom": ["4242"], "groups": {}}' > "$T/tg-chan-1/access.json"
+out=$(tg setup --key TG_TOKEN_A --channel-dir "$TCH1" --label proj 2>&1); rc=$?
+expect_rc 0 $rc "setup takes the chat from access.json with one allowed user"
+contains "$out" "chat 4242 from " "setup: says where the chat came from"
+contains "$out" "bot token from TG_TOKEN_A (found in secrets.env)" "setup: the variable is found in secrets.env"
+out=$(TELEGRAM_STATE_DIR="$TCH1" TGDIR="$TQ" tg setup --key TG_TOKEN_B 2>&1); rc=$?
+expect_rc 0 $rc "setup reads TELEGRAM_STATE_DIR's access.json"
+contains "$out" "NOT found: add a line TG_TOKEN_B=" "setup: a missing variable says how to add it"
+out=$(TG_TOKEN_B="$TG_ENV_TOK" TGDIR="$TQ" tg setup --key TG_TOKEN_B --chat -1001234 2>&1)
+contains "$out" "found in environment" "setup: the variable is found in the environment"
+contains "$out" "chat -1001234" "setup: --chat wins over access.json"
+lacks "$out" "$TG_ENV_TOK" "setup: the environment's token is never printed"
+out=$(tg setup --key "$TG_TOK" --chat 1 2>&1); rc=$?
+expect_rc 1 $rc "setup refuses a token in place of a variable name"
+lacks "$out" "AAfakeSelf" "the refusal does not echo the token"
+for bad in digest_max=100 digest_max=5000 pinned_min=0 pinned_min=121 waiting=often status=line,bogus chat=abc \
+           digest=maybe "label=$(printf 'x%.0s' $(seq 1 50))" nosuch=1 key=1bad; do
+  out=$(tg set "$bad" 2>&1); rc=$?
+  [[ $rc -ne 0 ]] && ok "set refuses ${bad:0:20}" || bad "set accepted $bad"
+done
+out=$(tg set noequals 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok "set refuses a pair without =" || bad "set accepted a pair without ="
+out=$(tg set digest_max=1200 waiting=question,idle status=line,ask pinned_min=7); rc=$?
+expect_rc 0 $rc "set takes several fields at once"
+out=$(tg status)
+contains "$out" "digest: on, up to 1200 characters" "status: digest_max as set"
+contains "$out" "waiting: question,idle → question, idle" "status: the effective waiting modes"
+contains "$out" "status: line,ask → line, ask" "status: the effective status modes"
+out=$(tg set digest_max= waiting= status= pinned_min=); out=$(tg status)
+contains "$out" "digest: on, up to 3500 characters" "set: an empty value restores the default"
+contains "$out" "waiting: auto → question, permission" "status: auto waits for questions and permission prompts without the channel"
+out=$(TELEGRAM_STATE_DIR="$TCH1" tg status)
+contains "$out" "waiting: auto → question ·" "status: auto leaves permission prompts to the channel plugin when it is configured"
+contains "$out" "TELEGRAM_STATE_DIR=" "status: names the channel plugin's state folder"
+contains "$out" "policy allowlist, 1 allowed" "status: the channel's policy and allowlist count"
+contains "$out" "Bot pollers" "status: lists the bot pollers (a real process list here: it must not crash)"
+contains "$out" "status: change,pinned → change, pinned (pinned at most every 5 min)" "status: the default status modes"
+out=$(tg off); out=$(tg status); contains "$out" ": off" "off turns the messages off"
+out=$(tg on); out=$(tg status); contains "$out" ": on" "on turns them back on"
+out=$(tg status --json); rc=$?
+$PY -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["enabled"] and d["key_variable"] == "TG_TOKEN_A" and d["key_found"] == "secrets.env" and d["chat"] == "4242" and d["label"] == "proj", d' "$out" \
+  && ok "status --json: settings, the variable and where it is found" || bad "status --json: $out"
+lacks "$out" "AAfakeSelf" "status --json holds no token"
+lacks "$(tg status)" "AAfakeSelf" "status holds no token"
+out=$(TGDIR="$TR" tg remove 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok "remove refuses a project without settings" || bad "remove of nothing succeeded"
+out=$(TGDIR="$TQ" tg remove); out=$(TGDIR="$TQ" tg status)
+contains "$out" "not set up" "remove deletes the project's settings"
+
+# ── workers never message the user; ORCH_TELEGRAM=off sends nothing
+for act in "setup --key TG_TOKEN_A" set on off remove test "send hi" flush; do
+  out=$(ORCH_WORKER=run-x tg $act 2>&1); rc=$?
+  [[ $rc -eq 75 ]] && ok "a worker is refused: telegram ${act%% *} (rc=75)" || bad "worker telegram $act: rc=$rc $out"
+done
+out=$(ORCH_WORKER=run-x tg status); rc=$?
+expect_rc 0 $rc "a worker may read telegram status"
+out=$(TG_MODE=off tg test 2>&1); rc=$?
+expect_rc 1 $rc "ORCH_TELEGRAM=off: test sends nothing"
+[[ $(tg_count) -eq 0 ]] && ok "ORCH_TELEGRAM=off: no request reached the server" || bad "a request was made with ORCH_TELEGRAM=off"
+
+# ── synchronous sends: test, send, send --status
+out=$(tg test); rc=$?
+expect_rc 0 $rc "test sends one message"
+[[ "$(tg_last 'r["method"], r["body"]["chat_id"], r["body"]["text"].startswith("proj: "), r["body"].get("parse_mode"), r["body"]["link_preview_options"], r["ua"]')" \
+   == "('sendMessage', '4242', True, None, {'is_disabled': True}, 'orch')" ]] \
+  && ok "sendMessage: the chat, the label prefix, plain text, no link previews, User-Agent orch" \
+  || bad "sendMessage body: $(tail -1 "$T/tg.log")"
+[[ "$(tg_last 'r["token"] == "'"$TG_TOK"'"')" == "True" ]] && ok "the token from secrets.env is the one used" || bad "wrong token used"
+long=$($PY -c 'print("y" * 5000)')
+out=$(tg send "$long"); rc=$?
+expect_rc 0 $rc "send of a long text"
+[[ "$(tg_last 'len(r["body"]["text"]), r["body"]["text"].endswith("…")')" == "(4096, True)" ]] \
+  && ok "a long text is cut at 4096 characters with …" || bad "cut: $(tg_last 'len(r["body"]["text"])')"
+out=$(tg send "token $TG_TOK and sk-fake-other-secret-value and 987654321:ZZzzZZzzZZzzZZzzZZzzZZzzZZzzZZzz9 and sk-abcdefghijklmnopqrstuvwx end")
+[[ "$(tg_last '"AAfakeSelf" not in r["body"]["text"] and "other-secret" not in r["body"]["text"] and "ZZzz" not in r["body"]["text"] and "sk-abcdef" not in r["body"]["text"] and r["body"]["text"].endswith("end")')" == "True" ]] \
+  && ok "secrets, bot tokens and sk- keys are masked before sending" || bad "masking: $(tail -1 "$T/tg.log")"
+tg_answers '{"sendMessage": [{"status": 400, "description": "Bad Request: chat not found for bot{token}"}]}'
+out=$(tg send hello 2>&1); rc=$?
+expect_rc 1 $rc "a refused send fails"
+contains "$out" "chat not found" "the error says what Telegram answered"
+lacks "$out" "AAfakeSelf" "the error text is scrubbed of the token"
+out=$(tg status); contains "$out" "last send: FAILED" "status: the last failed send"
+lacks "$out" "AAfakeSelf" "status after an error holds no token"
+out=$(tg send --status 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok "send --status is refused without ask" || bad "send --status without ask: rc=$rc"
+contains "$out" "status=<modes>,ask" "the refusal says how to allow it"
+tg set status=change,pinned,ask >/dev/null
+out=$(tg send --status); rc=$?
+expect_rc 0 $rc "send --status with ask"
+[[ "$(tg_last 'r["body"]["text"].startswith("proj: ")')" == "True" ]] && ok "the status text is sent with the label" || bad "send --status body"
+tg set status= >/dev/null
+out=$(tg flush); rc=$?
+expect_rc 0 $rc "flush with an empty outbox"
+contains "$out" "0 sent" "flush reports what it did"
+out=$(tg flush --quiet); rc=$?
+[[ $rc -eq 0 && -z "$out" ]] && ok "flush --quiet prints nothing" || bad "flush --quiet: rc=$rc out=$out"
+
+# ── hooks and the flusher, in one process with a patched Popen and a replaced process lister
+TG_OUT=$($PY - "$(native "$PLUGIN/bin/orch")" "$TH" "$TP" "$TQ" "$TGURL" "$TLOG" "$TANS" "$TG_TOK" <<'TELEGRAM_TEST'
+import contextlib
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+orch, home, proj, other, url, log, answers, token = sys.argv[1:9]
+os.environ.update(ORCH_HOME=home, ORCH_PROJECT_DIR=proj, ORCH_TELEGRAM_API=url, NO_PROXY="127.0.0.1",
+                  no_proxy="127.0.0.1")
+for k in ("ORCH_TELEGRAM", "ORCH_WORKER", "TELEGRAM_STATE_DIR", "CLAUDECODE", "CLAUDE_PROJECT_DIR",
+          "CLAUDE_CODE_ENTRYPOINT", "ORCH_SESSION_ID"):
+    os.environ.pop(k, None)
+loader = importlib.machinery.SourceFileLoader("telegram_orch", orch)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(m)
+KEY = m.telegram_project()[0]
+SF = Path(home) / "telegram_state.json"
+
+
+def report(cond, name):
+    print(("ok|" if cond else "bad|") + name, flush=True)
+
+
+def requests():
+    try:
+        return [json.loads(l) for l in open(log, encoding="utf-8")]
+    except OSError:
+        return []
+
+
+def clear_log():
+    open(log, "w").close()
+
+
+def set_answers(d):
+    json.dump(d, open(answers, "w", encoding="utf-8"))
+
+
+def state():
+    return json.loads(SF.read_text(encoding="utf-8")) if SF.exists() else {}
+
+
+def outbox():
+    return state().get("outbox", [])
+
+
+def edit_state(fn):
+    s = state()
+    s.setdefault("outbox", [])
+    fn(s)
+    SF.write_text(json.dumps(s), encoding="utf-8")
+
+
+def clear_outbox():
+    edit_state(lambda s: s.update(outbox=[]))
+
+
+def settings(**fields):
+    p = Path(home) / "telegram.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    e = d["projects"][KEY]
+    for k, v in fields.items():
+        if v is None:
+            e.pop(k, None)
+        else:
+            e[k] = v
+    p.write_text(json.dumps(d), encoding="utf-8")
+
+
+# the hooks' own events are stubbed (a test sets the ones it needs): an earlier section may leave a one-time
+# announcement (a Codex mode change, say) that would otherwise land in whichever check runs first
+QUIET = {"budget_event": lambda sid, announce=True: None, "codex_event": lambda sid, announce=True: None,
+         "watch_event": lambda sid, ev: None, "spend_event": lambda announce=True: [],
+         "fallback_event": lambda announce=True: []}
+
+
+def hook(event, payload, env=None, patches=None):
+    spawns = []
+    patches = dict(QUIET, **(patches or {}))
+
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            spawns.append(list(args))
+    saved = {k: os.environ.get(k) for k in (env or {})}
+    for k, v in (env or {}).items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    sys.stdin = io.StringIO(json.dumps(payload))
+    out = io.StringIO()
+    try:
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(subprocess, "Popen", FakePopen))
+            for name, fn in patches.items():
+                stack.enter_context(mock.patch.object(m, name, fn))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            rc = m.cmd_hook(SimpleNamespace(event=event, throttle=60))
+    finally:
+        sys.stdin = sys.__stdin__
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return rc, out.getvalue(), spawns
+
+
+def stop(msg="Done: the tests pass.", sid="s-tg", **kw):
+    return hook("stop", {"session_id": sid, "last_assistant_message": msg, "transcript_path": ""}, **kw)
+
+
+def kinds():
+    return [e["kind"] for e in outbox()]
+
+
+# ── Stop: the digest and one flusher
+clear_outbox()
+rc, out, sp = stop()
+ob = outbox()
+report(rc == 0 and out == "" and kinds() == ["digest", "pinned"] and ob[0]["text"] == "Done: the tests pass.",
+       "stop: the digest and the pinned status are queued, the hook prints nothing")
+report(len(sp) == 1 and sp[0][-3:] == ["telegram", "flush", "--quiet"], "stop: one detached flusher is started")
+report(all(token not in json.dumps(e) for e in ob) and "token" not in json.dumps(ob), "the outbox holds no token")
+rc, out, sp = stop("Second turn.")
+report(kinds() == ["digest", "pinned", "digest"], "a second stop adds its digest; the pinned status stays one entry")
+
+# a reply through the channel's tool: that turn's digest is skipped, the next one is not
+clear_outbox()
+rc, out, sp = hook("post-tool", {"session_id": "s-tg", "tool_name": "mcp__plugin_telegram_telegram__reply",
+                                 "tool_input": {"chat_id": "4242", "text": "hi"}, "tool_response": "sent"})
+report(rc == 0 and out == "" and sp == [] and outbox() == [], "post-tool: a reply call is recorded, nothing queued")
+stop()
+report(kinds() == ["pinned"], "stop after a reply call: no digest")
+stop()
+report(kinds() == ["pinned", "digest"], "the next stop has its digest again (the mark was consumed)")
+clear_outbox()
+hook("post-tool", {"session_id": "s-other", "tool_name": "mcp__plugin_telegram_telegram__reply"})
+stop()
+report("digest" in kinds(), "another session's reply call does not skip this session's digest")
+
+# digest_max
+clear_outbox()
+settings(digest_max=200)
+stop("z" * 1000)
+d = [e for e in outbox() if e["kind"] == "digest"][0]["text"]
+report(len(d) <= 200 and d.endswith("… (the rest is in the terminal)"), "the digest is cut to digest_max")
+clear_outbox()
+stop("z" * 160 + token + "z" * 800)          # the token straddles the cut
+d = [e for e in outbox() if e["kind"] == "digest"][0]["text"]
+report(not any(c.isdigit() for c in d) and d.startswith("z" * 160 + "…"),
+       "the digest is masked before it is cut: no part of a secret across the cut is queued")
+settings(digest_max=None, digest=False)
+clear_outbox()
+stop()
+report(kinds() == ["pinned"], "digest=off: no digest")
+settings(digest=None)
+
+# off for the project, not configured, sending off: nothing queued, no flusher
+clear_outbox()
+settings(enabled=False)
+rc, out, sp = stop()
+report(rc == 0 and out == "" and outbox() == [] and sp == [], "Telegram off for the project: nothing queued")
+settings(enabled=True)
+rc, out, sp = stop(env={"ORCH_PROJECT_DIR": other})
+report(outbox() == [] and sp == [], "a project without settings: nothing queued")
+rc, out, sp = stop(env={"ORCH_TELEGRAM": "off"})
+report(outbox() == [] and sp == [], "ORCH_TELEGRAM=off: nothing queued")
+
+# a flusher already running: queued, no second one
+locker = subprocess.Popen([sys.executable, "-c", r'''
+import os, sys, time
+f = open(sys.argv[1], "a+b"); f.seek(0, 2)
+if f.tell() == 0:
+    f.write(b"\0"); f.flush()
+if os.name == "nt":
+    import msvcrt; f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl; fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("locked", flush=True)
+time.sleep(60)
+''', str(m.TELEGRAM_FLUSH_LOCK)], stdout=subprocess.PIPE)
+try:
+    locker.stdout.readline()
+    rc, out, sp = stop()
+    report(kinds() == ["digest", "pinned"] and sp == [], "a running flusher: the entry is queued, no second flusher")
+    report(m.telegram_flush() is None, "a second flusher exits at once while one runs")
+finally:
+    locker.kill()
+    locker.wait()
+
+# ── the flusher against the fake Bot API
+clear_log()
+with mock.patch.object(m, "telegram_status_text", lambda where, sid=None, transcript=None: "STATUS-A"):
+    r = m.telegram_flush()
+reqs = requests()
+report(r is not None and [q["method"] for q in reqs] == ["sendMessage", "sendMessage", "pinChatMessage"],
+       "flush: the digest, then the pinned status is sent and pinned")
+report(reqs[0]["body"]["text"] == "proj: Done: the tests pass." and reqs[0]["body"]["chat_id"] == "4242"
+       and "parse_mode" not in reqs[0]["body"], "flush: the digest's text, chat and plain text")
+report(reqs[1]["body"]["text"] == "proj: STATUS-A" and reqs[1]["body"].get("disable_notification") is True
+       and reqs[2]["body"]["chat_id"] == "4242" and reqs[2]["body"]["disable_notification"] is True,
+       "flush: the status message is silent and pinned without a notification")
+pinned = state()["projects"][KEY]["pinned"]
+report(outbox() == [] and pinned["id"] == reqs[2]["body"]["message_id"] and state()["projects"][KEY]["last"]["ok"],
+       "flush: the outbox is empty, the pinned message's ID and the result are recorded")
+
+# the status line under the digest
+settings(status="line")
+clear_outbox(); clear_log()
+stop("Turn with a line.")
+with mock.patch.object(m, "telegram_claude_line", lambda where: "Claude · 5h 12% until 18:00"):
+    m.telegram_flush()
+reqs = requests()
+report(len(reqs) == 1 and reqs[0]["body"]["text"] == "proj: Turn with a line.\n\nClaude · 5h 12% until 18:00",
+       "status=line: one compact status line under the digest, no pinned status")
+settings(status=None)
+
+# waiting: a question dialog, a permission prompt (auto: only without the channel), an idle session
+clear_outbox()
+q = {"questions": [{"question": "Which database?", "header": "DB", "multiSelect": False,
+                    "options": [{"label": "Postgres", "description": "x"}, {"label": "SQLite", "description": "y"}]}]}
+rc, out, sp = hook("pre-tool", {"session_id": "s-tg", "tool_name": "AskUserQuestion", "tool_input": q})
+w = outbox()
+report(rc == 0 and out == "" and len(w) == 1 and w[0]["kind"] == "waiting" and "Which database?" in w[0]["text"]
+       and "Postgres" in w[0]["text"] and "SQLite" in w[0]["text"] and "Answer in the terminal" in w[0]["text"]
+       and len(sp) == 1, "pre-tool AskUserQuestion: the question and its options are queued, the hook is silent")
+clear_outbox()
+hook("pre-tool", {"session_id": "s-tg", "tool_name": "Bash", "tool_input": {"command": "ls"}})
+report(outbox() == [], "pre-tool for another tool: nothing")
+perm = {"session_id": "s-tg", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}
+rc, out, sp = hook("notification", perm)
+report(rc == 0 and out == "" and [e["text"] for e in outbox()] == ["🔐 Claude needs your permission to use Bash\nAnswer in the terminal."],
+       "waiting=auto without the channel: a permission prompt is queued")
+clear_outbox()
+hook("notification", perm, env={"TELEGRAM_STATE_DIR": other})
+report(outbox() == [], "waiting=auto with TELEGRAM_STATE_DIR: the channel relays permission prompts, nothing queued")
+idle = {"session_id": "s-idle", "notification_type": "idle_prompt", "message": "Claude is waiting for your input"}
+hook("notification", idle)
+report(outbox() == [], "waiting=auto: an idle prompt is not sent")
+settings(waiting="idle")
+hook("notification", idle)
+report([e["kind"] for e in outbox()] == ["waiting"] and "waiting for your input" in outbox()[0]["text"],
+       "waiting=idle: an idle prompt is queued")
+clear_outbox()
+hook("notification", perm)
+report(outbox() == [], "waiting=idle: a permission prompt is not")
+act = Path(home) / "activity" / "s-idle.jsonl"
+report(not act.exists() or "idle_prompt" not in act.read_text(encoding="utf-8"),
+       "an idle prompt leaves no activity line")
+settings(waiting="none")
+hook("pre-tool", {"session_id": "s-tg", "tool_name": "AskUserQuestion", "tool_input": q})
+report(outbox() == [], "waiting=none: no question is sent")
+settings(waiting=None)
+
+# changes: the strings the hook already has, queued once, never computed again
+calls = []
+
+
+def budget_once(sid, announce=True):
+    calls.append(sid)
+    return "💡 Claude: test budget change" if announce else None
+
+
+question = "⚠ Lanewise: the 5-hour window may run out before it resets. Ask the user (one question with these options)"
+patches = {"budget_event": budget_once, "watch_event": lambda sid, ev: question}
+clear_outbox()
+rc, out_on, sp = hook("user-prompt", {"session_id": "s-tg", "prompt": "go"}, patches=patches)
+ch = [e for e in outbox() if e["kind"] == "change"]
+report(len(calls) == 1, "user-prompt: the budget event is computed once")
+report(len(ch) == 1 and "💡 Claude: test budget change" in ch[0]["text"] and question in ch[0]["text"]
+       and "answer in the session." in ch[0]["text"] and "pinned" in kinds(),
+       "user-prompt: the events become one change entry, with the pinned status; the question says where to answer")
+clear_outbox()
+rc, out_off, sp = hook("user-prompt", {"session_id": "s-tg", "prompt": "go"}, patches=patches,
+                       env={"ORCH_TELEGRAM": "off"})
+report(out_on == out_off and "test budget change" in out_on and outbox() == [],
+       "user-prompt: the hook's own output is the same with Telegram on and off")
+rc, out, sp = hook("user-prompt", {"session_id": "s-tg"}, patches=patches, env={"TELEGRAM_STATE_DIR": other})
+report("answer in the session or in this chat." in [e for e in outbox() if e["kind"] == "change"][0]["text"],
+       "with the channel configured the question may be answered in the chat")
+clear_outbox()
+pause = "⏸ Lanewise: this session is paused until 18:00 (the limit). Finish nothing new"
+hook("user-prompt", {"session_id": "s-tg"}, patches={"watch_event": lambda sid, ev: pause})
+report(kinds() == ["pinned"], "the pause reminder repeated at each prompt is no message: it refreshes the pinned status")
+clear_outbox()
+calls[:] = []
+notice = "Lanewise activity: background task b1 counts as work"
+rc, out, sp = hook("post-tool", {"session_id": "s-tg", "tool_name": "Bash"},
+                   patches={"budget_event": budget_once, "activity_record": lambda e, d, s: notice})
+ch = [e for e in outbox() if e["kind"] == "change"]
+report(len(calls) == 1 and notice in out and len(ch) == 1 and "test budget change" in ch[0]["text"]
+       and notice not in ch[0]["text"], "post-tool: the change is queued once, without the activity notice")
+settings(status="pinned")
+clear_outbox()
+hook("user-prompt", {"session_id": "s-tg"}, patches=patches)
+report(kinds() == ["pinned"], "status without change: only the pinned status follows a change")
+settings(status=None)
+
+# ── the pinned status: throttled, edited, unchanged, gone, not modified
+def flush_with(text):
+    with mock.patch.object(m, "telegram_status_text", lambda where, sid=None, transcript=None: text):
+        return m.telegram_flush()
+
+
+def backdate_pinned(minutes=10):
+    def fn(s):
+        s["projects"][KEY]["pinned"]["at"] = (dt.datetime.now().astimezone() - dt.timedelta(minutes=minutes)).isoformat()
+    edit_state(fn)
+
+
+settings(status="pinned", digest=False)
+clear_outbox(); clear_log()
+backdate_pinned(0)          # the last pin is now, however long the checks above took
+rc, out, sp = stop()
+report(kinds() == ["pinned"] and sp == [], "a pinned status within pinned_min starts no flusher")
+r = flush_with("STATUS-B")
+report(requests() == [] and kinds() == ["pinned"] and r["waiting"] == 1,
+       "a changed status within pinned_min is not sent yet and stays queued")
+backdate_pinned()
+r = flush_with("STATUS-B")
+reqs = requests()
+report([q["method"] for q in reqs] == ["editMessageText"] and reqs[0]["body"]["message_id"] == pinned["id"]
+       and reqs[0]["body"]["text"] == "proj: STATUS-B" and outbox() == [],
+       "a later flush edits the pinned message in place")
+backdate_pinned()
+clear_log()
+stop()
+flush_with("STATUS-B")
+report(requests() == [] and outbox() == [], "an unchanged status makes no call")
+backdate_pinned()
+clear_log()
+set_answers({"editMessageText": [{"status": 400, "description": "Bad Request: message to edit not found"}]})
+stop()
+flush_with("STATUS-C")
+reqs = requests()
+new_id = state()["projects"][KEY]["pinned"]["id"]
+report([q["method"] for q in reqs] == ["editMessageText", "sendMessage", "pinChatMessage"] and new_id != pinned["id"]
+       and reqs[2]["body"]["message_id"] == new_id, "a pinned message that is gone: a new one is sent and pinned")
+backdate_pinned()
+clear_log()
+set_answers({"editMessageText": [{"status": 400, "description": "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"}]})
+stop()
+flush_with("STATUS-D")
+reqs = requests()
+report([q["method"] for q in reqs] == ["editMessageText"] and outbox() == []
+       and state()["projects"][KEY]["last"]["ok"], "\"message is not modified\" counts as success")
+settings(status=None, digest=None)
+
+# ── failures: scrubbed, retried, dropped
+set_answers({"sendMessage": [{"status": 400, "description": "Bad Request: chat not found for bot{token}"}]})
+clear_outbox(); clear_log()
+settings(status="none")
+stop()
+r = m.telegram_flush()
+ob = outbox()
+err = state()["projects"][KEY]["last_error"]["message"]
+report(r["failed"] == 1 and len(ob) == 1 and ob[0]["attempts"] == 1 and "chat not found" in err
+       and token not in SF.read_text(encoding="utf-8"), "a failed send stays queued; its error is kept without the token")
+r = m.telegram_flush()
+report(r["sent"] == 1 and outbox() == [] and "last_error" not in state()["projects"][KEY],
+       "the next flush retries it, and its success clears the old error")
+saved_url = os.environ["ORCH_TELEGRAM_API"]
+os.environ["ORCH_TELEGRAM_API"] = "no-scheme.invalid"
+try:
+    m.telegram_call(token, "getMe", {})
+    msg = "no error"
+except m.TelegramError as ex:
+    msg = str(ex)
+except Exception as ex:
+    msg = "raised %s: %s" % (type(ex).__name__, ex)
+os.environ["ORCH_TELEGRAM_API"] = saved_url
+report(msg.startswith("the Telegram API address is not a usable URL") and token not in msg,
+       "a malformed API address: a Telegram error that never carries the token")
+set_answers({"sendMessage": [{"status": 500, "description": "Internal"}] * 5})
+stop()
+for i in range(4):
+    m.telegram_flush()
+report(len(outbox()) == 1 and outbox()[0]["attempts"] == 4, "four failures: still queued")
+m.telegram_flush()
+report(outbox() == [] and "dropped after 5 attempts" in state()["projects"][KEY]["last_error"]["message"],
+       "the fifth failure drops it and keeps the error")
+set_answers({})
+clear_log()
+stop()
+edit_state(lambda s: s["outbox"][0].update(t=(dt.datetime.now().astimezone() - dt.timedelta(hours=2)).isoformat()))
+m.telegram_flush()
+report(requests() == [] and outbox() == [] and "not sent within an hour" in state()["projects"][KEY]["last_error"]["message"],
+       "an entry older than an hour is dropped unsent")
+stop()
+settings(enabled=False)
+m.telegram_flush()
+report(requests() == [] and outbox() == [], "a project turned off: its queued entries are dropped unsent")
+settings(enabled=True)
+stop()
+settings(key="TG_NOT_SET_ANYWHERE")
+m.telegram_flush()
+report(requests() == [] and outbox() == [] and "TG_NOT_SET_ANYWHERE" in state()["projects"][KEY]["last_error"]["message"],
+       "a missing token variable drops the entries and says which variable")
+settings(key="TG_TOKEN_A")
+SF.write_text("{not json", encoding="utf-8")
+with contextlib.redirect_stderr(io.StringIO()):
+    s = m.telegram_state()
+report(s["outbox"] == [] and Path(str(SF) + ".corrupt").exists(),
+       "a corrupt outbox file is kept aside as .corrupt and the outbox starts empty")
+stop()
+os.environ["ORCH_TELEGRAM"] = "off"
+r = m.telegram_flush()
+os.environ.pop("ORCH_TELEGRAM")
+report(r.get("off") and requests() == [] and len(outbox()) == 1, "ORCH_TELEGRAM=off: the flusher sends nothing")
+m.telegram_flush()
+clear_outbox()
+settings(status=None)
+
+# ── bot pollers, with the process lister replaced
+procs = [(10, 1, "/usr/lib/systemd"), (500, 10, "claude"),
+         (600, 500, "bun run --cwd /home/me/.claude/plugins/cache/claude-plugins-official/telegram/0.0.7 --shell=bun --silent start"),
+         (601, 600, "bun server.ts"),
+         (700, 650, "/home/me/.bun/bin/bun server.ts"),
+         (800, 500, "bun run --cwd /home/me/.claude/plugins/cache/claude-plugins-official/discord/0.0.1 start"),
+         (801, 800, "bun server.ts"),
+         (900, 899, "node /srv/app/server.ts")]
+with mock.patch.object(m, "telegram_process_list", lambda: procs):
+    found, error = m.telegram_pollers(601)
+    lines = "\n".join(m.telegram_poller_lines(found, error))
+by = {p["pid"]: p for p in found or []}
+report(error is None and sorted(by) == [601, 700], "pollers: the telegram server.ts processes, not discord's or another server")
+report(by[601]["parent_alive"] and by[601]["bot_pid"] and "PID 601 — parent 600 running · this project's bot.pid" in lines,
+       "pollers: a live parent and the bot.pid match")
+report(not by[700]["parent_alive"] and "PID 700 — parent 650 gone" in lines and "probably left by a closed session" in lines
+       and (("taskkill /PID 700 /F" if m.IS_WINDOWS else "kill 700") in lines), "pollers: a parent gone names the poller and how to stop it")
+
+
+def broken():
+    raise RuntimeError("no ps here")
+
+
+with mock.patch.object(m, "telegram_process_list", broken):
+    found, error = m.telegram_pollers(None)
+    lines = m.telegram_poller_lines(found, error)
+report(found is None and "cannot list the processes (no ps here)" in lines[1], "pollers: a failing lister is a line, not a crash")
+with mock.patch.object(m, "telegram_process_list", broken):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = m.cmd_telegram(SimpleNamespace(action="status", dir=proj, json=False, channel_dir=None))
+report(rc == 0 and "cannot list the processes" in out.getvalue(), "status survives a failing lister")
+print("end|")
+TELEGRAM_TEST
+)
+_tg_rc=$?
+grep -q '^end|' <<< "$TG_OUT" && [[ $_tg_rc -eq 0 ]] && ok "the hook and flusher checks all ran" \
+  || { bad "the hook and flusher checks stopped early (rc=$_tg_rc)"; echo "$TG_OUT" | tail -20; }
+while IFS='|' read -r _kind _name; do
+  [[ -n "$_kind" && "$_kind" != end ]] || continue
+  [[ "$_kind" == ok ]] && ok "$_name" || bad "$_name"
+done <<< "$TG_OUT"
+
+# ── SessionStart: another live session on the same bot
+tg_ss() { printf '{"session_id":"%s"}' "$1" | ORCH_HOME="$TH" ORCH_PROJECT_DIR="$TP" TELEGRAM_STATE_DIR="$2" $ORCH hook session-start; }
+out=$(tg_ss tg-s1 "$TCH1"); lacks "$out" "another live session" "SessionStart: one session on a bot, no warning"
+out=$(tg_ss tg-s2 "$TCH1")
+contains "$out" "⚠ Telegram: another live session uses this project's bot (tg-chan-1); one bot serves one session" \
+  "SessionStart: a second live session on the same bot is warned"
+out=$(tg_ss tg-s3 "$TCH2"); lacks "$out" "another live session" "SessionStart: a session on another bot, no warning"
+out=$(printf '{"session_id":"tg-s4"}' | ORCH_HOME="$TH" ORCH_PROJECT_DIR="$TP" $ORCH hook session-start)
+lacks "$out" "Telegram" "SessionStart: a session without the channel plugin, no warning"
+
+tg_stop
+leaks=$(grep -rlE "AAfakeSelf|BBfakeSelf" "$TGH" 2>/dev/null | grep -v "secrets.env$")
+[[ -z "$leaks" ]] && ok "no token in any file under the home except secrets.env" || bad "a token is stored in: $leaks"

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.48.0
+
+**Telegram: what needs you, on the phone.** Anthropic's Telegram channel plugin brings the chat into a Claude Code
+session; Lanewise adds its own outbound messages through the same bot or another, so a session that needs you says so
+where you will see it. **Off by default**, per project, set up with `orch telegram setup`; with it off Lanewise sends
+nothing. Lanewise contacts `api.telegram.org` only when you have turned it on, and `ORCH_TELEGRAM=off` turns every
+send and every queue off. Details: `orch guide telegram`.
+
+- **A turn digest that does not depend on the model.** The Stop hook queues Claude Code's own `last_assistant_message`
+  and a detached process sends it, so the hook never waits on the network; a turn that already called the channel
+  plugin's `reply` tool is skipped. The digest is cut to `digest_max` characters (3500 by default).
+- **"The session waits for you".** A question dialog (with its option labels), a permission prompt and an idle
+  session are queued from the PreToolUse and Notification hooks. With `waiting=auto` (the default) a permission
+  prompt is left to the channel plugin where it is configured, since it relays one itself with buttons; the modes are
+  chosen with a comma list.
+- **The status in the chat.** The `status` modes (default `change,pinned`):
+  - `line`: one compact Claude status line under each digest;
+  - `change`: a message when the hooks detect a change (budget or Codex mode, spend at 80% or 100%, the limit-watch
+    question, the end of a pause, a fallback move; a pause itself shows in the pinned status);
+  - `pinned`: a status message edited in place at most every `pinned_min` minutes (5 by default) and only on a
+    change, with the Claude, pause, Codex, session-token and spend lines the status line shows;
+  - `ask`: the status on request from the chat, `orch telegram send --status`.
+- **A second session on the same bot.** One Telegram bot serves one session; when another live session records the
+  same `TELEGRAM_STATE_DIR`, SessionStart says so in one line and points to `orch guide telegram`.
+- **A stale poller after a crash.** `orch telegram status` lists the processes running the channel plugin's
+  `server.ts`, tells whether their parent still runs and whether each is the project's `bot.pid`, and names the
+  command to stop a leftover one; `orch` never stops a process itself.
+- **The commands and their settings.** `orch telegram setup --key VAR [--chat ID] [--label TEXT]` turns it on and,
+  without `--chat`, takes the one user the channel plugin's `access.json` allows; `orch telegram set FIELD=VALUE …`
+  changes `key`, `chat`, `label` (default: the project folder's name), `digest`, `digest_max`, `waiting`, `status`
+  and `pinned_min`; `on|off|remove`, `status [--json]`, `test`, `send [--status] [TEXT…]`, and `flush` (the hooks'
+  detached sender). Settings live in `~/.lanewise/telegram.json` per project, the outbox in
+  `~/.lanewise/telegram_state.json`. The settings hold the **name** of the token variable (environment, then
+  `~/.lanewise/secrets.env`), never the token; every message carries the project label and has secrets masked, and
+  errors are scrubbed of the token. Executors (`ORCH_WORKER`) cannot send.
+
 ## 0.47.1
 
 - **What a wait waited for, with a monitor running.** An idle stretch while a background task ran was put down to the

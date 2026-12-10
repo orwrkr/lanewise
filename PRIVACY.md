@@ -7,8 +7,9 @@ account, no server, no telemetry and no analytics, and nothing about you or your
 
 - `~/.lanewise/`: your settings, executor profiles, API keys (`secrets.env`), spend limits, balances, each
   session's answer to the limit-watch question (`watch.json`), the usage log (which model did what, and how many
-  tokens it spent) and the daily totals: per day, project, provider, model and account the tokens and the estimated
-  cost, with the subscription limit points used and each day's first and last account balance, kept for two months.
+  tokens it spent), the daily totals: per day, project, provider, model and account the tokens and the estimated
+  cost, with the subscription limit points used and each day's first and last account balance, kept for two months,
+  and, when you turn the Telegram integration on, its per-project settings and the messages queued for it.
   `ORCH_USAGE_LOG=0` turns off both the usage log and the daily totals.
 - `~/.lanewise/activity/`: each session's activity record, from which `orch activity` reports when it worked and
   when it waited: the time and kind of each hook event, the names and durations of tool calls, the running
@@ -36,8 +37,17 @@ and `orch migrate` moves it to the new name.
   Anthropic. It uses your account or API key, under that provider's terms and privacy policy. Images the worker opens
   are sent like any file it reads, and a worker granted `--allow WebSearch` sends its search queries to the provider's
   server-side search (DeepSeek's). Claude subagents run inside your Claude Code session, like any subagent.
-- **One request of the plugin's own.** `orch` reads your DeepSeek account balance from DeepSeek
-  (`GET https://api.deepseek.com/user/balance`), with your DeepSeek key. `ORCH_BALANCE=off` turns it off.
+- **Two requests of the plugin's own, each turned off by its own switch.** `orch` reads your DeepSeek account balance
+  from DeepSeek (`GET https://api.deepseek.com/user/balance`), with your DeepSeek key; `ORCH_BALANCE=off` turns it off.
+  It also sends messages to Telegram (`POST https://api.telegram.org/bot<token>/<method>`), **only when you have
+  turned the Telegram integration on** for a project with `orch telegram setup` — **it is off by default**. What is
+  sent, to the chat you configured, is a digest of each turn, "the session waits for you" notices (a question
+  dialog, a permission prompt, an idle session), a message when the hooks detect a change, a pinned status message
+  kept up to date, and the test or status messages you ask for (`orch telegram test`, `orch telegram send`). Every
+  message carries the project label; secrets are masked before sending (the values in `secrets.env`, bot tokens and
+  `sk-…`-style keys); the bot token itself stays in `~/.lanewise/secrets.env`, and the plugin never prints or stores
+  it. `ORCH_TELEGRAM=off` turns every send and every queue off. **Telegram's chats with bots are not end-to-end
+  encrypted**: Telegram, and anyone who holds the bot's token or can open the chat, can read what is sent.
 - **Manual agents** (Antigravity and similar) receive nothing from the plugin. It writes task files into your
   project, and you hand them over yourself.
 
@@ -46,6 +56,7 @@ What those providers do with the data is governed by their own privacy policies:
 - Anthropic (Claude, and Claude Code itself): [anthropic.com/legal/privacy](https://www.anthropic.com/legal/privacy)
 - OpenAI (Codex): [openai.com/policies](https://openai.com/policies/), which lists the privacy policy for your region
 - DeepSeek: [DeepSeek Privacy Policy](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html)
+- Telegram (when you turn its integration on): [telegram.org/privacy](https://telegram.org/privacy)
 - Google (Antigravity, when you use it for a manual task): [policies.google.com/privacy](https://policies.google.com/privacy)
 
 The plugin README lists every case, with what triggers it:

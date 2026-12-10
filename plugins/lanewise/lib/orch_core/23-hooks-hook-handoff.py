@@ -35,7 +35,8 @@ def cmd_hook(a):
             os.environ["ORCH_PROJECT_DIR"] = data["cwd"]
         sid = data.get("session_id") or session_id()
         activity = activity_record(a.event, data, sid)     # first: Claude Code cancels a hook past its timeout
-        if a.event in ACTIVITY_ONLY_EVENTS + ACTIVITY_RETIRED_EVENTS:
+        telegram_hook(a.event, data, sid)     # early too: a digest or a waiting notice is queued, never sent here
+        if a.event in ACTIVITY_ONLY_EVENTS + ACTIVITY_RETIRED_EVENTS + TELEGRAM_ONLY_EVENTS:
             return 0
         if a.event == "session-end":
             forget(sid)               # no longer a Claude consumer
@@ -54,7 +55,9 @@ def cmd_hook(a):
         has_state = (project_dir() / state_dir_name()).exists()
         entrypoint = os.environ.get("CLAUDE_CODE_ENTRYPOINT") or ""
         if not entrypoint.startswith("sdk"):
-            heartbeat(sid)            # an active instance (for the budget's consumer count); a headless run doesn't count
+            # an active instance (for the budget's consumer count); a headless run doesn't count. With the channel
+            # plugin's state folder: a second session on the same bot is warned at its start
+            heartbeat(sid, telegram=telegram_channel_key())
         try:
             session_budget_hooks(project_dir())
         except Exception:             # a budget problem must not cost this hook its other work
@@ -80,6 +83,9 @@ def cmd_hook(a):
                     print(watch)
             except Exception:         # a watch problem must not cost the session's status
                 pass
+            shared_bot = quietly(telegram_session_warning, sid)
+            if shared_bot:
+                print(shared_bot)
             balance_start_refresh()     # a stale balance is fetched by a detached process, not awaited
             quietly(session_paid_via_note, sid, project_dir())
             daily_maintenance(sid)      # the daily totals: the limit samples and a crashed session's counters
@@ -97,6 +103,7 @@ def cmd_hook(a):
                 + (check_events(mark=True) if has_state else [])
             if events:
                 print("Lanewise — events since the last message:\n" + "\n".join(events))
+            telegram_changes(sid, events, watch, data.get("transcript_path"))     # the same strings, queued
             return 0
         if a.event == "post-tool":
             spending = spend_event()
@@ -112,6 +119,7 @@ def cmd_hook(a):
                 if time.time() - last >= a.throttle:
                     stamp.touch()
                     events += check_events(mark=True, fast=True)
+            telegram_changes(sid, [e for e in events if e is not activity], watch, data.get("transcript_path"))
             if events:
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PostToolUse",

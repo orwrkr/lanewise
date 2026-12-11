@@ -528,10 +528,10 @@ the session answers through the plugin's `reply` tool. Lanewise adds its own out
 or another one, so a session that needs you can say so where you will see it. It is **off by default**, per project,
 and contacts Telegram only once you turn it on with `orch telegram setup`:
 
-- a **turn digest** at the end of each turn, from Claude Code's own last message — skipped when the turn already
+- a **turn digest** at the end of each turn, formatted from Claude Code's last message — skipped when the turn already
   answered in the chat;
-- **"the session waits for you"**: a question dialog, a permission prompt (unless the channel plugin relays it
-  itself) or an idle session;
+- **"the session waits for you"**: a question dialog, a permission prompt (unless the session runs the channel,
+  whose plugin relays it with buttons) or an idle session;
 - a message on each **change** the hooks detect: the budget or Codex mode, spend thresholds, the limit-watch
   question, the end of a pause, a fallback move;
 - a **pinned status** message, edited in place at most every few minutes and only on a change, with the Claude,

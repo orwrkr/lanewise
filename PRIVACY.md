@@ -5,6 +5,8 @@ account, no server, no telemetry and no analytics, and nothing about you or your
 
 ## What stays on your computer
 
+- With Telegram on, the hooks read the launch command of the Claude Code process (`CLAUDE_PID`) to see whether it
+  runs the Telegram channel, and nothing else of that process; it is neither stored nor sent.
 - `~/.lanewise/`: your settings, executor profiles, API keys (`secrets.env`), spend limits, balances, each
   session's answer to the limit-watch question (`watch.json`), the usage log (which model did what, and how many
   tokens it spent), the daily totals: per day, project, provider, model and account the tokens and the estimated

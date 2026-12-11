@@ -17,7 +17,7 @@ project** (files under `~/.lanewise/`). Personal data never goes into a reposito
 | Profile for a directory above it | `orch profile use <provider> <profile> --path /path/to/dir` | same file |
 | This project's own spend limit / mode | `orch spend limit <scope> N --project` | `~/.lanewise/spend_limits.json`, keyed by path |
 | Claude key profile's `apiKeyHelper` | written by `orch profile use claude <key-profile>` | `.claude/settings.local.json`, git-excluded |
-| Telegram messages (off by default) | `orch telegram setup --key VAR` / `orch telegram set FIELD=VALUE` | `~/.lanewise/telegram.json`, keyed by path |
+| Telegram messages (off by default) | `orch telegram setup [--key VAR]` / `orch telegram set FIELD=VALUE` | `~/.lanewise/telegram.json`, keyed by path |
 
 **Every project (personal, under `~/.lanewise/`):**
 

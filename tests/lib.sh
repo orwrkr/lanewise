@@ -37,6 +37,7 @@ unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_MODEL 
 export ORCH_BALANCE=off     # no check reaches a real provider for a balance; the balance section turns it on against a local server
 export ORCH_TELEGRAM=off    # no check sends to Telegram; the telegram section turns it on against a local server
 unset ORCH_TELEGRAM_API TELEGRAM_STATE_DIR    # nor reads this machine's channel plugin state
+unset CLAUDE_PID    # nor the launch flags of the Claude Code session running the tests
 export CODEX_HOME; CODEX_HOME="$(native "$T/no-codex")"     # the status line must never read the real ~/.codex here
 pass=0; fail=0
 last_check=$SECONDS

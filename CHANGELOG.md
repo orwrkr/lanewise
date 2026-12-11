@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.49.2
+
+- **A message that fails on a network fault is retried by the waiting flusher.** It retries with increasing delays,
+  without waiting for another hook, and drops permanent Telegram refusals at once.
+- **A session started without `--channels` gets its permission prompts on the phone.** Lanewise took
+  `TELEGRAM_STATE_DIR` for "the channel runs here", but the project's settings give it to every session, so such a
+  session's prompts reached neither the plugin nor Lanewise. It now reads the launch command of the Claude Code
+  process (`CLAUDE_PID`); `orch telegram status` says whether the channel runs in this session, and the limit-watch
+  question offers the chat only when it does. `orch guide telegram` now says when to start with the flag, that
+  further sessions of a project belong in worktrees (in the project folder each one takes the bot), and how a
+  project already on the channel plugin adds Lanewise.
+- **A pinned status held back by `pinned_min` no longer waits for the next hook.** The hooks start
+  `orch telegram flush --wait`, which stays until the update is due, checking for new messages every 5 seconds;
+  before, a session that went quiet left the status stale for hours.
+- **Telegram messages are formatted.** The digest and the notices turn the session's Markdown into Telegram's own
+  formatting (bold, italics, code, links, tables as monospace) instead of showing `**` and backticks; if Telegram
+  refuses it, the plain text goes instead. The pinned status stays plain.
+
 ## 0.49.1
 
 - **The pinned Telegram status no longer sinks far up the chat.** Once the pinned message is a day old, the next

@@ -249,6 +249,7 @@ def build_parser():
     x.add_argument("text", nargs="*", metavar="TEXT")
     x = ts.add_parser("flush", help="send the queued messages (what the hooks start, detached)")
     x.add_argument("--quiet", action="store_true", help="print nothing, always exit 0")
+    x.add_argument("--wait", action="store_true", help="wait for throttled pinned updates")
     for x in ts.choices.values():
         x.add_argument("--dir", metavar="PATH", help="another project (default: the current one)")
     tg.set_defaults(fn=cmd_telegram)

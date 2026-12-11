@@ -58,6 +58,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             status = a.get("status", 400)
             out = {"ok": False, "error_code": status, "description": a.get("description", "").replace("{token}", token)}
+            if "parameters" in a:
+                out["parameters"] = a["parameters"]
         data = json.dumps(out).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -143,7 +145,8 @@ out=$(tg set digest_max= waiting= status= pinned_min=); out=$(tg status)
 contains "$out" "digest: on, up to 3500 characters" "set: an empty value restores the default"
 contains "$out" "waiting: auto → question, permission" "status: auto waits for questions and permission prompts without the channel"
 out=$(TELEGRAM_STATE_DIR="$TCH1" tg status)
-contains "$out" "waiting: auto → question ·" "status: auto leaves permission prompts to the channel plugin when it is configured"
+contains "$out" "waiting: auto → question, permission" "status: the state directory alone does not establish a live channel"
+contains "$out" "Channel in this session:" "status: reports whether the channel runs here"
 contains "$out" "TELEGRAM_STATE_DIR=" "status: names the channel plugin's state folder"
 contains "$out" "policy allowlist, 1 allowed" "status: the channel's policy and allowlist count"
 contains "$out" "Bot pollers" "status: lists the bot pollers (a real process list here: it must not crash)"
@@ -151,7 +154,7 @@ contains "$out" "status: change,pinned → change, pinned (pinned at most every 
 out=$(tg off); out=$(tg status); contains "$out" ": off" "off turns the messages off"
 out=$(tg on); out=$(tg status); contains "$out" ": on" "on turns them back on"
 out=$(tg status --json); rc=$?
-$PY -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["enabled"] and d["key_variable"] == "TG_TOKEN_A" and d["key_found"] == "secrets.env" and d["chat"] == "4242" and d["label"] == "proj", d' "$out" \
+$PY -c 'import json, sys; d = json.loads(sys.argv[1]); assert "channel_live" in d and d["enabled"] and d["key_variable"] == "TG_TOKEN_A" and d["key_found"] == "secrets.env" and d["chat"] == "4242" and d["label"] == "proj", d' "$out" \
   && ok "status --json: settings, the variable and where it is found" || bad "status --json: $out"
 lacks "$out" "AAfakeSelf" "status --json holds no token"
 lacks "$(tg status)" "AAfakeSelf" "status holds no token"
@@ -175,10 +178,13 @@ expect_rc 1 $rc "ORCH_TELEGRAM=off: test sends nothing"
 out=$(tg test); rc=$?
 expect_rc 0 $rc "test sends one message"
 [[ "$(tg_last 'r["method"], r["body"]["chat_id"], r["body"]["text"].startswith("proj: "), r["body"].get("parse_mode"), r["body"]["link_preview_options"], r["ua"]')" \
-   == "('sendMessage', '4242', True, None, {'is_disabled': True}, 'orch')" ]] \
-  && ok "sendMessage: the chat, the label prefix, plain text, no link previews, User-Agent orch" \
+   == "('sendMessage', '4242', True, 'HTML', {'is_disabled': True}, 'orch')" ]] \
+  && ok "sendMessage: the chat, the label prefix, HTML, no link previews, User-Agent orch" \
   || bad "sendMessage body: $(tail -1 "$T/tg.log")"
 [[ "$(tg_last 'r["token"] == "'"$TG_TOK"'"')" == "True" ]] && ok "the token from secrets.env is the one used" || bad "wrong token used"
+out=$(tg send '**bold**'); rc=$?
+[[ $rc -eq 0 && "$(tg_last 'r["body"]["text"], r["body"].get("parse_mode")')" == "('proj: <b>bold</b>', 'HTML')" ]] \
+  && ok "send converts Markdown to HTML" || bad "send HTML: $(tail -1 "$T/tg.log")"
 long=$($PY -c 'print("y" * 5000)')
 out=$(tg send "$long"); rc=$?
 expect_rc 0 $rc "send of a long text"
@@ -239,6 +245,41 @@ SF = Path(home) / "telegram_state.json"
 
 def report(cond, name):
     print(("ok|" if cond else "bad|") + name, flush=True)
+
+
+report("python" in " ".join(m.telegram_claude_cmdline(os.getpid()) or []).lower(), "real process command line")
+for source, expected in [
+    ("**b** *i* ~~s~~", "<b>b</b> <i>i</i> <s>s</s>"),
+    ("`**not bold** <tag>`", "<code>**not bold** &lt;tag&gt;</code>"),
+    ("```python\na < b & c\n```", '<pre><code class="language-python">a &lt; b &amp; c\n</code></pre>'),
+    ("```\nx & y", "<pre>x &amp; y</pre>"),
+    ("# Heading\n  - one\n* two", "<b>Heading</b>\n  • one\n• two"),
+    ('[site](https://example.org/a?x=1&y="z") [local](ftp://example.org)',
+     '<a href="https://example.org/a?x=1&amp;y=&quot;z&quot;">site</a> [local](ftp://example.org)'),
+    ("| A | B |\n|---|---|\n| x | y |", "<pre>| A | B |\n|---|---|\n| x | y |</pre>"),
+    ("snake_case_name __init__ a < b && c > d ** …", "snake_case_name __init__ a &lt; b &amp;&amp; c &gt; d ** …"),
+    ("word*part*word * x* *x *", "word*part*word * x* *x *"),
+]:
+    report(m.telegram_html(source) == expected, "HTML converter: %s" % source.splitlines()[0])
+cases = [(["--channels", "plugin:telegram@claude-plugins-official"], True),
+         (["--channels=plugin:telegram@x"], True),
+         (["--channels", "plugin:discord@x,plugin:telegram@y"], True),
+         (["--channels", "plugin:discord@x", "--resume", "abc"], False),
+         (["--resume", "abc"], False),
+         (["--dangerously-load-development-channels", "plugin:telegram@x"], True), (None, None)]
+with mock.patch.dict(os.environ, {"CLAUDE_PID": "123", "TELEGRAM_STATE_DIR": other}):
+    for args, expected in cases:
+        m.TELEGRAM_CHANNEL_LIVE = m.TELEGRAM_CHANNEL_UNSET
+        with mock.patch.object(m, "telegram_claude_cmdline", return_value=args):
+            report(m.telegram_channel_live() is expected, "channel launch flags: %s" % args)
+    for live in (True, False, None):
+        with mock.patch.object(m, "telegram_channel_live", return_value=live):
+            report(m.telegram_waiting_modes({"waiting": "auto"}) ==
+                   (["question"] if live is True else ["question", "permission"]), "auto waiting: %s" % live)
+with mock.patch.dict(os.environ, {}, clear=True):
+    m.TELEGRAM_CHANNEL_LIVE = m.TELEGRAM_CHANNEL_UNSET
+    report(m.telegram_channel_live() is None, "channel unknown without CLAUDE_PID")
+m.TELEGRAM_CHANNEL_LIVE = m.TELEGRAM_CHANNEL_UNSET
 
 
 def requests():
@@ -340,7 +381,7 @@ rc, out, sp = stop()
 ob = outbox()
 report(rc == 0 and out == "" and kinds() == ["digest", "pinned"] and ob[0]["text"] == "Done: the tests pass.",
        "stop: the digest and the pinned status are queued, the hook prints nothing")
-report(len(sp) == 1 and sp[0][-3:] == ["telegram", "flush", "--quiet"], "stop: one detached flusher is started")
+report(len(sp) == 1 and sp[0][-4:] == ["telegram", "flush", "--quiet", "--wait"], "stop: one detached waiting flusher is started")
 report(all(token not in json.dumps(e) for e in ob) and "token" not in json.dumps(ob), "the outbox holds no token")
 rc, out, sp = stop("Second turn.")
 report(kinds() == ["digest", "pinned", "digest"], "a second stop adds its digest; the pinned status stays one entry")
@@ -417,8 +458,9 @@ reqs = requests()
 report(r is not None and [q["method"] for q in reqs] == ["sendMessage", "sendMessage", "pinChatMessage"],
        "flush: the digest, then the pinned status is sent and pinned")
 report(reqs[0]["body"]["text"] == "proj: Done: the tests pass." and reqs[0]["body"]["chat_id"] == "4242"
-       and "parse_mode" not in reqs[0]["body"], "flush: the digest's text, chat and plain text")
+       and reqs[0]["body"].get("parse_mode") == "HTML", "flush: the digest uses HTML")
 report(reqs[1]["body"]["text"] == "proj: STATUS-A" and reqs[1]["body"].get("disable_notification") is True
+       and "parse_mode" not in reqs[1]["body"]
        and reqs[2]["body"]["chat_id"] == "4242" and reqs[2]["body"]["disable_notification"] is True,
        "flush: the status message is silent and pinned without a notification")
 pinned = state()["projects"][KEY]["pinned"]
@@ -453,8 +495,9 @@ rc, out, sp = hook("notification", perm)
 report(rc == 0 and out == "" and [e["text"] for e in outbox()] == ["🔐 Claude needs your permission to use Bash\nAnswer in the terminal."],
        "waiting=auto without the channel: a permission prompt is queued")
 clear_outbox()
-hook("notification", perm, env={"TELEGRAM_STATE_DIR": other})
-report(outbox() == [], "waiting=auto with TELEGRAM_STATE_DIR: the channel relays permission prompts, nothing queued")
+with mock.patch.object(m, "telegram_channel_live", return_value=True):
+    hook("notification", perm, env={"TELEGRAM_STATE_DIR": other})
+report(outbox() == [], "waiting=auto with a live channel: permission is relayed by the channel")
 idle = {"session_id": "s-idle", "notification_type": "idle_prompt", "message": "Claude is waiting for your input"}
 hook("notification", idle)
 report(outbox() == [], "waiting=auto: an idle prompt is not sent")
@@ -496,9 +539,15 @@ rc, out_off, sp = hook("user-prompt", {"session_id": "s-tg", "prompt": "go"}, pa
                        env={"ORCH_TELEGRAM": "off"})
 report(out_on == out_off and "test budget change" in out_on and outbox() == [],
        "user-prompt: the hook's own output is the same with Telegram on and off")
-rc, out, sp = hook("user-prompt", {"session_id": "s-tg"}, patches=patches, env={"TELEGRAM_STATE_DIR": other})
+with mock.patch.object(m, "telegram_channel_live", return_value=True):
+    rc, out, sp = hook("user-prompt", {"session_id": "s-tg"}, patches=patches, env={"TELEGRAM_STATE_DIR": other})
 report("answer in the session or in this chat." in [e for e in outbox() if e["kind"] == "change"][0]["text"],
        "with the channel configured the question may be answered in the chat")
+clear_outbox()
+with mock.patch.object(m, "telegram_channel_live", return_value=False):
+    hook("user-prompt", {"session_id": "s-tg"}, patches=patches, env={"TELEGRAM_STATE_DIR": other})
+report("answer in the session." in [e for e in outbox() if e["kind"] == "change"][0]["text"],
+       "a state directory without a live channel does not offer a chat answer")
 clear_outbox()
 pause = "⏸ Lanewise: this session is paused until 18:00 (the limit). Finish nothing new"
 hook("user-prompt", {"session_id": "s-tg"}, patches={"watch_event": lambda sid, ev: pause})
@@ -533,10 +582,31 @@ settings(status="pinned", digest=False)
 clear_outbox(); clear_log()
 backdate_pinned(0)          # the last pin is now, however long the checks above took
 rc, out, sp = stop()
-report(kinds() == ["pinned"] and sp == [], "a pinned status within pinned_min starts no flusher")
+report(kinds() == ["pinned"] and len(sp) == 1, "a throttled pinned status starts a waiting flusher")
 r = flush_with("STATUS-B")
 report(requests() == [] and kinds() == ["pinned"] and r["waiting"] == 1,
        "a changed status within pinned_min is not sent yet and stays queued")
+clock = [dt.datetime.now().astimezone()]
+def tick(seconds):
+    clock[0] += dt.timedelta(seconds=seconds)
+    if len(requests()) == 0:
+        with mock.patch.object(m, "telegram_spawn_flusher"):
+            m.telegram_enqueue(KEY, {}, [m.telegram_entry("waiting", KEY, proj, "Waiting")])
+with mock.patch.object(m, "now", side_effect=lambda: clock[0]), mock.patch.object(time, "sleep", side_effect=tick), \
+     mock.patch.object(m, "telegram_status_text", return_value="STATUS-WAIT"):
+    r = m.telegram_flush(wait=True)
+report([q["method"] for q in requests()] == ["sendMessage", "editMessageText"] and r["waiting"] == 0,
+       "waiting flusher sends a new notice promptly and the pinned update when due")
+clear_log(); backdate_pinned(0); stop()
+clock[0] = dt.datetime.now().astimezone()
+def disable(seconds):
+    clock[0] += dt.timedelta(seconds=seconds)
+    settings(enabled=False)
+with mock.patch.object(m, "now", side_effect=lambda: clock[0]), mock.patch.object(time, "sleep", side_effect=disable):
+    r = m.telegram_flush(wait=True)
+report(r["dropped"] == 1 and not outbox(), "waiting flusher drops an entry when its project is off")
+settings(enabled=True)
+backdate_pinned(0); stop()
 backdate_pinned()
 r = flush_with("STATUS-B")
 reqs = requests()
@@ -619,7 +689,17 @@ report([q["method"] for q in reqs] == ["sendMessage", "pinChatMessage"]
 settings(status=None, digest=None)
 
 # ── failures: scrubbed, retried, dropped
-set_answers({"sendMessage": [{"status": 400, "description": "Bad Request: chat not found for bot{token}"}]})
+clear_outbox(); clear_log()
+settings(status="none")
+set_answers({"sendMessage": [{"status": 400, "description": "Bad Request: can't parse entities: invalid tag"}]})
+stop("**bold** <tag>")
+r = m.telegram_flush()
+reqs = requests()
+report(r["sent"] == 1 and outbox() == [] and len(reqs) == 2
+       and reqs[0]["body"].get("parse_mode") == "HTML" and reqs[0]["body"]["text"] == "proj: <b>bold</b> &lt;tag&gt;"
+       and "parse_mode" not in reqs[1]["body"] and reqs[1]["body"]["text"] == "proj: **bold** <tag>",
+       "entity parse failure retries the masked raw digest and counts it as sent")
+set_answers({"sendMessage": [{"status": 500, "description": "chat not found for bot{token}"}]})
 clear_outbox(); clear_log()
 settings(status="none")
 stop()
@@ -631,6 +711,52 @@ report(r["failed"] == 1 and len(ob) == 1 and ob[0]["attempts"] == 1 and "chat no
 r = m.telegram_flush()
 report(r["sent"] == 1 and outbox() == [] and "last_error" not in state()["projects"][KEY],
        "the next flush retries it, and its success clears the old error")
+
+# The waiting flusher retries on its own and keeps accepting new messages between attempts.
+def retry_case(answers_list, wait=True, enqueue=False):
+    clear_outbox(); clear_log()
+    set_answers({"sendMessage": answers_list})
+    stop()
+    clock = [dt.datetime.now().astimezone()]
+    start = clock[0]
+    calls = []
+    original_send = m.telegram_send
+    def send(*args, **kwargs):
+        calls.append((clock[0] - start).total_seconds())
+        return original_send(*args, **kwargs)
+    def tick(seconds):
+        clock[0] += dt.timedelta(seconds=seconds)
+        if enqueue and len(calls) == 1:
+            with mock.patch.object(m, "telegram_spawn_flusher"):
+                m.telegram_enqueue(KEY, {}, [m.telegram_entry("waiting", KEY, proj, "New notice")])
+    with mock.patch.object(m, "now", side_effect=lambda: clock[0]), mock.patch.object(time, "sleep", side_effect=tick), \
+         mock.patch.object(m, "telegram_send", side_effect=send):
+        result = m.telegram_flush(wait=wait)
+    return result, calls
+
+failure = {"status": 500, "description": "temporary failure"}
+r, calls = retry_case([failure])
+report(calls == [0, 15] and r["sent"] == 1 and not outbox() and state()["projects"][KEY]["last"]["ok"],
+       "waiting flusher retries a failed digest after 15 seconds")
+r, calls = retry_case([failure] * 4)
+report(calls == [0, 15, 45, 105, 225] and r["sent"] == 1 and not outbox(),
+       "waiting flusher uses increasing retry delays")
+r, calls = retry_case([failure] * 5)
+report(len(calls) == 5 and r["dropped"] == 1 and not outbox()
+       and "5 attempts" in state()["projects"][KEY]["last_error"]["message"],
+       "waiting flusher drops after five failures and keeps the error")
+r, calls = retry_case([{"status": 403, "description": "bot was blocked by the user"}])
+report(calls == [0] and r["dropped"] == 1 and not outbox()
+       and "bot was blocked by the user" in state()["projects"][KEY]["last_error"]["message"],
+       "waiting flusher drops a permanent refusal at once")
+r, calls = retry_case([{"status": 429, "description": "too many requests", "parameters": {"retry_after": 7}}])
+report(calls == [0, 7] and r["sent"] == 1 and not outbox(), "waiting flusher respects retry_after")
+r, calls = retry_case([failure], wait=False)
+report(calls == [0] and r["failed"] == 1 and len(outbox()) == 1 and outbox()[0]["attempts"] == 1,
+       "ordinary flush returns after one failure")
+r, calls = retry_case([failure], enqueue=True)
+report(calls == [0, 5, 15] and r["sent"] == 2 and not outbox(),
+       "waiting flusher sends a new entry before the retry is due")
 saved_url = os.environ["ORCH_TELEGRAM_API"]
 os.environ["ORCH_TELEGRAM_API"] = "no-scheme.invalid"
 try:

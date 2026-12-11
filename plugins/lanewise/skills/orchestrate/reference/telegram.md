@@ -7,6 +7,9 @@ Two pieces share one bot and one chat:
 - **Lanewise's own messages** go the other way only: a turn digest, "the session waits for you" notices, the changes
   the hooks detect and a pinned status message, through the same bot or another one.
 
+Lanewise's messages turn the session's Markdown into Telegram formatting: bold, italics, code, links and monospace
+tables. If Telegram refuses the formatting, the message goes as plain text; the pinned status is always plain text.
+
 Lanewise is **off by default** and per project. It sends nothing until `orch telegram setup` turns it on, and
 `ORCH_TELEGRAM=off` turns every send and every queue off.
 
@@ -46,6 +49,9 @@ Then per project:
    }
    ```
 
+   On Windows add the same for PowerShell and for backslashes: `"Bash(*telegram\\.env*)"`,
+   `"PowerShell(*telegram/.env*)"`, `"PowerShell(*telegram\\.env*)"`, `"PowerShell(*TELEGRAM_BOT_TOKEN*)"`; there the
+   absolute `Read` rule takes the drive as `//c/path/to/<project>/…`.
    Deny the plugin's **`.env` only**, not the whole folder: pairing reads other files there. An agent cannot loosen a
    deny rule itself; you edit the file.
 3. **The token**, written by you in an editor: one line `TELEGRAM_BOT_TOKEN=<token>` in `<state folder>/.env`. Not
@@ -62,13 +68,45 @@ Then per project:
    shortened in the terminal, so without the quote its history is hard to follow later. Put the rule in the project's
    memory; in `~/.claude/CLAUDE.md` it would apply to every project at once.
 
+**With `--channels` or without.** The flag is what makes the chat two-way; Lanewise's messages need no flag.
+
+- **With the flag** — the session you want to answer from the phone, typically while you are away: your messages
+  reach it, it answers in the chat, and the plugin relays permission prompts with buttons. Lanewise adds the
+  "waits for you" notices on questions, the pinned status and the hooks' changes, and skips the digest of a turn that
+  already answered in the chat.
+- **Without the flag** — notifications only: Lanewise sends the digest of every turn, the "waits for you" notices
+  (permission prompts included, since no plugin relays them), the pinned status and the changes; you answer in the
+  terminal. Don't write to the bot meanwhile: a message either waits in Telegram for the next poller (at most 24
+  hours) or is taken by a poller that cannot deliver it.
+
+**Where each session runs.** Every session started in the project folder reads `settings.local.json`, so the plugin
+starts and polls the bot there **with or without the flag** (pitfalls below). Hence:
+
+- the project folder holds **one session at a time** — with the flag when you want the chat two-way;
+- further sessions of the project go into **worktrees** (`orch worktree add <name>`, then start Claude Code in the
+  folder it prints): a git worktree has no untracked `settings.local.json`, so the plugin finds no token and stays
+  out, while Lanewise still sends that session's notices through the project's bot (its settings belong to the main
+  working tree);
+- a second two-way session needs its own bot, state folder and root.
+
+Lanewise tells the two kinds apart by the launch command of the Claude Code process (`CLAUDE_PID`), not by
+`TELEGRAM_STATE_DIR`, which the project's settings give every session in its folder; `orch telegram status` shows
+which one this is.
+
+**Already using the channel plugin?** Nothing in its setup changes. Load Lanewise 0.49.2 or later in the project's
+sessions (`/reload-plugins`), run `orch telegram setup` in one of them — it takes the plugin's bot and your chat ID
+from `TELEGRAM_STATE_DIR` — then `orch telegram test`. Keep the digest rule in the project's memory: with the channel
+the model's `reply` is the turn's summary and Lanewise skips its own; without it, Lanewise's digest takes its place.
+
 **Pitfalls:**
 
 - **Never a token in the default folder**, and **never `TELEGRAM_STATE_DIR` in user-level settings**: every Claude
   Code process on the machine would start polling that bot and take it from the others.
 - **One running session per bot.** A second session in the same folder reads the same `settings.local.json` and
-  takes the bot even without `--channels`; its `getUpdates` swallows the messages the first session should get. Give a
-  worktree or a second session its own root, `settings.local.json`, state folder and bot.
+  takes the bot even without `--channels`: on start the plugin stops the poller it finds (through `ps`), or the two
+  fight with 409 Conflict where it cannot; either way the first session stops getting your messages. Run further
+  sessions in worktrees (see above), or give a second two-way session its own root, `settings.local.json`, state
+  folder and bot.
 - **A stale poller after a crash.** The plugin looks for one with `ps`, which native Windows may lack, so a crashed
   session can leave a `bun` process holding the token (the next one then gets 409 Conflict). `orch telegram status`
   lists the processes running the plugin's `server.ts`, whether their parent still runs and whether each is this
@@ -108,6 +146,9 @@ TG_TOKEN_<NAME>=<the token BotFather gave you>
 orch telegram setup --key TG_TOKEN_<NAME> --chat ID
 ```
 
+Open the new bot's chat and press Start first: a bot cannot write to you before you write to it. `ID` is your
+numeric Telegram user ID, the same for every bot; a paired channel plugin's `access.json` lists it under `allowFrom`.
+
 **3. The shared `~/.lanewise/secrets.env`.** Choose it for a bot several projects share:
 
 ```
@@ -135,7 +176,7 @@ orch telegram on | off | remove
 orch telegram status [--json] [--channel-dir PATH]
 orch telegram test
 orch telegram send [--status] [TEXT…]
-orch telegram flush [--quiet]
+orch telegram flush [--quiet] [--wait]
 ```
 
 Every command takes `--dir PATH` to act on another project (default: the current one).
@@ -150,13 +191,15 @@ Every command takes `--dir PATH` to act on another project (default: the current
 - **`on` / `off`** switch the messages; `off` keeps the settings, `remove` deletes them and the project's queued
   messages.
 - **`status`** shows the settings (the token's source — the variable name or the channel plugin's folder — and
-  whether it was found, never the value), the effective
-  `waiting` and `status` modes, the outbox length, the last send result or error and when, the pinned message's ID,
-  and the channel plugin for this project (its policy, allowlist size and `bot.pid`) with the bot pollers.
+  whether it was found, never the value), the effective `waiting` and `status` modes, the outbox length, the last
+  send result or error and when, the pinned message's ID, whether the channel runs in this session, and the channel
+  plugin for this project (its policy, allowlist size and `bot.pid`) with the bot pollers.
 - **`test`** sends one test message now and reports success or the error; **`send`** sends text, and
   `send --status` sends the status text. Both are synchronous and only report after the network call.
 - **`flush`** is what the hooks start, detached, so they never wait on the network. You need not run it; run by
   hand, it sends what is queued now and reports how many were sent, failed, dropped or held back by `pinned_min`.
+  The hooks add `--wait`: it stays while a pinned update or a retry is due, checks for new messages at least every
+  5 seconds, and sends each once due, so it lands even when the session has gone quiet.
 
 Under `ORCH_WORKER` every command but `status` refuses with exit 75: an executor neither messages the user nor
 changes these settings.
@@ -181,9 +224,11 @@ changes these settings.
 - **`question`** — a question dialog (`AskUserQuestion`), with its option labels, and "Answer in the terminal."
 - **`permission`** — a permission prompt, from the Notification hook.
 - **`idle`** — a session that sits idle waiting for your input.
-- **`auto`** (the default) means `question`, plus `permission` only when the channel plugin is **not** configured for
-  the project (no `TELEGRAM_STATE_DIR`): when it is, the plugin relays permission prompts itself with buttons, and a
-  second copy in the chat would only be noise.
+- **`auto`** (the default) means `question`, plus `permission` unless this session runs the channel — Claude Code
+  was started with `--channels` naming the Telegram plugin, which then relays permission prompts itself with buttons.
+  Lanewise reads the launch command of the Claude Code process (`CLAUDE_PID`); `TELEGRAM_STATE_DIR` alone does not
+  count, as the project's settings give it to every session. When the command cannot be read, `permission` is sent:
+  a second copy is noise, a missed prompt leaves the session stuck.
 
 ### What `status` sends
 
@@ -196,17 +241,20 @@ changes these settings.
   `pinned_min` minutes old (edits make no push notification); the first time, or when the message is gone, a new one
   is sent and pinned silently. Once the message is a day old, the next change goes into a new message pinned in its
   place, so the status does not sink far up the chat; the old one is unpinned and stays in the history (if the new one
-  cannot be pinned, the old pin stays). A change during the interval is not lost: it stays queued, and the first flush after
-  the interval (started by the next hook event) sends the newest status.
+  cannot be pinned, the old pin stays). A change during the interval stays queued and the waiting flusher sends the
+  newest status after the interval.
 - **`ask`** — allows the status on request: `orch telegram send --status`. It does nothing by itself.
 
 ### Sending and errors
 
-Every message is `<label>: <text>`, plain text, with link previews off and cut at Telegram's 4096 characters. Hooks
-only append to the outbox and start one detached sender; the sender holds a lock for its life, reads the outbox under
-the home lock, sends with the lock released, and records the result under the lock again. A failed message is retried
-by the next flush and dropped after 5 attempts or an hour; `orch telegram status` keeps the last error. Entries of a
-project that is turned off or misconfigured are dropped.
+Messages use Telegram HTML formatting converted from Markdown; the pinned status is plain text. Link previews are off,
+and messages are cut at 4096 visible characters. Hooks only append to the outbox and start one detached sender; the
+sender holds a lock for its life, reads the outbox under the home lock, sends with the lock released, and records the
+result under the lock again. The waiting flusher retries a failed send after 15, 30, 60 and 120 seconds, for five
+attempts in all. Refusals 400, 401, 403 and 404 are dropped at once; a 429 waits as Telegram asks, up to 120 seconds,
+or uses the normal delay if no time is given. A manual flush without `--wait` tries each entry once. An entry is also
+dropped after an hour; `orch telegram status` keeps the last error. Entries of a project that is turned off or
+misconfigured are dropped.
 
 ## For the model
 

@@ -326,10 +326,10 @@ def key_origin(var, where=None):
     file first, then the global one), or None. Never the value."""
     if os.environ.get(var):
         return "environment"
-    proj = project_secrets_file(where)
-    if proj and _secrets_values(proj).get(var):
+    proj = project_keys_file(where)
+    if proj and _env_file_values(proj).get(var):
         return str(proj)
-    return str(SECRETS_FILE) if _secrets_values(SECRETS_FILE).get(var) else None
+    return str(SECRETS_FILE) if _env_file_values(SECRETS_FILE).get(var) else None
 
 
 def profile_secret(prof, names, where=None):
@@ -341,7 +341,7 @@ def profile_secret(prof, names, where=None):
     val = os.environ.get(var) or load_secrets(where).get(var)
     if not val:
         raise ProfileError("profile %s: key %s is neither in the environment nor in %s (line %s=…)" % (
-            prof.label, var, secrets_files_text(where), var))
+            prof.label, var, key_files_text(where), var))
     return {names[0]: val}, names[1:]
 
 
@@ -527,7 +527,7 @@ def parse_profile_value(field, raw):
         return int(value) if value == int(value) else value
     if field == "key" and not VAR_RE.fullmatch(raw):
         raise SystemExit("orch: --key takes a variable name (e.g. DEEPSEEK_API_KEY_WORK), not the key itself: %s"
-                         % secrets_add_hint("NAME"))
+                         % key_line_hint("NAME"))
     return raw
 
 

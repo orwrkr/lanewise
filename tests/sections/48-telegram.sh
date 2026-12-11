@@ -834,9 +834,9 @@ orch, home, proj = sys.argv[1:4]
 os.environ.update(ORCH_HOME=home, ORCH_PROJECT_DIR=proj)
 loader = importlib.machinery.SourceFileLoader("tg_home", orch)
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("tg_home", loader)); loader.exec_module(m)
-hint = m.secrets_add_hint("X")
-print("one" if m.project_secrets_file() is None and "this project only" not in hint
-      and m.secrets_files_text() == str(m.SECRETS_FILE) else "two: " + hint)
+hint = m.key_line_hint("X")
+print("one" if m.project_keys_file() is None and "this project only" not in hint
+      and m.key_files_text() == str(m.SECRETS_FILE) else "two: " + hint)
 EOF
 )
 [[ "$out" == "one" ]] && ok "from the home folder the global secrets.env is not also a project's" || bad "home folder: $out"

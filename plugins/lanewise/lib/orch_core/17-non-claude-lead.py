@@ -401,7 +401,7 @@ def start_lead(a):
         missing = [] if window[2] else shell_only_keys(([str(prof.data["key"])] if secret_env else []) + secret_names)
         if missing:
             raise SystemExit("orch: %s is set in this shell only, and the new terminal does not inherit it: %s, "
-                             "or set ORCH_TERMINAL" % (", ".join(missing), secrets_add_hint(missing[0])))
+                             "or set ORCH_TERMINAL" % (", ".join(missing), key_line_hint(missing[0])))
         return open_window(window, cwd, prof.label)
     if not IS_WINDOWS and not a.hold:
         os.execve(cmd[0], cmd, lead)                # the session replaces orch

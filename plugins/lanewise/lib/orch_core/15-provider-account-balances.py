@@ -435,7 +435,7 @@ def balance_fetch_all(targets):
             continue
         key = balance_secret(t["var"], secrets)
         if not key:
-            results[t["scope"]] = (None, "%s is neither in the environment nor in %s" % (t["var"], secrets_files_text()))
+            results[t["scope"]] = (None, "%s is neither in the environment nor in %s" % (t["var"], key_files_text()))
             continue
         box = {}
 
@@ -638,7 +638,7 @@ def cmd_balance(a):
         return 1 if failed else 0
     if not rows:
         print("No API keys: DeepSeek (DEEPSEEK_API_KEY in the environment or %s) or a profile with a key "
-              "(orch profile set <provider> <name> --key VAR)." % secrets_files_text())
+              "(orch profile set <provider> <name> --key VAR)." % key_files_text())
         return 0
     print("Account balances: the provider's own figure for the account a key belongs to, shared by all its keys "
           "(`orch spend` shows our estimate of orch's own runs).")

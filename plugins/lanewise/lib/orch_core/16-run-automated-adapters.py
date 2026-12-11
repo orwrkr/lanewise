@@ -86,14 +86,14 @@ def parse_env_text(text):
     return out
 
 
-def _secrets_values(path):
+def _env_file_values(path):
     try:
         return parse_env_text(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError):
         return {}
 
 
-def project_secrets_file(where=None):
+def project_keys_file(where=None):
     """<project>/.lanewise/secrets.env — keys for this project only, or None where that is the global file itself
     (orch run from the home folder, whose .lanewise is ORCH_HOME). Never creates the folder."""
     root = project_root(Path(where) if where else project_dir())
@@ -105,22 +105,22 @@ def project_secrets_file(where=None):
 def load_secrets(where=None):
     """The global ~/.lanewise/secrets.env, with the project's own secrets.env on top (its value wins for the same
     name). API keys for adapters; never stored in a repository. A missing or unreadable file is ignored."""
-    out = _secrets_values(SECRETS_FILE)
-    own = project_secrets_file(where)
+    out = _env_file_values(SECRETS_FILE)
+    own = project_keys_file(where)
     if own:
-        out.update(_secrets_values(own))
+        out.update(_env_file_values(own))
     return out
 
 
-def secrets_files_text(where=None):
+def key_files_text(where=None):
     """'<project file> or <global file>' for messages that say where a key was not found."""
-    own = project_secrets_file(where)
+    own = project_keys_file(where)
     return "%s or %s" % (own, SECRETS_FILE) if own else str(SECRETS_FILE)
 
 
-def secrets_add_hint(var, where=None):
+def key_line_hint(var, where=None):
     """Where to put a key: the global file (all projects) or the project's own (this project only)."""
-    own = project_secrets_file(where)
+    own = project_keys_file(where)
     if not own:
         return "add a line %s=… to %s" % (var, SECRETS_FILE)
     return "add a line %s=… to %s (all projects) or to %s (this project only)" % (var, SECRETS_FILE, own)

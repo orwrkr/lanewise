@@ -115,9 +115,9 @@ There are two ways to move the repository:
 - rulesets: no force push or deletion on the default branch, `v*` tags that cannot move;
 - GitHub Pages from `main` `/docs`, once the renamed site is on `main`.
 
-**CodeQL** ties dismissed alerts to file paths. After the plugin folder moves, it raises the two by-design alerts
-again: `orch key` prints the key for Claude Code's apiKeyHelper, and `--launch-env` hands the token to `orch launch`
-through a pipe. Dismiss them again with the same reason.
+**CodeQL** ties dismissed alerts to file paths. After the plugin folder moves, it raises the by-design alert again:
+`orch key` prints the key for Claude Code's apiKeyHelper. Dismiss it again with the same reason. (`--launch-env` no
+longer prints a key: it names the variable, and `orch launch` fills the token from the adapter's environment.)
 
 **Keep a working installation working.** The maintainer's plugin is installed live from the local clone. Push the
 renamed branch to `main` on GitHub with `git push origin <branch>:main`, and leave the local `main` alone until the

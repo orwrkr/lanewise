@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.49.3
+
+- **The lead's key no longer crosses a pipe.** `orch launch deepseek` fills `ANTHROPIC_AUTH_TOKEN` from the
+  environment it gave the adapter, where it put the key itself; the adapter's `--launch-env` output now names the
+  variable instead of printing the key (`"secrets": {"ANTHROPIC_AUTH_TOKEN": "DEEPSEEK_API_KEY"}`), so code scanning
+  has nothing to flag. Adapter authors: put a secret in the new `secrets` field, `{LEAD_VAR: NAME}` — orch reads
+  `NAME` from the adapter's environment; a value in `set` still works as before. A missing variable is refused with
+  its name, and `--dry-run` shows the lead's secret variables masked.
+
 ## 0.49.2
 
 - **A message that fails on a network fault is retried by the waiting flusher.** It retries with increasing delays,

@@ -44,8 +44,11 @@
 #                                      is a directory, orch creates it on `profile set`
 #   # orch-launch: env               — the provider can lead a session (orch launch <provider>): called with
 #                                      --launch-env, print {"set": {VAR: value}, "unset": [VAR], "args": [claude args],
-#                                      "model": M} — the environment of an interactive Claude Code session on its API
-#                                      (example: adapters/deepseek)
+#                                      "model": M, "secrets": {LEAD_VAR: NAME}} — the environment of an interactive
+#                                      Claude Code session on its API (example: adapters/deepseek). A key or token
+#                                      goes in "secrets": orch sets LEAD_VAR to the value of NAME from the environment
+#                                      it gave the adapter, never from your output. A secret in "set" still works, but
+#                                      it puts the value on the pipe, and code scanning flags it.
 set -euo pipefail
 
 # Example: a CLI that takes the prompt on stdin and prints the answer to stdout

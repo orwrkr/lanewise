@@ -31,6 +31,52 @@ contains "$(cat "$FAKE_ENV_LOG")" "lead=none" "workers never get the lead's toke
 out=$(CLAUDECODE=1 $ORCH launch deepseek 2>&1); expect_rc 1 $? "launch refused inside a Claude Code session"
 contains "$out" "from a terminal" "launch explains where to run it"
 out=$($ORCH launch codex --dry-run 2>&1); expect_rc 1 $? "a provider without orch-launch cannot lead"
+# the adapter names the key's variable in `secrets` instead of printing the key (code scanning: no clear-text secret)
+out=$(DEEPSEEK_API_KEY=sk-launch-env-fake-key $PY "$(native "$PLUGIN/adapters/deepseek")" --launch-env 2>&1); rc=$?
+expect_rc 0 $rc "the deepseek adapter prints its --launch-env JSON"
+lacks "$out" "sk-launch-env-fake-key" "…without the key anywhere in it"
+$PY - "$out" <<'EOF' && ok "…naming DEEPSEEK_API_KEY in secrets, not the token in set" || { bad "…secrets field"; echo "$out"; }
+import json, sys
+spec = json.loads(sys.argv[1])
+assert spec["secrets"] == {"ANTHROPIC_AUTH_TOKEN": "DEEPSEEK_API_KEY"}, spec
+assert "ANTHROPIC_AUTH_TOKEN" not in spec["set"], spec["set"]
+EOF
+# an adapter that names a variable its environment does not hold: refused, with the variable's name and no value
+mkdir -p "$T/home/adapters"
+cat > "$T/home/adapters/keylesslead" <<'EOF'
+#!/usr/bin/env python3
+# orch-launch: env
+import json
+print(json.dumps({"set": {"ANTHROPIC_BASE_URL": "https://keyless.invalid/anthropic"},
+                  "secrets": {"ANTHROPIC_AUTH_TOKEN": "KEYLESSLEAD_KEY"}}))
+EOF
+out=$(env -u CLAUDECODE -u KEYLESSLEAD_KEY $ORCH launch keylesslead --dry-run 2>&1); rc=$?
+expect_rc 1 $rc "an adapter whose secret variable is unset cannot launch"
+contains "$out" "names KEYLESSLEAD_KEY for ANTHROPIC_AUTH_TOKEN, but it is not set" "…and the message names the variable"
+# an unusable --launch-env output that quotes a secret is printed with the value masked
+cat > "$T/home/adapters/nojsonlead" <<'EOF'
+#!/usr/bin/env python3
+# orch-launch: env
+# orch-secrets: DEEPSEEK_API_KEY
+import json, os
+print(json.dumps("not a spec: " + os.environ.get("DEEPSEEK_API_KEY", "")))
+EOF
+out=$(env -u CLAUDECODE $ORCH launch nojsonlead --dry-run 2>&1); rc=$?
+expect_rc 1 $rc "an unusable --launch-env output is reported"
+contains "$out" "not a spec" "…with the adapter's output"
+lacks "$out" "sk-from-file" "…and the secret in it is masked"
+# an adapter written to the old contract (the token in `set`, no `secrets`) still launches
+cat > "$T/home/adapters/oldlead" <<'EOF'
+#!/usr/bin/env python3
+# orch-launch: env
+import json
+print(json.dumps({"set": {"ANTHROPIC_BASE_URL": "https://oldlead.invalid/anthropic",
+                          "ANTHROPIC_AUTH_TOKEN": "sk-old-contract-token"}, "unset": []}))
+EOF
+out=$(env -u CLAUDECODE FAKE_CLAUDE=ok $ORCH launch oldlead --no-claude </dev/null 2>&1); rc=$?
+expect_rc 0 $rc "an adapter on the old contract still launches"
+check 'e["ANTHROPIC_AUTH_TOKEN"] == "sk-old-contract-token" and e["ORCH_LEAD_ENV"] == "ANTHROPIC_AUTH_TOKEN,ANTHROPIC_BASE_URL"' "…with its token from set, listed in ORCH_LEAD_ENV"
+rm -f "$T/home/adapters/keylesslead" "$T/home/adapters/nojsonlead" "$T/home/adapters/oldlead"   # later sections list adapters
 out=$(ANTHROPIC_API_KEY=sk-ant-parent $ORCH launch deepseek --no-claude --use codex=alt --dry-run -- --resume 2>&1); rc=$?
 expect_rc 0 $rc "launch --dry-run"
 contains "$out" "Claude: off" "--no-claude: no Claude model in the session"

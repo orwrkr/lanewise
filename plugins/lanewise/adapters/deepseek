@@ -17,9 +17,10 @@
 #
 # `--launch-env` (orch launch deepseek): print, as JSON, the environment of an interactive Claude Code session whose
 # every model request goes to DeepSeek — main thread and subagents on ORCH_MODEL, background calls on the fast model;
-# the operator's ANTHROPIC_* variables are dropped, so no Anthropic credential reaches DeepSeek. A model without
-# vision gets a system-prompt note (executor and lead alike) that it cannot see images and must not guess; an
-# executor on a model that sees them is told to read a PDF page by page (Read with `pages`).
+# the operator's ANTHROPIC_* variables are dropped, so no Anthropic credential reaches DeepSeek. The key is not
+# printed: `secrets` names DEEPSEEK_API_KEY, and orch sets ANTHROPIC_AUTH_TOKEN from that variable of the environment.
+# A model without vision gets a system-prompt note (executor and lead alike) that it cannot see images and must not
+# guess; an executor on a model that sees them is told to read a PDF page by page (Read with `pages`).
 #
 # orch-secrets: DEEPSEEK_API_KEY
 # orch-limit-detect: exit-code
@@ -91,16 +92,18 @@ def child_env(key, model, config_dir):
     return env
 
 
-def launch_env(key):
-    """`orch launch deepseek`: the lead session's environment changes, as JSON on stdout."""
+def launch_env():
+    """`orch launch deepseek`: the lead session's environment changes, as JSON on stdout. The key is not printed:
+    `secrets` names the variable it came from (DEEPSEEK_API_KEY), and orch sets ANTHROPIC_AUTH_TOKEN from the
+    environment it gave this adapter — a bearer token: no "use this API key?" prompt, no OAuth sent."""
     model = os.environ.get("ORCH_MODEL") or DEFAULT_MODEL
     env = model_env(model)
-    env["ANTHROPIC_AUTH_TOKEN"] = key           # a bearer token: no "use this API key?" prompt, no OAuth sent
     args = ["--model", model]
     if vision_note(model):
         args += ["--append-system-prompt", vision_note(model)]
-    print(json.dumps({"set": env, "unset": sorted(k for k in os.environ if k.startswith("ANTHROPIC_")
-                                                or k == "CLAUDE_CODE_OAUTH_TOKEN"),
+    print(json.dumps({"set": env, "secrets": {"ANTHROPIC_AUTH_TOKEN": "DEEPSEEK_API_KEY"},
+                      "unset": sorted(k for k in os.environ if k.startswith("ANTHROPIC_")
+                                      or k == "CLAUDE_CODE_OAUTH_TOKEN"),
                       "args": args, "model": model, "fast_model": FAST_MODEL, "endpoint": BASE_URL}))
     return 0
 
@@ -112,7 +115,7 @@ def main():
         say(NO_KEY % (H.orch_home() / "secrets.env"))
         return 1
     if "--launch-env" in sys.argv[1:]:
-        return launch_env(key)
+        return launch_env()
     claude = H.find_claude()
     if not claude:
         say("claude CLI not found: the DeepSeek executor is a headless Claude Code (or set ORCH_CLAUDE_BIN)")

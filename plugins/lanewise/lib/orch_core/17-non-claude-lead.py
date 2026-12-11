@@ -7,6 +7,14 @@ def masked(name, value):
     return (value[:4] + "…" + value[-2:] if len(value) > 10 else "…") if SECRET_VAR_RE.search(name) else value
 
 
+def redacted(text, values):
+    """`text` with each of `values` (the keys orch handed an adapter) replaced by "…", whole: no part is kept."""
+    for value in values:
+        if value:
+            text = text.replace(value, "…")
+    return text
+
+
 LEAD_VIA_DETECTED = "detected"
 # The variables an override sets for a session started by hand: they are the lead's, not an executor's.
 LEAD_OVERRIDE_VARS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL",
@@ -338,6 +346,7 @@ def start_lead(a):
         if not allowed:                                    # --force does not bypass a spend limit
             raise SystemExit("orch: %s" % line)
 
+    handed = sorted(set(secret_names) | set(secret_env))   # the key variables the adapter gets: never printed
     env = dict(os.environ)                       # the adapter computes the lead's environment from this one
     stored = load_secrets() if secret_names else {}
     for name in secret_names:
@@ -353,17 +362,29 @@ def start_lead(a):
     except (OSError, ValueError, subprocess.TimeoutExpired) as ex:
         raise SystemExit("orch: %s --launch-env failed: %s" % (adapter, ex))
     if not isinstance(spec, dict) or not isinstance(spec.get("set"), dict):
-        print((r.stdout + r.stderr).decode("utf-8", "replace").rstrip())
+        print(redacted((r.stdout + r.stderr).decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed]))
         return r.returncode or 1
 
     unset = set(spec.get("unset") or [])
     # a terminal that is itself a detected lead must not mark the launched session as detected
     lead = {k: v for k, v in os.environ.items() if k not in unset and k not in ("ORCH_LEAD_VIA", "ORCH_LEAD_KEY")}
     lead.update({k: str(v) for k, v in spec["set"].items()})
+    # a key is named, not printed: orch fills it from the environment it gave the adapter
+    named = spec.get("secrets") or {}
+    if not isinstance(named, dict):
+        raise SystemExit("orch: %s --launch-env: secrets must be an object" % adapter)
+    filled = {}
+    for var, name in named.items():
+        if not isinstance(var, str) or not isinstance(name, str) or not VAR_RE.fullmatch(var):
+            raise SystemExit("orch: %s --launch-env: bad secrets entry %r: %r" % (adapter, var, name))
+        if not env.get(name):
+            raise SystemExit("orch: %s --launch-env names %s for %s, but it is not set" % (adapter, name, var))
+        filled[var] = str(env[name])
+    lead.update(filled)
     if choices:
         lead["ORCH_PROFILES"] = ",".join(choices)
     lead.update({"ORCH_LEAD": prof.label, "ORCH_LEAD_MODEL": str(spec.get("model") or model or ""),
-                 "ORCH_LEAD_ENV": ",".join(sorted(spec["set"]))})
+                 "ORCH_LEAD_ENV": ",".join(sorted(set(spec["set"]) | set(filled)))})
     claude = os.environ.get("ORCH_CLAUDE_BIN") or shutil.which("claude")
     if not claude:
         raise SystemExit("orch: claude CLI not found (or set ORCH_CLAUDE_BIN)")

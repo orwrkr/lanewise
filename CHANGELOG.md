@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.49.1
+
+- **The pinned Telegram status no longer sinks far up the chat.** Once the pinned message is a day old, the next
+  change goes into a new message, pinned silently in its place; the old one is unpinned and stays in the history.
+  If the new one cannot be pinned, the old pin stays.
+- `orch telegram status` labels the channel plugin's folder by where it came from: `channel_dir=` when it is
+  the project's setting, `--channel-dir=` only when it was given on the command line, else
+  `TELEGRAM_STATE_DIR=`. Before, a folder from the settings was shown as `--channel-dir=`.
+
 ## 0.49.0
 
 **Where a bot token and an API key may live.** A project can use the Telegram channel plugin's own bot without

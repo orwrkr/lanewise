@@ -25,6 +25,7 @@ TELEGRAM_ATTEMPTS = 5             # a failing entry is dropped after this many a
 TELEGRAM_MAX_AGE = 3600           # … or once it is this many seconds old (a pinned status is rebuilt: no age)
 TELEGRAM_OUTBOX_CAP = 200         # the oldest entries go first past this
 TELEGRAM_REPLIED_DAYS = 7         # a session's reply mark is forgotten after this
+TELEGRAM_PINNED_RENEW = 86400     # a pinned status message this many seconds old is replaced by a new one
 TELEGRAM_FIELDS = ("enabled", "key", "channel_dir", "chat", "label", "digest", "digest_max", "waiting", "status",
                    "pinned_min")
 TELEGRAM_DEFAULTS = {"enabled": False, "key": None, "channel_dir": None, "chat": None, "label": None, "digest": True,
@@ -622,25 +623,37 @@ def telegram_deliver(e, cfg, token, pinned):
         same_chat = pinned.get("id") and str(pinned.get("chat")) == chat
         if same_chat and pinned.get("text") == text:
             return {"result": "unchanged"}
-        stamp = {"chat": chat, "text": text, "at": iso(now())}
-        if same_chat:
+        t = now()
+        stamp = {"chat": chat, "text": text, "at": iso(t)}
+        # The message the status lives in was posted at `sent` (before 0.49.1 only `at`, its last edit, was kept).
+        # Once it is a day old a change goes into a new message, so the status does not sink far up the chat.
+        sent = parse_iso(str(pinned.get("sent") or pinned.get("at") or ""))
+        renew = same_chat and (sent is None or (t - sent).total_seconds() >= TELEGRAM_PINNED_RENEW)
+        if same_chat and not renew:
+            kept = dict(stamp, id=pinned["id"], sent=pinned.get("sent") or pinned.get("at") or iso(t))
             try:
                 telegram_call(token, "editMessageText", {"chat_id": chat, "message_id": pinned["id"], "text": text,
                                                          "link_preview_options": {"is_disabled": True}})
-                return {"result": "sent", "pinned": dict(stamp, id=pinned["id"])}
+                return {"result": "sent", "pinned": kept}
             except TelegramError as ex:
                 d = ex.description.lower()
                 if "message is not modified" in d:
-                    return {"result": "sent", "pinned": dict(stamp, id=pinned["id"])}
+                    return {"result": "sent", "pinned": kept}
                 if not ("message to edit not found" in d or "message can't be edited" in d
                         or "message_id_invalid" in d):
-                    raise
+                    raise                                 # gone: a new one below, nothing to unpin
         mid = telegram_send(token, chat, text, silent=True)
-        out = {"result": "sent", "pinned": dict(stamp, id=mid)}
+        out = {"result": "sent", "pinned": dict(stamp, id=mid, sent=iso(t))}
         try:
             telegram_call(token, "pinChatMessage", {"chat_id": chat, "message_id": mid, "disable_notification": True})
         except TelegramError as ex:
             out["warning"] = "the status was sent but not pinned: %s" % ex
+            return out
+        if renew:                                         # the day-old one: unpinned, left in the history
+            try:
+                telegram_call(token, "unpinChatMessage", {"chat_id": chat, "message_id": pinned["id"]})
+            except TelegramError:
+                pass
         return out
     except TelegramError as ex:
         return {"result": "failed", "error": telegram_scrub(str(ex), token)}
@@ -717,11 +730,11 @@ def telegram_flush():
 
 # ───────────── the channel plugin and its pollers ─────────────
 
-def telegram_channel_info(channel_dir=None):
-    """The channel plugin's state folder for this project (--channel-dir, else TELEGRAM_STATE_DIR): its access
-    policy, how many users it allows, bot.pid. Never reads its .env."""
-    raw, source = (channel_dir, "--channel-dir") if channel_dir else (os.environ.get("TELEGRAM_STATE_DIR"),
-                                                                       "TELEGRAM_STATE_DIR")
+def telegram_channel_info(channel_dir=None, source="--channel-dir"):
+    """The channel plugin's state folder for this project (--channel-dir or the settings' channel_dir, as `source`
+    names it, else TELEGRAM_STATE_DIR): its access policy, how many users it allows, bot.pid. Never reads its .env."""
+    raw, source = (channel_dir, source) if channel_dir else (os.environ.get("TELEGRAM_STATE_DIR"),
+                                                             "TELEGRAM_STATE_DIR")
     if not raw:
         return None
     d = Path(local_path(raw)).expanduser()
@@ -981,7 +994,7 @@ def telegram_status_data(key, root, channel_dir):
                 "pinned_message_id": (proj.get("pinned") or {}).get("id"),
                 "pinned_at": (proj.get("pinned") or {}).get("at"),
                 "sending_off": telegram_off()})
-    info = telegram_channel_info(channel_dir or stored_channel)
+    info = telegram_channel_info(channel_dir) if channel_dir else telegram_channel_info(stored_channel, "channel_dir")
     if info:
         info.pop("allow_from", None)
     out["channel"] = info

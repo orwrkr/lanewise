@@ -565,6 +565,57 @@ flush_with("STATUS-D")
 reqs = requests()
 report([q["method"] for q in reqs] == ["editMessageText"] and outbox() == []
        and state()["projects"][KEY]["last"]["ok"], "\"message is not modified\" counts as success")
+
+
+# a day-old pinned status: the next change goes into a new message, pinned, and the old one is unpinned
+def backdate_sent(hours, drop=False):
+    def fn(s):
+        p = s["projects"][KEY]["pinned"]
+        p["at"] = (dt.datetime.now().astimezone() - dt.timedelta(minutes=10)).isoformat()
+        if drop:
+            p.pop("sent", None)
+            p["at"] = (dt.datetime.now().astimezone() - dt.timedelta(hours=hours)).isoformat()
+        else:
+            p["sent"] = (dt.datetime.now().astimezone() - dt.timedelta(hours=hours)).isoformat()
+    edit_state(fn)
+
+
+old_id = state()["projects"][KEY]["pinned"]["id"]
+backdate_sent(23)
+clear_log()
+stop()
+flush_with("STATUS-E")
+reqs = requests()
+report([q["method"] for q in reqs] == ["editMessageText"] and state()["projects"][KEY]["pinned"]["id"] == old_id
+       and state()["projects"][KEY]["pinned"].get("sent"), "a pinned message under a day old is still edited in place")
+backdate_sent(25)
+clear_log()
+stop()
+flush_with("STATUS-F")
+reqs = requests()
+p = state()["projects"][KEY]["pinned"]
+report([q["method"] for q in reqs] == ["sendMessage", "pinChatMessage", "unpinChatMessage"]
+       and p["id"] != old_id and reqs[1]["body"]["message_id"] == p["id"]
+       and reqs[1]["body"]["disable_notification"] is True and reqs[2]["body"]["message_id"] == old_id
+       and p.get("sent") and outbox() == [], "a day-old pinned status: a new message is sent and pinned, the old one unpinned")
+old_id = p["id"]
+backdate_sent(25, drop=True)
+clear_log()
+stop()
+flush_with("STATUS-G")
+reqs = requests()
+report([q["method"] for q in reqs] == ["sendMessage", "pinChatMessage", "unpinChatMessage"]
+       and reqs[2]["body"]["message_id"] == old_id, "a pinned record from before 0.49.1 (no sent) goes by its last edit")
+old_id = state()["projects"][KEY]["pinned"]["id"]
+backdate_sent(25)
+clear_log()
+set_answers({"pinChatMessage": [{"status": 400, "description": "Bad Request: not enough rights to pin a message"}]})
+stop()
+flush_with("STATUS-H")
+reqs = requests()
+report([q["method"] for q in reqs] == ["sendMessage", "pinChatMessage"]
+       and "not pinned" in (state()["projects"][KEY].get("last_error") or {}).get("message", ""),
+       "a new status that cannot be pinned leaves the old pin in place")
 settings(status=None, digest=None)
 
 # ── failures: scrubbed, retried, dropped
@@ -740,6 +791,10 @@ out=$(tg status); rc=$?
 expect_rc 0 $rc "status with a channel bot"
 contains "$out" "bot token: the channel plugin's bot (its .env in " "status: the channel plugin's bot is the source"
 contains "$out" "policy allowlist, 1 allowed" "status: inspects the entry's channel folder"
+contains "$out" "Channel plugin: channel_dir=" "status: the folder is labelled as the setting it came from"
+lacks "$out" "Channel plugin: --channel-dir=" "status: a stored folder is not labelled as an argument"
+out=$(tg status --channel-dir "$CH")
+contains "$out" "Channel plugin: --channel-dir=" "status --channel-dir: the argument's label"
 lacks "$out" "$CHTOK" "status holds no token"
 out=$(tg status --json)
 $PY -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["token_source"] == "channel" and d["channel_dir"] and d["token_found"] == "the channel plugin\x27s .env" and d["key_variable"] is None, d' "$out" \

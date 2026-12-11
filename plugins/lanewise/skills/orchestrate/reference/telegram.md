@@ -194,7 +194,9 @@ changes these settings.
 - **`pinned`** — the live status message: the Claude line, the pause line, the Codex line, this session's tokens and
   the spend, rebuilt from saved state. It is edited in place when the text changes and the last update is at least
   `pinned_min` minutes old (edits make no push notification); the first time, or when the message is gone, a new one
-  is sent and pinned silently. A change during the interval is not lost: it stays queued, and the first flush after
+  is sent and pinned silently. Once the message is a day old, the next change goes into a new message pinned in its
+  place, so the status does not sink far up the chat; the old one is unpinned and stays in the history (if the new one
+  cannot be pinned, the old pin stays). A change during the interval is not lost: it stays queued, and the first flush after
   the interval (started by the next hook event) sends the newest status.
 - **`ask`** — allows the status on request: `orch telegram send --status`. It does nothing by itself.
 

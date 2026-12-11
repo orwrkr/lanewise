@@ -535,7 +535,8 @@ and contacts Telegram only once you turn it on with `orch telegram setup`:
 - a message on each **change** the hooks detect: the budget or Codex mode, spend thresholds, the limit-watch
   question, the end of a pause, a fallback move;
 - a **pinned status** message, edited in place at most every few minutes and only on a change, with the Claude,
-  pause, Codex, session-token and spend lines the status line shows;
+  pause, Codex, session-token and spend lines the status line shows; once it is a day old, a new one replaces it at
+  the bottom of the chat;
 - the status on request (`orch telegram send --status`), when `ask` is one of the project's `status` modes.
 
 Setup, the channel plugin, every field and its default: `orch guide telegram`. The bot token stays in the channel

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.49.4
+
+- **Subscription points no longer grow with every fold.** `orch usage --daily` counted a window's older samples
+  again each time a snapshot was folded, so after a drop within a window (the weekly figure falling without a new
+  reset) the day's totals grew with every hook scan. Samples before the stored tail are now skipped, and only the
+  higher figure of the same moment within one reset counts the difference.
+- **Inflated days are repaired once.** The first fold after the update re-derives every day covered by the retained
+  samples from those samples alone, sets the tail from the last sample, and drops single-day values that are
+  impossible (`seven_day` above 200, `five_hour` above 600) on days the samples do not cover, so the report shows
+  no limit data for them instead of an inflated figure.
+
 ## 0.49.3
 
 - **The lead's key no longer crosses a pipe.** `orch launch deepseek` fills `ANTHROPIC_AUTH_TOKEN` from the

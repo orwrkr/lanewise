@@ -462,6 +462,103 @@ EOF
 ( cd "$DA" && ORCH_HOME="$DLHN" $ORCH usage --daily --days 3 ) > "$T/daily-limit.txt"
 contains "$(cat "$T/daily-limit.txt")" "65 points of the weekly limit used in all" "subscription: the points across the reset are summed"
 contains "$(cat "$T/daily-limit.txt")" "No token data for these days, so no share can be estimated." "subscription: no token data means no share, not zero"
+# daily totals: counted samples, repeated folds and the one-time repair
+RRH="$T/daily-steps-home"; RRN="$(native "$RRH")"
+mkdir -p "$RRH" || die "cannot create the daily steps folder"
+ORCH_HOME="$RRN" $PY -B - "$(native "$PLUGIN/bin/orch")" <<'EOF' && ok "subscription: samples before the tail are skipped and a within-window drop counts its later rises once" || bad "daily_limit_steps re-counted old samples"
+import datetime as dt, importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("daily_steps", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("daily_steps", loader))
+loader.exec_module(m)
+base = dt.datetime(2026, 1, 5, 10, 0, tzinfo=dt.timezone.utc)
+at = lambda h: base + dt.timedelta(hours=h)
+R = "2026-01-12T00:00:00+00:00"
+tail = {"at": m.iso(at(3)), "used": 14.0, "resets_at": R, "day": m.day_str(at(3))}
+history = [(at(0), 50.0, R), (at(1), 62.0, R), (at(3), 14.0, R)]
+events, state = m.daily_limit_steps(tail, history)
+assert events == [] and state == tail, (events, state)
+events, state2 = m.daily_limit_steps(state, history + [(at(4), 20.0, R)])
+assert events == [(m.day_str(at(4)), 6.0)], events
+samples = [(at(0), 90.0, R), (at(1), 99.0, R), (at(2), 2.0, R), (at(3), 10.0, R)]
+events, state = m.daily_limit_steps(None, samples)
+assert sum(p for _d, p in events) == 17.0 and state["used"] == 10.0, (events, state)
+events, state2 = m.daily_limit_steps(state, samples)
+assert events == [] and state2 == state, (events, state2)
+events, state2 = m.daily_limit_steps(state, samples + [(at(4), 25.0, R)])
+assert events == [(m.day_str(at(4)), 15.0)], events
+EOF
+FDH="$T/daily-fold-home"; FDHN="$(native "$FDH")"
+mkdir -p "$FDH" || die "cannot create the daily fold folder"
+$PY - "$(native "$FDH/claude_usage.json")" "$T0" "$D1" "$D2" <<'EOF' || die "cannot write the repeated-fold samples"
+import datetime as dt, json, sys, time
+def stamp(day, hh, mm):
+    y, m, d = (int(x) for x in day.split("-"))
+    epoch = time.mktime(dt.datetime(y, m, d, hh, mm).timetuple())
+    return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+t0, d1, d2 = sys.argv[2], sys.argv[3], sys.argv[4]
+R = "2026-01-01T00:00:00+00:00"
+snap = {"updated": stamp(t0, 10, 0),
+        "week_history": [[stamp(d2, 10, 0), 30, R],
+                         [stamp(d1, 10, 0), 50, R],
+                         [stamp(d1, 15, 0), 20, R],
+                         [stamp(t0, 10, 0), 35, R]]}
+with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as f:
+    json.dump(snap, f)
+EOF
+( cd "$DA" && ORCH_HOME="$FDHN" $ORCH usage --daily --days 3 --json --by day ) > "$T/daily-fold-a.json"
+( cd "$DA" && ORCH_HOME="$FDHN" $ORCH usage --daily --days 3 --json --by day ) > "$T/daily-fold-b.json"
+$PY - "$(native "$T/daily-fold-a.json")" "$(native "$T/daily-fold-b.json")" "$T0" "$D1" "$D2" <<'EOF' && ok "subscription: folding the same snapshot twice keeps the same day totals" || bad "repeated folds grew the limit totals"
+import json, sys
+a, b = [json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3]]
+t0, d1, d2 = sys.argv[3:]
+def points(report):
+    return {x["day"]: ((x.get("limits") or {}).get("claude") or {}).get("seven_day") for x in report["daily"]}
+assert points(a) == points(b), (points(a), points(b))
+assert points(a) == {d2: 0.0, d1: 20.0, t0: 15.0}, points(a)
+EOF
+RPH="$T/daily-repair-home"; RPHN="$(native "$RPH")"
+mkdir -p "$RPH" || die "cannot create the daily repair store folder"
+ORCH_HOME="$RPHN" $PY -B - "$(native "$PLUGIN/bin/orch")" "$(native "$RPH")" "$T0" "$D1" "$D2" "$D3" <<'EOF' && ok "subscription: the one-time repair re-derives covered days, drops impossible values and leaves the rest" || bad "the one-time repair of inflated limit totals"
+import copy, datetime as dt, importlib.machinery, importlib.util, json, sys, time
+from pathlib import Path
+orch, home, t0, d1, d2, d3 = sys.argv[1:]
+home = Path(home)
+def stamp(day, hh, mm):
+    y, m, d = (int(x) for x in day.split("-"))
+    epoch = time.mktime(dt.datetime(y, m, d, hh, mm).timetuple())
+    return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+d4 = (dt.date.fromisoformat(d3) - dt.timedelta(days=1)).isoformat()
+R1, R2 = "2026-01-01T00:00:00+00:00", "2026-01-08T00:00:00+00:00"
+snap = {"updated": stamp(t0, 10, 0),
+        "week_history": [[stamp(d2, 10, 0), 40, R1],
+                         [stamp(d1, 10, 0), 70, R1],
+                         [stamp(d1, 20, 0), 5, R2],
+                         [stamp(t0, 10, 0), 35, R2]]}
+(home / "claude_usage.json").write_text(json.dumps(snap), encoding="utf-8")
+run_key = "proj|claude-opus-5-5|claude|subscription"
+leaf = {"runs": 1, "in": 100, "cr": 0, "cw": 0, "out": 0, "cost": 3.0}
+store = {"version": 1, "runs": {d1: {run_key: leaf}}, "run_ids": {}, "sessions": {}, "balances": {},
+         "limits": {d4: {"claude": {"seven_day": 18}},
+                    d3: {"claude": {"seven_day": 4005}},
+                    d1: {"claude": {"seven_day": 670}}},
+         "limit_tails": {"claude": {"seven_day": {"at": stamp(d1, 10, 0), "used": 670,
+                                                  "resets_at": R1, "day": d1}}}}
+(home / "daily_usage.json").write_text(json.dumps(store), encoding="utf-8")
+loader = importlib.machinery.SourceFileLoader("daily_repair", orch)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("daily_repair", loader))
+loader.exec_module(m)
+store, changed = m.daily_update(lambda s: m.daily_fold_limits(s))
+assert changed and store.get("limits_repaired") == 1, (changed, store.get("limits_repaired"))
+limits = store["limits"]
+assert limits[d1]["claude"]["seven_day"] == 35.0, limits.get(d1)
+assert limits[t0]["claude"]["seven_day"] == 30.0, limits.get(t0)
+assert "seven_day" not in limits[d3]["claude"], limits[d3]
+assert limits[d4]["claude"]["seven_day"] == 18, limits[d4]
+assert store["runs"] == {d1: {run_key: leaf}}, store["runs"]
+before = copy.deepcopy(store)
+store, changed = m.daily_update(lambda s: m.daily_fold_limits(s))
+assert changed is False and store == before, (changed, store, before)
+EOF
 # daily totals: projects, interval and balance
 ( cd "$DA" && ORCH_HOME="$DSN" $ORCH usage --daily --all-projects --since "$D1" --until "$T0" --json ) > "$T/daily-all.json"
 $PY - "$(native "$T/daily-all.json")" "$T0" "$D1" <<'EOF' && ok "projects: every project's totals sum to the all-projects total, and the balance rises on a top-up" || bad "the all-projects split or the balance"

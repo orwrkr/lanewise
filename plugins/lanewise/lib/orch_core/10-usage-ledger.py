@@ -665,7 +665,9 @@ def daily_limit_steps(tail, samples):
     """([(day, points)], new_tail) of one window's samples: the rise between consecutive samples of one window; a
     window whose reset time changed restarted, so its first figure counts in full. A lower figure within one window
     is a limit reset (stale readings never reach the samples: save_usage drops them): it adds nothing, and the rise
-    counts on from it. Samples at the same moment are one."""
+    counts on from it. A sample strictly older than the tail's moment was counted by an earlier fold and is
+    skipped; a sample at exactly that moment is folded once: within the same reset the higher figure of that moment
+    counts the difference."""
     events, seen = [], set()
     state = dict(tail) if isinstance(tail, dict) else None
     for t, used, reset in sorted(samples, key=lambda s: s[0]):
@@ -677,7 +679,9 @@ def daily_limit_steps(tail, samples):
             state = {"at": iso(t), "used": used, "resets_at": reset, "day": day_str(t)}
             continue
         last = parse_iso(str(state.get("at") or ""))
-        if last is not None and t <= last:      # the same moment: the higher figure of that moment is the real one
+        if last is not None and t < last:       # counted by an earlier fold
+            continue
+        if last is not None and t == last:      # the same moment: the higher figure of that moment is the real one
             old = float(state.get("used") or 0.0)
             if reset == state.get("resets_at") and used > old:
                 events.append((day_str(t), used - old))
@@ -693,6 +697,55 @@ def daily_limit_steps(tail, samples):
     return events, state
 
 
+LIMIT_IMPOSSIBLE = {"seven_day": 200.0, "five_hour": 600.0}   # at most one reset a day: 100 + 100, 300 + 300
+
+
+def daily_repair_limits(store, groups, t):
+    """One-time repair of the limit points inflated by repeated folds: for each account and window with samples,
+    re-derive the points of every day fully covered by the retained samples (each day after the day of the first
+    sample, through today) from those samples alone, starting with no tail, and set the tail from the last sample;
+    on days the samples do not cover, drop a single-day value that is impossible."""
+    limits = store.get("limits") if isinstance(store.get("limits"), dict) else store.setdefault("limits", {})
+    tails = store.get("limit_tails") if isinstance(store.get("limit_tails"), dict) else store.setdefault("limit_tails", {})
+    today = t.date()
+    covered = {}
+    for account, window, samples in groups:
+        if not samples:
+            continue
+        day = min(s[0] for s in samples).astimezone().date() + dt.timedelta(days=1)
+        days = set(day_list(day, today)) if day <= today else set()
+        covered[(account, window)] = days
+        for day_key in days:
+            by = limits.get(day_key)
+            if isinstance(by, dict) and isinstance(by.get(account), dict):
+                by[account].pop(window, None)
+        events, state = daily_limit_steps(None, samples)
+        points = {}
+        for day_key, value in events:
+            if day_key in days:
+                points[day_key] = points.get(day_key, 0.0) + value
+        for sampled_at, _used, _reset in samples:
+            if day_str(sampled_at) in days:
+                points.setdefault(day_str(sampled_at), 0.0)
+        for day_key, value in points.items():
+            limits.setdefault(day_key, {}).setdefault(account, {})[window] = round(float(value), 4)
+        if state is not None:
+            tails.setdefault(account, {})[window] = state
+    for day_key in list(limits):
+        by_day = limits.get(day_key)
+        if not isinstance(by_day, dict):
+            continue
+        for account in list(by_day):
+            windows = by_day.get(account)
+            if not isinstance(windows, dict):
+                continue
+            for window, ceiling in LIMIT_IMPOSSIBLE.items():
+                value = windows.get(window)
+                if window in windows and day_key not in covered.get((account, window), set()) and \
+                        isinstance(value, (int, float)) and not isinstance(value, bool) and value > ceiling:
+                    del windows[window]
+
+
 def daily_fold_limits(store, force=False):
     """Fold subscription samples per day and window. The caller's small marker throttles hook scans;
     reports always scan. True only when the stored samples or points changed."""
@@ -702,7 +755,12 @@ def daily_fold_limits(store, force=False):
     limits = store.get("limits") if isinstance(store.get("limits"), dict) else store.setdefault("limits", {})
     tails = store.get("limit_tails") if isinstance(store.get("limit_tails"), dict) else store.setdefault("limit_tails", {})
     changed = False
-    for account, window, samples in daily_limit_samples():
+    groups = daily_limit_samples()
+    if not store.get("limits_repaired"):
+        daily_repair_limits(store, groups, t)
+        store["limits_repaired"] = 1
+        changed = True
+    for account, window, samples in groups:
         if not samples:
             continue
         tail = tails.get(account) if isinstance(tails.get(account), dict) else {}

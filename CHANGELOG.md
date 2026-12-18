@@ -2,14 +2,17 @@
 
 ## 0.49.4
 
-- **Subscription points no longer grow with every fold.** `orch usage --daily` counted a window's older samples
-  again each time a snapshot was folded, so after a drop within a window (the weekly figure falling without a new
-  reset) the day's totals grew with every hook scan. Samples before the stored tail are now skipped, and only the
-  higher figure of the same moment within one reset counts the difference.
-- **Inflated days are repaired once.** The first fold after the update re-derives every day covered by the retained
-  samples from those samples alone, sets the tail from the last sample, and drops single-day values that are
-  impossible (`seven_day` above 200, `five_hour` above 600) on days the samples do not cover, so the report shows
-  no limit data for them instead of an inflated figure.
+- **Subscription points in `orch usage --daily` no longer grow with every hook.** After a figure dropped within a
+  window, each fold counted the older samples above it again, so a day could show hundreds or thousands of points
+  of a weekly limit. Counted samples are now skipped, and a reset time that moves by seconds between readings
+  (Codex's) no longer looks like a new window. The first fold after the update repairs the stored days: those the
+  retained samples cover are counted again, and on older days a figure no day can reach is dropped, so the report
+  shows no limit data there instead of a wrong number.
+- **Limit resets: a Fable limit reset and promotional resets by Anthropic or OpenAI.** A reset that gives back part
+  of a week (Fable's "Reset for free") made the week's average the figure left after the drop over the hours since
+  it, several times the real pace, and the limit-watch question repeated it. The week's average now counts
+  consumption from the window start, a drop adding nothing, and `orch usage --daily` (and its `--json`) shows what
+  each reset gave back.
 
 ## 0.49.3
 

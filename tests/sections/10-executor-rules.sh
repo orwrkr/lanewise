@@ -465,7 +465,7 @@ contains "$(cat "$T/daily-limit.txt")" "No token data for these days, so no shar
 # daily totals: counted samples, repeated folds and the one-time repair
 RRH="$T/daily-steps-home"; RRN="$(native "$RRH")"
 mkdir -p "$RRH" || die "cannot create the daily steps folder"
-ORCH_HOME="$RRN" $PY -B - "$(native "$PLUGIN/bin/orch")" <<'EOF' && ok "subscription: samples before the tail are skipped and a within-window drop counts its later rises once" || bad "daily_limit_steps re-counted old samples"
+ORCH_HOME="$RRN" $PY -B - "$(native "$PLUGIN/bin/orch")" <<'EOF' && ok "subscription: samples before the tail are skipped, drops count later rises once and resets give back their difference" || bad "daily_limit_steps re-counted old samples or lost what a reset gave back"
 import datetime as dt, importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("daily_steps", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("daily_steps", loader))
@@ -475,17 +475,31 @@ at = lambda h: base + dt.timedelta(hours=h)
 R = "2026-01-12T00:00:00+00:00"
 tail = {"at": m.iso(at(3)), "used": 14.0, "resets_at": R, "day": m.day_str(at(3))}
 history = [(at(0), 50.0, R), (at(1), 62.0, R), (at(3), 14.0, R)]
-events, state = m.daily_limit_steps(tail, history)
-assert events == [] and state == tail, (events, state)
-events, state2 = m.daily_limit_steps(state, history + [(at(4), 20.0, R)])
-assert events == [(m.day_str(at(4)), 6.0)], events
+events, state, returns = m.daily_limit_steps(tail, history)
+assert events == [] and state == tail and returns == [], (events, state, returns)
+events, state2, returns = m.daily_limit_steps(state, history + [(at(4), 20.0, R)])
+assert events == [(m.day_str(at(4)), 6.0)] and returns == [], (events, returns)
 samples = [(at(0), 90.0, R), (at(1), 99.0, R), (at(2), 2.0, R), (at(3), 10.0, R)]
-events, state = m.daily_limit_steps(None, samples)
+events, state, returns = m.daily_limit_steps(None, samples)
 assert sum(p for _d, p in events) == 17.0 and state["used"] == 10.0, (events, state)
-events, state2 = m.daily_limit_steps(state, samples)
-assert events == [] and state2 == state, (events, state2)
-events, state2 = m.daily_limit_steps(state, samples + [(at(4), 25.0, R)])
-assert events == [(m.day_str(at(4)), 15.0)], events
+assert returns == [(m.day_str(at(2)), 97.0)], returns
+events, state2, returns = m.daily_limit_steps(state, samples)
+assert events == [] and state2 == state and returns == [], (events, state2, returns)
+events, state2, returns = m.daily_limit_steps(state, samples + [(at(4), 25.0, R)])
+assert events == [(m.day_str(at(4)), 15.0)] and returns == [], (events, returns)
+# An early window restart gives back the previous window's last figure; one after its reset time gives nothing.
+early = {"at": m.iso(at(3)), "used": 40.0, "resets_at": m.iso(at(10)), "day": m.day_str(at(3))}
+events, state, returns = m.daily_limit_steps(early, [(at(5), 1.0, m.iso(at(40)))])
+assert events == [(m.day_str(at(5)), 1.0)] and returns == [(m.day_str(at(5)), 40.0)], (events, returns)
+events, state, returns = m.daily_limit_steps(state, [(at(45), 2.0, m.iso(at(80)))])
+assert events == [(m.day_str(at(45)), 2.0)] and returns == [], (events, returns)
+# A reset time a few seconds off (Codex's) is the same window: only the rise counts, nothing is given back.
+off = {"at": m.iso(at(3)), "used": 60.0, "resets_at": "2026-01-12T00:00:00+00:00", "day": m.day_str(at(3))}
+jitter = [(at(4), 61.0, "2026-01-11T23:59:56+00:00")]
+events, state, returns = m.daily_limit_steps(off, jitter, m.LIMIT_SLACK["seven_day"])
+assert events == [(m.day_str(at(4)), 1.0)] and returns == [], (events, returns)
+events, state, returns = m.daily_limit_steps(off, jitter)          # without slack: a new window, as before
+assert events == [(m.day_str(at(4)), 61.0)], events
 EOF
 FDH="$T/daily-fold-home"; FDHN="$(native "$FDH")"
 mkdir -p "$FDH" || die "cannot create the daily fold folder"
@@ -559,6 +573,60 @@ before = copy.deepcopy(store)
 store, changed = m.daily_update(lambda s: m.daily_fold_limits(s))
 assert changed is False and store == before, (changed, store, before)
 EOF
+# daily totals: what a limit reset gave back, re-derived by the repair, shown in text and JSON
+RLH="$T/daily-return-home"; RLHN="$(native "$RLH")"
+mkdir -p "$RLH" || die "cannot create the daily return folder"
+$PY - "$(native "$RLH")" "$T0" "$D1" "$D2" <<'EOF' || die "cannot write the limit return fixture"
+import datetime as dt, json, os, sys
+home, t0, d1, d2 = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+D2, D1, T0 = (dt.date.fromisoformat(x) for x in (d2, d1, t0))
+def local(day, hh, mm):
+    return dt.datetime(day.year, day.month, day.day, hh, mm).astimezone().isoformat(timespec="seconds")
+RW = local(T0 + dt.timedelta(days=5), 0, 0)
+R5, R5N = local(D1, 23, 0), local(T0 + dt.timedelta(days=1), 4, 0)
+snap = {"updated": local(T0, 10, 0),
+        "week_history": [[local(D2, 9, 0), 62, RW],
+                         [local(D1, 15, 0), 12, RW],
+                         [local(T0, 10, 0), 20, RW]],
+        "history": [[local(D2, 10, 0), 80, R5],
+                    [local(D1, 9, 0), 3, R5N]]}
+store = {"version": 1, "runs": {}, "run_ids": {}, "sessions": {}, "balances": {},
+         "limits": {d1: {"claude": {"seven_day": 670, "five_hour": 999}},
+                    t0: {"claude": {"seven_day": 4005}}},
+         "limit_returns": {d1: {"claude": {"seven_day": 999, "five_hour": 0}},
+                           t0: {"claude": {"seven_day": 77}}},
+         "limit_tails": {"claude": {"seven_day": {"at": local(D1, 15, 0), "used": 670, "resets_at": RW, "day": d1},
+                                    "five_hour": {"at": local(D2, 10, 0), "used": 999, "resets_at": R5, "day": d2}}}}
+for name, data in (("claude_usage.json", snap), ("daily_usage.json", store)):
+    with open(os.path.join(home, name), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f)
+EOF
+( cd "$DA" && ORCH_HOME="$RLHN" $ORCH usage --daily --days 3 --json --by day ) > "$T/daily-return-a.json"
+( cd "$DA" && ORCH_HOME="$RLHN" $ORCH usage --daily --days 3 --json --by day ) > "$T/daily-return-b.json"
+$PY - "$(native "$T/daily-return-a.json")" "$(native "$T/daily-return-b.json")" "$(native "$RLH/daily_usage.json")" "$T0" "$D1" "$D2" <<'EOF' && ok "limit returns: the repair re-derives what resets gave back (a drop within a window, an early restart), and repeated folds keep it" || bad "the limit returns in the store or JSON"
+import json, sys
+a, b = [json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3]]
+store = json.load(open(sys.argv[3], encoding="utf-8"))
+t0, d1, d2 = sys.argv[4:7]
+a.pop("activity"), b.pop("activity")      # the wall-clock estimate of idle time moves between runs
+assert a == b, [(k, a.get(k), b.get(k)) for k in set(a) | set(b) if a.get(k) != b.get(k)]
+sub = a["subscriptions"][0]
+assert sub["account"] == "claude", sub
+w7, w5 = sub["windows"]["seven_day"], sub["windows"]["five_hour"]
+assert w7["returns"] == {d1: 50.0} and w5["returns"] == {d1: 80.0}, (w7, w5)
+assert w7["total_points"] == 8.0 and w5["total_points"] == 3.0, (w7, w5)
+per = {x["day"]: x for x in a["daily"]}
+assert per[d1]["subscriptions"][0]["windows"]["seven_day"]["returns"] == {d1: 50.0}, per[d1]
+assert per[d1]["subscriptions"][0]["windows"]["five_hour"]["returns"] == {d1: 80.0}, per[d1]
+assert store["limit_returns"][d1]["claude"] == {"seven_day": 50.0, "five_hour": 80.0}, store["limit_returns"]
+assert "seven_day" not in (store["limit_returns"].get(t0, {}).get("claude") or {}), store["limit_returns"]
+assert store["limits"][d1]["claude"]["seven_day"] == 0.0, store["limits"][d1]
+assert store["limits"][d1]["claude"]["five_hour"] == 3.0, store["limits"][d1]
+assert store["limits"][t0]["claude"]["seven_day"] == 8.0, store["limits"][t0]
+EOF
+( cd "$DA" && ORCH_HOME="$RLHN" $ORCH usage --daily --days 3 ) > "$T/daily-return.txt"
+contains "$(cat "$T/daily-return.txt")" "    $D1: a limit reset gave back 50 points of the weekly limit" "limit returns: a drop within a window shows what it gave back"
+contains "$(cat "$T/daily-return.txt")" "    $D1: a limit reset gave back 80 points of the 5-hour limit" "limit returns: an early window restart shows what it gave back"
 # daily totals: projects, interval and balance
 ( cd "$DA" && ORCH_HOME="$DSN" $ORCH usage --daily --all-projects --since "$D1" --until "$T0" --json ) > "$T/daily-all.json"
 $PY - "$(native "$T/daily-all.json")" "$T0" "$D1" <<'EOF' && ok "projects: every project's totals sum to the all-projects total, and the balance rises on a top-up" || bad "the all-projects split or the balance"

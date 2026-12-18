@@ -129,12 +129,20 @@ Five-hour numbers older than 20 minutes cannot enable SURPLUS; TIGHT remains pos
 **Old readings and limit resets.** A session that comes back after a quiet spell shows its own old figures until its
 first new response. Usage never goes down within one window, and the 5-hour window of a reading says how old the
 whole reading is: one from an earlier 5-hour window (not yet passed) or with a lower share of the same one is not
-saved, its week included; a lower share of a window beside an equal 5-hour share is not saved either. A **limit
-reset** (Claude's own, before the scheduled one) starts a new 5-hour window and lowers the week while its reset time
-stays: a reading with a later 5-hour window, or a higher share of the same one, is saved whole, a lower week too.
-From then on the weekly pace counts the rise on from the drop (the drop itself adds nothing; hours at 100% end at
-it), the week's average becomes the average since the limit reset, the daily limit points count on from the new
-figure, and a session paused until the scheduled reset is no longer paused.
+saved, its week included; a lower share of a window beside an equal 5-hour share is not saved either. A reading
+whose 5-hour window is newer (a later window, or a higher share) is saved whole, even with a lower week; Codex
+keeps its newest reading whatever the share.
+
+A **limit reset** lowers a figure before its scheduled reset, in three ways: Claude's own early reset (a new 5-hour
+window, a lower week with the same reset time); a Fable limit reset ("Reset for free"), which refills the 5-hour
+window and gives back to the week only what Fable models used, so the weekly figure drops part of the way (62% →
+12%) and rises again in the same week; a promotional reset by Anthropic or OpenAI, which drops a figure to about
+zero or starts a new window early. Lanewise counts consumption, never the drop: the recent weekly pace and the
+week's average add up the rises within the window (the average from the window start; a drop adds nothing, hours
+at 100% end at it); daily limit points count the same rises, and `orch usage --daily` lists what each reset gave
+back (`2026-12-17: a limit reset gave back 50 points of the weekly limit`). A reset time that moves by seconds
+between readings (Codex's) is the same window. A session paused until the scheduled reset is released when the
+figure drops below the share it paused at, or a later window begins.
 A reserve time already in the past is replaced by a warning instead of an obsolete clock time.
 
 **How current the numbers are.** Nothing fetches fresh numbers on its own: any request spends tokens and may open a

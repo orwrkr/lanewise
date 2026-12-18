@@ -37,9 +37,11 @@
   matches `--key`). Totals are kept for 60 days; an executor run counts on the day it ended, a session by each
   message's day. For a subscription (Claude login, Codex account) the report adds the project's estimated share of
   the weekly and 5-hour limits by tokens and cost, with separate coverage for each window (only days with tokens
-  and limit samples); zeros and missing samples are explicit, also per day, in JSON and CSV. Say it is measured
-  against this machine's sessions only; cache reads are excluded from the token share. A block after the table gives
-  the session time of the same days (`orch activity`): work and idle added up over the sessions, and all sessions
-  together; left out with a provider, model or key filter.
+  and limit samples); zeros and missing samples are explicit, also per day, in JSON and CSV. After the subscription
+  lines it prints what a limit reset gave back, one line per day and window (`2026-12-17: a limit reset gave back
+  50 points of the weekly limit`); `--json` carries the same figures per subscription window and day (`returns`).
+  Say it is measured against this machine's sessions only; cache reads are excluded from the token share. A block
+  after the table gives the session time of the same days (`orch activity`): work and idle added up over the
+  sessions, and all sessions together; left out with a provider, model or key filter.
 - A lead session's `paid_via` is `api` when the environment has an Anthropic key/token or Bedrock/Vertex/Foundry switch, the native
   account is a key profile, or the lead is not Claude; otherwise it is subscription, frozen on first observation.

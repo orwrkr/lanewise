@@ -324,12 +324,10 @@ def week_recent_basis(mins):
     return "the last %d min" % max(total, 1)
 
 
-def week_restart(history, used, reset, measured):
-    """When the current window was last reset early — a limit reset: the time of the sample before its newest drop (a
-    lower share than the one before it, among the samples of this window and the current measurement); None when it
-    was not. The reset came after that sample, so the time since it is not underestimated."""
-    if reset is None or measured is None:
-        return None
+def week_consumption(history, used, reset, measured, start):
+    """Points consumed in the current window since `start`: the first sample's figure counts as used since the window
+    start, every later rise adds the difference, a drop adds nothing, and the current measurement comes last. Samples
+    of another window or from before `start` do not count. None when the history has no sample of this window in it."""
     rows = []
     for h in history or []:
         if not (isinstance(h, list) and len(h) == 3):
@@ -339,21 +337,26 @@ def week_restart(history, used, reset, measured):
             u = float(h[1])
         except (TypeError, ValueError):
             continue
-        if ts and r and ts <= measured and abs((r - reset).total_seconds()) < WEEK_NEW_WINDOW_H * 3600:
+        if not (ts and r) or abs((r - reset).total_seconds()) >= WEEK_NEW_WINDOW_H * 3600:
+            continue
+        if start <= ts <= measured:
             rows.append((ts, u))
+    if not rows:
+        return None
     rows.sort(key=lambda s: s[0])
     rows.append((measured, float(used)))
-    start = None
-    for (t0, u0), (_t1, u1) in zip(rows, rows[1:]):
-        if u1 < u0:
-            start = t0
-    return start
+    spent = rows[0][1]
+    for (_t0, u0), (_t1, u1) in zip(rows, rows[1:]):
+        spent += max(u1 - u0, 0.0)
+    return spent
 
 
 def week_rates(history, used, reset, measured, window_minutes=10080):
     """[(%/min, basis, minutes of samples)] of the week: the pace of the last 7 days from week_history when there is
     one, then the window average when it is computable — the recent pace first, so a caller that wants the one current
-    estimate (week_rate) takes it and not the higher of the two. After a limit reset the average is the one since it."""
+    estimate (week_rate) takes it and not the higher of the two. The average counts consumption: the rises within the
+    current window since its start (a drop adds nothing) over the minutes since the window start; without a sample of
+    this window it is the current figure over the elapsed time."""
     out = []
     recent = week_recent_pace(history, used, reset, measured)
     if recent is not None:
@@ -361,13 +364,10 @@ def week_rates(history, used, reset, measured, window_minutes=10080):
     if reset is None or measured is None:
         return out
     start = reset - dt.timedelta(minutes=window_minutes)
-    restart = week_restart(history, used, reset, measured)
-    basis = "the week's average"
-    if restart is not None and restart > start:
-        start, basis = restart, "the average since the limit reset"
     elapsed = (measured - start).total_seconds() / 60.0
     if elapsed >= PACE_MIN_ELAPSED:
-        out.append((used / elapsed, basis, elapsed))
+        spent = week_consumption(history, used, reset, measured, start)
+        out.append(((float(used) if spent is None else spent) / elapsed, "the week's average", elapsed))
     return out
 
 

@@ -594,7 +594,7 @@ def daily_project_label(project, folder=None, width=None):
 def daily_available(store):
     """Every local day the store holds anything for, oldest first."""
     days = set()
-    for key in ("runs", "limits", "balances"):
+    for key in ("runs", "limits", "limit_returns", "balances"):
         days.update(d for d in (store.get(key) or {}) if isinstance(d, str))
     for slab in (store.get("sessions") or {}).values():
         if isinstance(slab, dict) and isinstance(slab.get("days"), dict):
@@ -662,6 +662,19 @@ def daily_limit_sum(store, days, account, window):
     return total, have, missing
 
 
+def daily_limit_returns(store, days, account, window):
+    """{day: points} the limit resets gave back to one subscription window in the interval."""
+    out = {}
+    table = store.get("limit_returns") if isinstance(store.get("limit_returns"), dict) else {}
+    for day in days:
+        by = table.get(day) if isinstance(table.get(day), dict) else {}
+        by = by.get(account) if isinstance(by.get(account), dict) else {}
+        value = by.get(window)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            out[day] = round(float(value), 4)
+    return out
+
+
 def daily_subscriptions(store, days, leaves, project, all_projects):
     """The subscription estimate of the interval, per subscription account: the points of the weekly limit used in
     all (and of the 5-hour windows), the token and cost share of each project on it, and the points those shares
@@ -697,6 +710,7 @@ def daily_subscriptions(store, days, leaves, project, all_projects):
                                      points_by_cost=round(used * sc, 2)))
             windows[window] = {"points": round(used, 4),
                                "total_points": round(daily_limit_sum(store, days, account, window)[0], 4),
+                               "returns": daily_limit_returns(store, days, account, window),
                                "covered_days": sorted(covered),
                                "missing_days": sorted(set(days) - sampled), "days_with_limits": len(sampled),
                                "no_limit_data": not covered, "tokens": tokens, "cost_usd": round(cost, 6),
@@ -796,6 +810,24 @@ def daily_balance_lines(balances, leaves):
         lines.append("  %-20s %s" % (daily_cut(b["name"], 20), text))
         for rise in b["rises"]:
             lines.append("    %s: a rise of %s (a top-up)" % (rise["day"], money(rise["amount"], rise["currency"])))
+    return lines
+
+
+def daily_return_lines(store, days):
+    """One line per day and subscription window a limit reset gave back points to, after the subscription lines."""
+    table = store.get("limit_returns") if isinstance(store.get("limit_returns"), dict) else {}
+    lines = []
+    for day in days:
+        by = table.get(day) if isinstance(table.get(day), dict) else {}
+        for account in sorted(by):
+            acc = by.get(account) if isinstance(by.get(account), dict) else {}
+            for window, label in (("seven_day", "weekly limit"), ("five_hour", "5-hour limit")):
+                value = acc.get(window)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                    if account != "claude":
+                        label = "%s %s" % (scope_name(account) or account, label)
+                    lines.append("    %s: a limit reset gave back %s points of the %s"
+                                 % (day, daily_points(value), label))
     return lines
 
 
@@ -1078,6 +1110,11 @@ def cmd_usage_daily(a):
         for line in lines:
             print(line)
     lines = daily_subscription_lines(subs, since, until, project, all_projects, folder)
+    if lines:
+        print()
+        for line in lines:
+            print(line)
+    lines = daily_return_lines(store, days)
     if lines:
         print()
         for line in lines:

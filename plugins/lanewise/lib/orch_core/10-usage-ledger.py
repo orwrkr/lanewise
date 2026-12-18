@@ -25,7 +25,9 @@ USAGE_FILE = ORCH_HOME / "usage.jsonl"
 #   limits   — the subscription samples (Claude's snapshot history, Codex's week history and current windows): the
 #              positive steps between consecutive samples, each on the day of the later sample; a window whose reset
 #              changed counts its first figure in full. A sample missed while nothing ran puts its whole step on the
-#              day of the next sample; the interval total stays right.
+#              day of the next sample; the interval total stays right. Points used are consumption only; what a reset
+#              gave back is kept beside them (limit_returns): the difference of a drop within one window, or the
+#              previous window's last figure when a sample shows a window restarting before its reset.
 # Days older than DAILY_KEEP_DAYS are pruned whenever the store is written.
 
 DAILY_FILE = ORCH_HOME / "daily_usage.json"
@@ -151,7 +153,7 @@ def daily_shape(data):
     import math
     if not isinstance(data, dict):
         raise ValueError("expected a daily store object")
-    for key in ("runs", "run_ids", "sessions", "limits", "balances", "limit_tails"):
+    for key in ("runs", "run_ids", "sessions", "limits", "limit_returns", "balances", "limit_tails"):
         if key in data and not isinstance(data[key], dict):
             raise ValueError("expected an object for " + key)
         if not isinstance(data.get(key), dict):
@@ -161,15 +163,16 @@ def daily_shape(data):
     for slab in data["sessions"].values():
         if not isinstance(slab.get("days"), dict):
             raise ValueError("expected session days")
-    for key in ("limits", "balances", "limit_tails"):
+    for key in ("limits", "limit_returns", "balances", "limit_tails"):
         for by in data[key].values():
             if any(not isinstance(v, dict) for v in by.values()):
                 raise ValueError("expected objects inside " + key)
-    for by in data["limits"].values():
-        for windows in by.values():
-            if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
-                   for v in windows.values()):
-                raise ValueError("expected finite limit points")
+    for key in ("limits", "limit_returns"):
+        for by in data[key].values():
+            for windows in by.values():
+                if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                       for v in windows.values()):
+                    raise ValueError("expected finite limit points")
     buckets = list(data["runs"].values())
     for slab in data["sessions"].values():
         buckets.extend(slab["days"].values())
@@ -217,7 +220,7 @@ def daily_prune(store):
     """Drop the days older than DAILY_KEEP_DAYS, and the sessions left with none. True when anything went."""
     cutoff = (now().date() - dt.timedelta(days=DAILY_KEEP_DAYS - 1)).isoformat()
     changed = False
-    for key in ("runs", "run_ids", "limits", "balances"):
+    for key in ("runs", "run_ids", "limits", "limit_returns", "balances"):
         days = store.get(key) if isinstance(store.get(key), dict) else {}
         for day in [d for d in list(days) if not isinstance(d, str) or d < cutoff]:
             del days[day]
@@ -661,14 +664,28 @@ def daily_limit_samples():
     return out
 
 
-def daily_limit_steps(tail, samples):
-    """([(day, points)], new_tail) of one window's samples: the rise between consecutive samples of one window; a
-    window whose reset time changed restarted, so its first figure counts in full. A lower figure within one window
-    is a limit reset (stale readings never reach the samples: save_usage drops them): it adds nothing, and the rise
-    counts on from it. A sample strictly older than the tail's moment was counted by an earlier fold and is
-    skipped; a sample at exactly that moment is folded once: within the same reset the higher figure of that moment
-    counts the difference."""
-    events, seen = [], set()
+LIMIT_SLACK = {"seven_day": WEEK_NEW_WINDOW_H * 3600, "five_hour": 600}   # seconds a reset time moves within a window
+
+
+def daily_same_window(a, b, slack):
+    """True when two reset times name one window: equal, or both readable and under `slack` seconds apart (Codex
+    reports its reset a few seconds off from one reading to the next)."""
+    if a == b:
+        return True
+    ta, tb = parse_iso(str(a or "")), parse_iso(str(b or ""))
+    return bool(slack) and ta is not None and tb is not None and abs((ta - tb).total_seconds()) < slack
+
+
+def daily_limit_steps(tail, samples, slack=0):
+    """([(day, points)], new_tail, [(day, points)] returned) of one window's samples: the rise between consecutive
+    samples of one window; a window whose reset time changed (by `slack` seconds or more) restarted, so its first
+    figure counts in full. A lower
+    figure within one window is a limit reset (stale readings never reach the samples: save_usage drops them): it adds
+    nothing to the points, and the rise counts on from it; it gives back the difference. A window whose sample comes
+    before the previous window's reset time restarted early: it gives back the previous window's last figure. A sample
+    strictly older than the tail's moment was counted by an earlier fold and is skipped; a sample at exactly that
+    moment is folded once: within the same reset the higher figure of that moment counts the difference."""
+    events, returns, seen = [], [], set()
     state = dict(tail) if isinstance(tail, dict) else None
     for t, used, reset in sorted(samples, key=lambda s: s[0]):
         key = (iso(t), round(used, 4), reset)
@@ -683,18 +700,24 @@ def daily_limit_steps(tail, samples):
             continue
         if last is not None and t == last:      # the same moment: the higher figure of that moment is the real one
             old = float(state.get("used") or 0.0)
-            if reset == state.get("resets_at") and used > old:
+            if daily_same_window(reset, state.get("resets_at"), slack) and used > old:
                 events.append((day_str(t), used - old))
                 state = {"at": iso(t), "used": used, "resets_at": reset, "day": day_str(t)}
             continue
-        if reset != state.get("resets_at"):
+        old = float(state.get("used") or 0.0)
+        if not daily_same_window(reset, state.get("resets_at"), slack):
+            prev_reset = parse_iso(str(state.get("resets_at") or ""))
+            if prev_reset is not None and t < prev_reset and old > 0:
+                returns.append((day_str(t), old))
             step = max(used, 0.0)
         else:
-            step = max(used - float(state.get("used") or 0.0), 0.0)
+            if used < old:
+                returns.append((day_str(t), old - used))
+            step = max(used - old, 0.0)
         if step > 0:
             events.append((day_str(t), step))
         state = {"at": iso(t), "used": used, "resets_at": reset, "day": day_str(t)}
-    return events, state
+    return events, state, returns
 
 
 LIMIT_IMPOSSIBLE = {"seven_day": 200.0, "five_hour": 600.0}   # at most one reset a day: 100 + 100, 300 + 300
@@ -702,10 +725,12 @@ LIMIT_IMPOSSIBLE = {"seven_day": 200.0, "five_hour": 600.0}   # at most one rese
 
 def daily_repair_limits(store, groups, t):
     """One-time repair of the limit points inflated by repeated folds: for each account and window with samples,
-    re-derive the points of every day fully covered by the retained samples (each day after the day of the first
-    sample, through today) from those samples alone, starting with no tail, and set the tail from the last sample;
-    on days the samples do not cover, drop a single-day value that is impossible."""
+    re-derive the points and the points resets gave back of every day fully covered by the retained samples (each
+    day after the day of the first sample, through today) from those samples alone, starting with no tail, and set
+    the tail from the last sample; on days the samples do not cover, drop a single-day value that is impossible."""
     limits = store.get("limits") if isinstance(store.get("limits"), dict) else store.setdefault("limits", {})
+    returns = store.get("limit_returns") if isinstance(store.get("limit_returns"), dict) \
+        else store.setdefault("limit_returns", {})
     tails = store.get("limit_tails") if isinstance(store.get("limit_tails"), dict) else store.setdefault("limit_tails", {})
     today = t.date()
     covered = {}
@@ -719,7 +744,10 @@ def daily_repair_limits(store, groups, t):
             by = limits.get(day_key)
             if isinstance(by, dict) and isinstance(by.get(account), dict):
                 by[account].pop(window, None)
-        events, state = daily_limit_steps(None, samples)
+            by_return = returns.get(day_key)
+            if isinstance(by_return, dict) and isinstance(by_return.get(account), dict):
+                by_return[account].pop(window, None)
+        events, state, back = daily_limit_steps(None, samples, LIMIT_SLACK.get(window, 0))
         points = {}
         for day_key, value in events:
             if day_key in days:
@@ -729,6 +757,13 @@ def daily_repair_limits(store, groups, t):
                 points.setdefault(day_str(sampled_at), 0.0)
         for day_key, value in points.items():
             limits.setdefault(day_key, {}).setdefault(account, {})[window] = round(float(value), 4)
+        given = {}
+        for day_key, value in back:
+            if day_key in days:
+                given[day_key] = given.get(day_key, 0.0) + value
+        for day_key, value in given.items():
+            if value > 0:
+                returns.setdefault(day_key, {}).setdefault(account, {})[window] = round(float(value), 4)
         if state is not None:
             tails.setdefault(account, {})[window] = state
     for day_key in list(limits):
@@ -753,6 +788,8 @@ def daily_fold_limits(store, force=False):
     if not USAGE_SNAPSHOT.exists() and not CODEX_USAGE_FILE.exists():
         return False
     limits = store.get("limits") if isinstance(store.get("limits"), dict) else store.setdefault("limits", {})
+    returns = store.get("limit_returns") if isinstance(store.get("limit_returns"), dict) \
+        else store.setdefault("limit_returns", {})
     tails = store.get("limit_tails") if isinstance(store.get("limit_tails"), dict) else store.setdefault("limit_tails", {})
     changed = False
     groups = daily_limit_samples()
@@ -764,7 +801,7 @@ def daily_fold_limits(store, force=False):
         if not samples:
             continue
         tail = tails.get(account) if isinstance(tails.get(account), dict) else {}
-        events, state = daily_limit_steps(tail.get(window), samples)
+        events, state, back = daily_limit_steps(tail.get(window), samples, LIMIT_SLACK.get(window, 0))
         for sampled_at, _used, _reset in samples:
             by = limits.setdefault(day_str(sampled_at), {}).setdefault(account, {})
             if window not in by:             # zero steps still provide coverage for this window on that day
@@ -774,6 +811,11 @@ def daily_fold_limits(store, force=False):
             by = limits.setdefault(day, {}).setdefault(account, {})
             by[window] = round(float(by.get(window) or 0.0) + points, 4)
             changed = True
+        for day, points in back:
+            if points > 0:
+                by = returns.setdefault(day, {}).setdefault(account, {})
+                by[window] = round(float(by.get(window) or 0.0) + points, 4)
+                changed = True
         if state is not None:
             by = limits.setdefault(state.get("day") or day_str(t), {}).setdefault(account, {})
             if window not in by:                 # a sample for that day, even with no rise: the limit data exists

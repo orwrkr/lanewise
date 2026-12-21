@@ -50,16 +50,18 @@ def learn_session_id(data):
         os.environ["ORCH_SESSION_ID"] = str(data["session_id"])
 
 
-def ledger_append(rec):
+def ledger_append(rec, when=None):
+    """Append a record stamped with `when` (a datetime; default now). True when it was written."""
     if os.environ.get("ORCH_USAGE_LOG", "1") == "0":
-        return
+        return False
     try:
         USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
         with state_lock(ORCH_HOME / ".usage.lock"):
             with USAGE_FILE.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(dict(rec, ts=iso_precise(now())), ensure_ascii=False) + "\n")
+                f.write(json.dumps(dict(rec, ts=iso_precise(when or now())), ensure_ascii=False) + "\n")
+        return True
     except (OSError, StateError):
-        pass                     # the ledger is a convenience: never fail a run because of it
+        return False             # the ledger is a convenience: never fail a run because of it
 
 
 def ledger_read():

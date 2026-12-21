@@ -409,4 +409,103 @@ printf '' > "$ORCH_HOME/agent-sdk/venv/Scripts/python.exe"; printf '' > "$ORCH_H
 out=$($ORCH doctor 2>&1)
 contains "$out" "✘ Agent SDK (claude-sdk) .*does not load claude-agent-sdk" "orch doctor: an environment that does not load the SDK is a problem"
 rm -rf "$ORCH_HOME/agent-sdk/venv"
+# runs killed together with `orch run`: no status in meta.json, the process gone, nothing written for 5 minutes →
+# logged once as KILLED with the usage of usage_live.json, at the time of its last write
+DEADPID=$($PY -c 'import os; print(os.getpid())')           # a process that has run and ended
+$PY -c 'import os, time; print(os.getpid(), flush=True); time.sleep(300)' > "$T/alive.pid" &
+ALIVEJOB=$!
+for _i in $(seq 1 100); do [[ -s "$T/alive.pid" ]] && break; sleep 0.1; done
+ALIVEPID=$(cat "$T/alive.pid")
+mkdir -p "$T/other"
+$PY - "$REPO/.lanewise/runs" "$(native "$T/other")" "$DEADPID" "$ALIVEPID" "$T/orphans.json" "$ORCH_HOME/usage.jsonl" <<'EOF'
+import datetime, json, os, sys, time
+runs, other, dead, alive, out, ledger = sys.argv[1:7]
+dead, alive = int(dead), int(alive)
+now = time.time()
+usage = {"input_tokens": 2000000, "cached_input_tokens": 0, "output_tokens": 100000, "model": "claude-sonnet-5-5"}
+expect = {}
+def make(base, rid, pid, age, begun=None):
+    d = os.path.join(base, rid)
+    os.makedirs(d)
+    # `begun`: when the run started, if not before its files (a live process must not look newer than its run)
+    started = datetime.datetime.fromtimestamp(begun or now - age - 120).astimezone().isoformat(timespec="seconds")
+    meta = {"id": rid, "provider": "claude-sdk", "profile": "credits", "model": "sonnet", "effort": "high",
+            "mode": "write", "task": "orphan " + rid, "session": "sess-orphan", "cwd": os.path.dirname(os.path.dirname(base)),
+            "started": started, "label": "claude-sdk@credits", "billing": "api"}
+    if pid is not None:
+        meta["pid"] = pid
+    json.dump(meta, open(os.path.join(d, "meta.json"), "w", encoding="utf-8"))
+    json.dump(usage, open(os.path.join(d, "usage_live.json"), "w", encoding="utf-8"))
+    open(os.path.join(d, "log.txt"), "w", encoding="utf-8").write("working\n")
+    for name in ("usage_live.json", "log.txt"):
+        os.utime(os.path.join(d, name), (now - age, now - age))
+    expect[rid] = now - age
+make(runs, "orph-dead", dead, 600)            # the process is gone and the files are 10 minutes old → logged
+make(runs, "orph-fresh", dead, 60)            # the files changed a minute ago → left alone
+make(runs, "orph-alive", alive, 600, begun=now)   # the process runs → left alone
+make(runs, "orph-nopid", None, 7 * 3600)      # an older orch (no pid): dead after 6 hours of quiet → logged
+make(os.path.join(other, ".lanewise", "runs"), "orph-other", dead, 600)    # another project, known from the ledger
+with open(ledger, "a", encoding="utf-8") as f:
+    f.write(json.dumps({"kind": "run", "id": "known-other", "project": "other", "project_path": other,
+                        "provider": "claude-sdk", "status": "OK", "cost_usd": 0,
+                        "ts": datetime.datetime.now().astimezone().isoformat(timespec="microseconds")}) + "\n")
+json.dump(expect, open(out, "w", encoding="utf-8"))
+EOF
+out=$($ORCH status)
+contains "$out" "Logged 3 runs killed together with orch run (status KILLED): " "status logs the killed runs and says so"
+killed_check() {   # <expected count of KILLED records>
+  $PY - "$ORCH_HOME/usage.jsonl" "$T/orphans.json" "$1" "$REPO/.lanewise/runs" "$(native "$T/other")/.lanewise/runs" <<'EOF'
+import datetime, json, os, sys
+recs = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]
+expect = json.load(open(sys.argv[2], encoding="utf-8"))
+killed = [r for r in recs if r.get("status") == "KILLED"]
+assert len(killed) == int(sys.argv[3]), [r.get("id") for r in killed]
+by = {r["id"]: r for r in killed}
+assert set(by) == {"orph-dead", "orph-nopid", "orph-other"}, sorted(by)
+for rid, r in by.items():
+    assert r["kind"] == "run" and r["provider"] == "claude-sdk" and r["label"] == "claude-sdk@credits", r
+    assert r["billing"] == "api" and r["model"] == "claude-sonnet-5-5" and r["task"] == "orphan " + rid, r
+    assert r["usage"]["input_tokens"] == 2000000 and r["cost_usd"] > 0, r
+    ts = datetime.datetime.fromisoformat(r["ts"]).timestamp()
+    assert abs(ts - expect[rid]) < 2, (rid, r["ts"], expect[rid])           # the files' time, not now
+    assert r["elapsed_s"] >= 100, r
+for base, rid in ((sys.argv[4], "orph-dead"), (sys.argv[4], "orph-nopid"), (sys.argv[5], "orph-other")):
+    meta = json.load(open(os.path.join(base, rid, "meta.json"), encoding="utf-8"))
+    assert meta["status"] == "KILLED" and meta["usage"]["output_tokens"] == 100000 and meta["finished"], meta
+    assert meta["elapsed_s"] >= 100, meta
+for rid in ("orph-fresh", "orph-alive"):
+    meta = json.load(open(os.path.join(sys.argv[4], rid, "meta.json"), encoding="utf-8"))
+    assert "status" not in meta, meta
+EOF
+}
+killed_check 3 && ok "usage log: KILLED records with the usage, the cost and the files' time; fresh and live runs untouched; another project found" || bad "killed runs in the usage log"
+out=$($ORCH status)
+lacks "$out" "killed together with orch run" "a second orch status logs nothing more"
+killed_check 3 && ok "…and the usage log still holds each run once" || bad "a killed run was logged twice"
+# two sweeps at the same time: one record per run
+$PY - "$REPO/.lanewise/runs/orph-late" "$DEADPID" <<'EOF'
+import datetime, json, os, sys, time
+d = sys.argv[1]; os.makedirs(d)
+t = time.time() - 700
+json.dump({"id": "orph-late", "provider": "claude-sdk", "model": "sonnet", "mode": "write", "task": "late", "cwd": os.path.dirname(os.path.dirname(os.path.dirname(d))),
+           "started": datetime.datetime.fromtimestamp(t - 60).astimezone().isoformat(timespec="seconds"), "pid": int(sys.argv[2]),
+           "label": "claude-sdk@credits", "billing": "api"}, open(os.path.join(d, "meta.json"), "w", encoding="utf-8"))
+json.dump({"input_tokens": 10, "output_tokens": 1, "model": "claude-sonnet-5-5"}, open(os.path.join(d, "usage_live.json"), "w", encoding="utf-8"))
+os.utime(os.path.join(d, "usage_live.json"), (t, t))
+EOF
+$ORCH status >/dev/null 2>&1 & S1=$!
+$ORCH status >/dev/null 2>&1 & S2=$!
+wait $S1 $S2
+[[ $(grep -c '"id": "orph-late"' "$ORCH_HOME/usage.jsonl") == 1 ]] && ok "two sweeps at once log a run once" || bad "a run killed together with orch run was logged $(grep -c '"id": "orph-late"' "$ORCH_HOME/usage.jsonl") times"
+kill "$ALIVEJOB" 2>/dev/null; wait "$ALIVEJOB" 2>/dev/null
+# a ledger record from before the Console's figure is already in it: the typed-in figure is not reduced by it
+out=$($ORCH balance claude-sdk@credits --set 92.77 2>&1); expect_rc 0 $? "balance figure typed in after the killed runs"
+out=$($ORCH status)
+contains "$out" "Claude plan credits (Claude SDK@credits): \$92\.77 of \$100 left (Console \$92\.77 at" "a killed run logged at its last write, before the figure, is not subtracted from it"
+$PY - "$ORCH_HOME/balances.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+d.pop("claude-sdk@credits", None)
+json.dump(d, open(sys.argv[1], "w", encoding="utf-8"))
+EOF
 $ORCH profile use claude-sdk inherit >/dev/null

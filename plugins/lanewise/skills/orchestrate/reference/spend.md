@@ -55,6 +55,9 @@ Default limit **10 USD**; `orch spend limit <scope> N` or `off`. Two modes per s
 - A refused or killed run exits **75** and the header/usage log say `SPEND_LIMIT`; a killed run still logs the
   partial usage it spent. At **80%** a warning appears in `orch status` (an `API spend:` line), and a 💡 event fires once
   per counter period (per month for `month`, per baseline for `manual`; again at 100%).
+- A run killed together with `orch run` (Claude Code stops background shells when memory runs low) is logged as
+  `KILLED` with the usage it had reached, at the time of its last write, by `orch status`, the session start and the
+  next `orch run`.
 - **Lead mode** (default `continue`) governs the orchestrator itself: `orch launch` refuses at the limit under
   `stop`/`evaluate`, and `orch key` (the apiKeyHelper) refuses past the threshold — `stop` at 100%, `evaluate`
   past the overrun — which makes a Claude session's requests fail. A DeepSeek lead has no such per-request hook,

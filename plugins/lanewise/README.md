@@ -487,7 +487,7 @@ Session 3f9a1c2e · “Config parser” · 29.10 12:01–16:40
 ```
 
 - **Claude: main thread and subagents** — taken straight from the Claude Code session transcript: the model, effort and tokens of every response. For a subagent, its type and the task `description` are shown.
-- **Codex, DeepSeek and the Claude executor** — every `orch run` writes to `~/.lanewise/usage.jsonl` the model, the task (`--task` or the first line of the prompt), the status, the time and the tokens reported by the adapter.
+- **Codex, DeepSeek and the Claude executor** — every `orch run` writes to `~/.lanewise/usage.jsonl` the model, the task (`--task` or the first line of the prompt), the status, the time and the tokens reported by the adapter. A run killed together with `orch run` is logged as `KILLED` with the usage it had reached.
 - **A DeepSeek-led session** shows `lead: deepseek…` in its header and DeepSeek model ids for the main thread and subagents.
 - **Manual agents** don't report tokens. For them you see who did the work (the `AGENT:` line from RESULT.md), with which model and how long it took.
 

@@ -37,7 +37,7 @@ blocked, top up, then `orch spend reset <scope> [--limit N]` (the reset can also
   session is recorded at SessionEnd, split at counter resets and month starts, each message priced at its own time:
   what was spent before a reset stays out of the new counter, and a session across the 1st counts per month.
 - The cost is an **estimate**: tokens × the prices in `plugins/lanewise/registry/prices.json` (a personal copy at
-  `~/.lanewise/prices.json` overrides it). Cache writes fold into the input price; DeepSeek uses its peak rates,
+  `~/.lanewise/prices.json` overrides it). Cache writes are priced at the model's `cache_write` rate where the usage reports them (Claude), else at the input price; DeepSeek uses its peak rates,
   halved off-peak (see below). The cost is frozen into the ledger entry as `cost_usd` at run time, with the price
   `as_of`; later price changes don't rewrite history. It will not match the provider's invoice to the cent.
 

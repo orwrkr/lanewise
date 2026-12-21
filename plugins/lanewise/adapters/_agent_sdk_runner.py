@@ -57,13 +57,18 @@ def to_event(msg, sdk, errors):
 
 
 def options(spec, sdk):
-    """ClaudeAgentOptions from the adapter's spec: no settings, no MCP servers, the adapter's tools and rules."""
+    """ClaudeAgentOptions from the adapter's spec: no settings, no MCP servers, the adapter's tools and rules. The role
+    and project rules go to the CLI as a file (`--append-system-prompt-file`), not as text in the preset's `append`:
+    the SDK would put that text on the command line, which Windows limits to 32,767 characters."""
+    extra_args = dict(spec.get("extra_args") or {})
+    if spec.get("system_file"):
+        extra_args["append-system-prompt-file"] = str(spec["system_file"])
     return sdk.ClaudeAgentOptions(
         cwd=spec["cwd"], model=spec["model"], effort=spec.get("effort") or None,
         tools=list(spec["tools"]), allowed_tools=list(spec["allowed"]), disallowed_tools=list(spec["disallowed"]),
         permission_mode="dontAsk", setting_sources=[], strict_mcp_config=True,
-        system_prompt={"type": "preset", "preset": "claude_code", "append": spec.get("append") or ""},
-        extra_args=dict(spec.get("extra_args") or {}), client_app=spec.get("client_app") or None)
+        system_prompt={"type": "preset", "preset": "claude_code"},
+        extra_args=extra_args, client_app=spec.get("client_app") or None)
 
 
 async def drive(spec, prompt, sdk):

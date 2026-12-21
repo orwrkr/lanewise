@@ -171,7 +171,9 @@ def command(claude, model, run_dir, isolation, extra_args, say, system_extra="")
 
 def sdk_spec(model, run_dir, say, system_extra=""):
     """The same executor as command() for the Agent SDK runner (adapters/_agent_sdk_runner.py): tools, permission
-    rules, role and project rules as data, in place of `claude -p` arguments."""
+    rules, role and project rules as data, in place of `claude -p` arguments. The role and rules go as the path of
+    the run's system.md (`system_file`), never as text: the SDK would put the text on the CLI's command line, and
+    Windows limits that to 32,767 characters."""
     tools, allowed = tool_policy()
     effort = (os.environ.get("ORCH_EFFORT") or "").lower()
     if effort and effort not in EFFORTS:
@@ -182,27 +184,31 @@ def sdk_spec(model, run_dir, say, system_extra=""):
                                                         " ".join(allowed), " ".join(disallowed)))
     return {"cwd": os.environ["ORCH_CWD"], "model": model, "effort": effort, "tools": tools.split(","),
             "allowed": allowed, "disallowed": disallowed,
-            "append": system_prompt(run_dir, system_extra).read_text(encoding="utf-8")}
+            "system_file": str(system_prompt(run_dir, system_extra))}
 
 
 def clean_live_usage(u, model):
-    """A message's usage → the ledger shape: uncached input (incl. cache writes), cache reads, output."""
-    return {"input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
+    """A message's usage → the ledger shape: uncached input (incl. cache writes), cache reads, output, and the cache
+    writes again on their own (a part of the input, never in addition to it)."""
+    writes = int(u.get("cache_creation_input_tokens") or 0)
+    return {"input_tokens": int(u.get("input_tokens") or 0) + writes,
             "cached_input_tokens": int(u.get("cache_read_input_tokens") or 0),
-            "output_tokens": int(u.get("output_tokens") or 0), "model": model}
+            "output_tokens": int(u.get("output_tokens") or 0), "cache_write_tokens": writes, "model": model}
+
+
+LIVE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "cache_write_tokens")
 
 
 def write_live(run_dir, live):
-    """The running total of a run's token usage → usage_live.json (for orch's mid-run spend check)."""
-    total = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+    """The running total of a run's token usage → usage_live.json (for orch's mid-run spend check). Per-model totals
+    carry the same fields as the run's total, so orch prices cache reads and writes of each model."""
+    total = dict.fromkeys(LIVE_FIELDS, 0)
     per_model = {}
     for u in live.values():
-        total["input_tokens"] += u["input_tokens"]
-        total["cached_input_tokens"] += u["cached_input_tokens"]
-        total["output_tokens"] += u["output_tokens"]
-        t = per_model.setdefault(u["model"], {"input_tokens": 0, "output_tokens": 0})
-        t["input_tokens"] += u["input_tokens"]
-        t["output_tokens"] += u["output_tokens"]
+        t = per_model.setdefault(u["model"], dict.fromkeys(LIVE_FIELDS, 0))
+        for k in LIVE_FIELDS:
+            total[k] += u.get(k, 0)
+            t[k] += u.get(k, 0)
     if per_model:
         total["model"] = max(per_model, key=lambda m: per_model[m]["output_tokens"])
         if len(per_model) > 1:
@@ -261,12 +267,17 @@ def write_usage(run_dir, result, model):
     per_model = {m: v for m, v in per_model.items() if isinstance(v, dict)}
     if per_model:                # the model id the API reports (an alias such as "sonnet" resolves to it)
         model = max(per_model, key=lambda m: int(per_model[m].get("outputTokens") or 0))
-    usage = {"input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
+    writes = int(u.get("cache_creation_input_tokens") or 0)
+    usage = {"input_tokens": int(u.get("input_tokens") or 0) + writes,
              "cached_input_tokens": int(u.get("cache_read_input_tokens") or 0),
-             "output_tokens": int(u.get("output_tokens") or 0), "model": model}
-    if len(per_model) > 1:       # e.g. the fast model of background calls
-        usage["models"] = {m: {"input_tokens": int(v.get("inputTokens") or 0),
-                               "output_tokens": int(v.get("outputTokens") or 0)} for m, v in per_model.items()}
+             "output_tokens": int(u.get("output_tokens") or 0), "cache_write_tokens": writes, "model": model}
+    if len(per_model) > 1:       # e.g. the fast model of background calls: same fields as the totals, per model
+        usage["models"] = {}
+        for m, v in per_model.items():
+            mw = int(v.get("cacheCreationInputTokens") or 0)
+            usage["models"][m] = {"input_tokens": int(v.get("inputTokens") or 0) + mw,
+                                  "cached_input_tokens": int(v.get("cacheReadInputTokens") or 0),
+                                  "output_tokens": int(v.get("outputTokens") or 0), "cache_write_tokens": mw}
     (run_dir / "usage.json").write_text(json.dumps(usage), encoding="utf-8")
 
 

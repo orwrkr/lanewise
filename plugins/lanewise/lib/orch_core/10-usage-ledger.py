@@ -90,11 +90,12 @@ def task_title(prompt, explicit=None):
 
 
 def read_usage(run_dir):
-    """Adapter's usage.json → {input_tokens (uncached), cached_input_tokens, output_tokens, model?} or None."""
+    """Adapter's usage.json → {input_tokens (uncached; incl. cache writes), cached_input_tokens, output_tokens,
+    cache_write_tokens? (a part of input_tokens), model?, models?} or None."""
     u = read_json(run_dir / "usage.json", None)
     if not isinstance(u, dict):
         return None
-    clean = {k: int(u[k]) for k in ("input_tokens", "cached_input_tokens", "output_tokens")
+    clean = {k: int(u[k]) for k in ("input_tokens", "cached_input_tokens", "output_tokens", "cache_write_tokens")
              if isinstance(u.get(k), (int, float))}
     if u.get("model"):
         clean["model"] = str(u["model"])
@@ -130,17 +131,21 @@ def transcript_counts(u):
 
 
 def ledger_counts(u):
-    """{in, cr, cw, out} of a ledger run record's usage (the adapter's own names)."""
+    """{in, cr, cw, out} of a ledger run record's usage (the adapter's own names). The adapter's `input_tokens` holds
+    its cache writes (`cache_write_tokens`) too: they are split out here, so in + cw is still its input."""
     u = u if isinstance(u, dict) else {}
-    return {"in": tok_int(u.get("input_tokens")), "cr": tok_int(u.get("cached_input_tokens")),
-            "cw": tok_int(u.get("cache_creation_input_tokens")), "out": tok_int(u.get("output_tokens"))}
+    writes = min(tok_int(u.get("cache_write_tokens")), tok_int(u.get("input_tokens")))
+    return {"in": tok_int(u.get("input_tokens")) - writes, "cr": tok_int(u.get("cached_input_tokens")),
+            "cw": writes, "out": tok_int(u.get("output_tokens"))}
 
 
 def daily_message_cost(model, counts, stamp=None):
-    """USD of one transcript message at its model's price at its own time (cache writes at the input rate), or 0.
-    Priced per message, so a session's day is priced at the times it ran, not at one time for the whole day."""
+    """USD of one transcript message at its model's price at its own time (cache writes at the model's cache-write
+    rate, else at the input rate), or 0. Priced per message, so a session's day is priced at the times it ran, not at
+    one time for the whole day."""
     usage = {"input_tokens": tok_int(counts.get("in")) + tok_int(counts.get("cw")),
-             "cached_input_tokens": tok_int(counts.get("cr")), "output_tokens": tok_int(counts.get("out"))}
+             "cached_input_tokens": tok_int(counts.get("cr")), "output_tokens": tok_int(counts.get("out")),
+             "cache_write_tokens": tok_int(counts.get("cw"))}
     t = parse_iso(str(stamp).replace("Z", "+00:00")) if isinstance(stamp, str) and stamp else None
     try:
         return usage_cost(usage, transcript_provider(model), str(model), when=t or now())

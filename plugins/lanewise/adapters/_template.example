@@ -23,7 +23,9 @@
 #   result: final answer → $ORCH_OUTPUT_FILE; everything else (stdout/stderr) → the run log
 #   tokens: if possible $ORCH_RUN_DIR/usage.json —
 #         {"input_tokens": <uncached>, "cached_input_tokens": <from cache>, "output_tokens": N, "model": "<actual>"}
-#         (goes into orch usage — which model, what for and how much it spent)
+#         (goes into orch usage — which model, what for and how much it spent). An adapter that knows its cache writes
+#         adds "cache_write_tokens": N — a part of input_tokens, never in addition to it — and orch prices those at the
+#         model's cache_write rate. Several models: "models": {"<id>": {the same fields}} (priced per model).
 #   exit: 0 ok · 75 subscription/balance limit (the reset time can be written to $ORCH_RUN_DIR/quota_until,
 #         format: "18:00", "+2h", "2026-10-26 09:00"; "manual" — until a manual `orch quota clear`) · other — error
 #   Optional quota_kind contains "capacity" for provider model capacity; quota_model.json contains the model id as a

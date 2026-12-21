@@ -76,10 +76,12 @@ def project_transcripts(project):
 
 
 def claude_tokens(u):
-    """Anthropic usage → uncached input (incl. cache writes), cache reads, output."""
-    return {"input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
+    """Anthropic usage → uncached input (incl. cache writes), cache reads, output, and the cache writes on their own
+    (a part of the input, never in addition to it)."""
+    writes = int(u.get("cache_creation_input_tokens") or 0)
+    return {"input_tokens": int(u.get("input_tokens") or 0) + writes,
             "cached_input_tokens": int(u.get("cache_read_input_tokens") or 0),
-            "output_tokens": int(u.get("output_tokens") or 0)}
+            "output_tokens": int(u.get("output_tokens") or 0), "cache_write_tokens": writes}
 
 
 def parse_transcript(path):
@@ -133,7 +135,7 @@ def parse_transcript(path):
     rows = {}
     for owner, model, effort, u, _ts in msgs.values():
         r = rows.setdefault((owner, model), {"model": model, "efforts": [], "calls": 0, "input_tokens": 0,
-                                             "cached_input_tokens": 0, "output_tokens": 0})
+                                             "cached_input_tokens": 0, "output_tokens": 0, "cache_write_tokens": 0})
         r["calls"] += 1
         for k, v in claude_tokens(u).items():
             r[k] += v

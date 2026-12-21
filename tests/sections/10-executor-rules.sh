@@ -16,7 +16,8 @@ recs = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]
 cx = [r for r in recs if r["kind"] == "run" and r["provider"] == "codex" and r["task"] == "Implement the café parser"][-1]
 ds = [r for r in recs if r["kind"] == "run" and r["provider"] == "deepseek" and r["task"] == "Café parser tests"][-1]
 assert cx["session"] == "sess-test" and cx["model"] == "gpt-6.1-terra" and cx["usage"]["output_tokens"] == 30, cx
-assert ds["usage"] == {"input_tokens": 150, "cached_input_tokens": 400, "output_tokens": 25, "model": "deepseek-flash"}, ds
+assert ds["usage"] == {"input_tokens": 150, "cached_input_tokens": 400, "output_tokens": 25, "cache_write_tokens": 50,
+                       "model": "deepseek-flash"}, ds      # the cache writes are a part of input_tokens (100 + 50)
 EOF
 # a worktree holds no git-ignored files: an @import it lacks comes from the project folder
 IP="$T/import-proj"; mkdir -p "$IP/.local-notes" "$IP/docs" && git -C "$IP" init -q && git -C "$IP" config user.email t@t && git -C "$IP" config user.name t \

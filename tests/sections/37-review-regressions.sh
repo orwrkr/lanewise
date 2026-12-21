@@ -809,6 +809,18 @@ def spend_limits():
     assert m.price_for("deepseek-v4-pro", "deepseek", offpeak)["output"] == 1.98
     assert abs(m.usage_cost(u, "deepseek", "deepseek-v4-pro", peak) - 1.32) < 1e-9
     assert abs(m.usage_cost(u, "deepseek", "deepseek-v4-pro", offpeak) - 0.66) < 1e-9
+    # cache writes are a part of input_tokens: priced at the model's cache_write rate when it has one, else at input
+    w = dict(u, cache_write_tokens=400_000)
+    assert abs(m.usage_cost(w, "deepseek", "deepseek-v4-pro", peak) - 1.32) < 1e-9       # no cache_write rate: as before
+    assert abs(m.usage_cost(w, "codex", "gpt-6.1-terra") - m.usage_cost(u, "codex", "gpt-6.1-terra")) < 1e-9
+    assert abs(m.usage_cost(u, "claude", "claude-opus-5-5") - 4.0) < 1e-9                # none reported: input rate
+    assert abs(m.usage_cost(w, "claude", "claude-opus-5-5") - (0.6 * 4.0 + 0.4 * 5.0)) < 1e-9
+    assert abs(m.usage_cost(dict(u, cache_write_tokens=5_000_000), "claude", "claude-opus-5-5") - 5.0) < 1e-9  # capped
+    several = {"models": {"claude-opus-5-5": w, "claude-haiku-5-5": w}}
+    assert abs(m.usage_cost(several, "claude") - (4.4 + 0.6 * 0.1 + 0.4 * 0.125)) < 1e-9, several
+    assert abs(m.daily_message_cost("claude-opus-5-5", {"in": 600_000, "cw": 400_000, "cr": 0, "out": 0}) - 4.4) < 1e-9
+    assert abs(m.daily_message_cost("deepseek-v4-pro", {"in": 600_000, "cw": 400_000, "cr": 0, "out": 0}, "2026-11-02T02:00:00Z")
+               - 1.32) < 1e-9
     # a dated price (gpt-6-astra): cheaper before the promo ends, higher after
     assert m.price_for("gpt-6-astra", "codex", dt.datetime(2026, 10, 15, tzinfo=dt.timezone.utc))["input"] == 5.0
     assert m.price_for("gpt-6-astra", "codex", dt.datetime(2026, 11, 5, tzinfo=dt.timezone.utc))["input"] == 10.0

@@ -1,8 +1,9 @@
 # ───────────────────────── spend accounting (costs, scopes, baselines, limits) ─────────────────────────
 
 def usage_cost(usage, provider, model=None, when=None):
-    """USD of a token usage dict at the provider's prices: uncached input + cache reads + output (cache writes are
-    folded into input, priced at the input rate)."""
+    """USD of a token usage dict at the provider's prices: uncached input + cache reads + output. Cache writes are a
+    part of `input_tokens`; when the usage reports them (`cache_write_tokens`) and the model has a `cache_write` rate,
+    they are priced at it and the rest of the input at the input rate, else all input is at the input rate."""
     u = usage if isinstance(usage, dict) else {}
     models = u.get("models")
     if isinstance(models, dict) and len(models) > 1:   # several models (e.g. a lead's fast background calls)
@@ -14,8 +15,10 @@ def usage_cost(usage, provider, model=None, when=None):
     inp = float(u.get("input_tokens") or 0)
     cache = float(u.get("cached_input_tokens") or 0)
     out = float(u.get("output_tokens") or 0)
-    return (inp * float(rates.get("input") or 0) + cache * float(rates.get("cache_read") or 0)
-            + out * float(rates.get("output") or 0)) / 1e6
+    write_rate = float(rates.get("cache_write") or 0)
+    writes = min(max(float(u.get("cache_write_tokens") or 0), 0.0), inp) if write_rate > 0 else 0.0
+    return ((inp - writes) * float(rates.get("input") or 0) + writes * write_rate
+            + cache * float(rates.get("cache_read") or 0) + out * float(rates.get("output") or 0)) / 1e6
 
 
 def month_key(t=None):

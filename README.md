@@ -61,10 +61,23 @@ plugin is enabled. Give Claude Code a multi-step task and the `orchestrate` skil
 ```bash
 npm i -g @openai/codex && codex login     # Codex
 # DeepSeek: add the line DEEPSEEK_API_KEY=sk-… to ~/.lanewise/secrets.env (never to a repository)
+orch agent-sdk install                    # Claude on a plan's API credits (Max, Ultra, Team): then a profile, below
 orch doctor                               # what is available
 ```
 
 In `orch doctor`, `✔` is fine, `·` is optional and not set up, `✘` is a problem to fix.
+
+For a plan's API credits (they pay for the API and the Agent SDK, not for Claude Code), put the credits key in
+`~/.lanewise/secrets.env` as `ANTHROPIC_CREDITS_KEY=sk-ant-…`, then give it a profile with the monthly amount and the
+day the credits' period starts, as the default for every project:
+
+```bash
+orch profile set claude-sdk credits --key ANTHROPIC_CREDITS_KEY --credits 100 --cycle-day 26
+orch profile use claude-sdk credits --default   # a project that must not use them: orch profile use claude-sdk off
+```
+
+The orchestrator then spends them while the Claude week is tight or they would expire unused:
+[Claude on a plan's API credits](plugins/lanewise/README.md#claude-on-a-plans-api-credits-claude-sdk).
 
 | In a session | |
 |---|---|

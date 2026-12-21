@@ -133,6 +133,12 @@ def cmd_doctor(a):
     cl = os.environ.get("ORCH_CLAUDE_BIN") or shutil.which("claude")
     row("Claude CLI (headless)", bool(cl), cl or "needed for the DeepSeek and Claude executors and orch launch",
         optional=True)
+    made = agent_sdk_python() is not None            # the environment exists: a failing probe is then a real problem
+    sdk = agent_sdk_version() if made else None
+    row("Agent SDK (claude-sdk)", bool(sdk),
+        ("claude-agent-sdk %s · Python %s" % (sdk[1], sdk[0])) if sdk else
+        ("%s does not load claude-agent-sdk: orch agent-sdk install" % AGENT_SDK_VENV) if made else
+        "optional, for a Claude plan's API credits: orch agent-sdk install", optional=not made)
     if os.environ.get("ORCH_LEAD"):
         row("lead", True, "%s · %s %s" % (scope_name(os.environ["ORCH_LEAD"]),
                                           display_name(os.environ.get("ORCH_LEAD_MODEL")) or "?", lead_via_text()))

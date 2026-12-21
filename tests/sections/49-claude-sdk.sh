@@ -66,6 +66,8 @@ r = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if '"sdk lane"' 
 assert r["provider"] == "claude-sdk" and r["label"] == "claude-sdk@credits" and r["billing"] == "api", r
 assert r["model"] == "claude-sonnet-5-5" and r["cost_usd"] > 0, r
 EOF
+out=$($ORCH status)
+contains "$out" "Claude plan credits (Claude SDK@credits): \$99\.99 of \$100 left" "status: what is left is rounded down, never up"
 # the credits counter starts on the cycle day: spend from before it does not count
 $PY - "$ORCH_HOME/usage.jsonl" <<'EOF'
 import datetime, json, sys
@@ -212,4 +214,11 @@ out=$(printf 'x' | PYTHONPATH="" $PY "$(native "$PLUGIN/adapters/_agent_sdk_runn
 contains "$out" "orch agent-sdk install" "…and it names the install command"
 out=$($ORCH agent-sdk 2>&1); expect_rc 1 $? "orch agent-sdk: not installed here"
 contains "$out" "orch agent-sdk install" "…and it says how to install"
+out=$($ORCH doctor 2>&1)
+contains "$out" "· Agent SDK (claude-sdk) *optional, for a Claude plan's API credits: orch agent-sdk install" "orch doctor: the Agent SDK, optional and not installed"
+mkdir -p "$ORCH_HOME/agent-sdk/venv/Scripts" "$ORCH_HOME/agent-sdk/venv/bin"
+printf '' > "$ORCH_HOME/agent-sdk/venv/Scripts/python.exe"; printf '' > "$ORCH_HOME/agent-sdk/venv/bin/python"
+out=$($ORCH doctor 2>&1)
+contains "$out" "✘ Agent SDK (claude-sdk) .*does not load claude-agent-sdk" "orch doctor: an environment that does not load the SDK is a problem"
+rm -rf "$ORCH_HOME/agent-sdk/venv"
 $ORCH profile use claude-sdk inherit >/dev/null

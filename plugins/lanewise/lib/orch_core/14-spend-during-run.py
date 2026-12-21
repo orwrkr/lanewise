@@ -180,6 +180,12 @@ def credits_tag(f):
     return "until " + until
 
 
+def cents_down(x):
+    """Round down to the cent, as the provider's Console shows what is left (never more money than there is)."""
+    import math
+    return math.floor(x * 100 + 1e-9) / 100.0
+
+
 def credits_status_lines(where):
     """'Claude plan credits: …' for orch status and SessionStart: what is left, until when, the pace and the state
     the routing rule reads (SURPLUS → spend them; else only while Claude is TIGHT)."""
@@ -193,7 +199,7 @@ def credits_status_lines(where):
         except Exception:                 # one unreadable scope must not cost orch status or SessionStart the rest
             continue
         line = "Claude plan credits (%s): $%.2f of %s left until %s (%s)" % (
-            scope_name(scope), f["left"], limit_text(f["limit"]), f["end"].strftime("%b %d %H:%M"),
+            scope_name(scope), cents_down(f["left"]), limit_text(f["limit"]), f["end"].strftime("%b %d %H:%M"),
             human_delta(f["end"]))
         pace = "at $%.2f/day" % f["pace"]
         if f["state"] == "used":
@@ -202,11 +208,12 @@ def credits_status_lines(where):
         elif f["state"] == "tight":
             line += "; %s they run out before then — TIGHT: only while Claude is TIGHT" % pace
         elif f["state"] == "surplus":
-            line += "; %s ≈$%.2f would expire — SURPLUS: give Claude work to orch run claude-sdk" % (pace, f["expire"])
+            line += "; %s ≈$%.2f would expire — SURPLUS: give Claude work to orch run claude-sdk" % (
+                pace, cents_down(f["expire"]))
         else:
             surplus_from = f["end"] - dt.timedelta(days=CREDITS_SURPLUS_DAYS)
             line += "; %s ≈$%.2f would be left over — keep them for a TIGHT Claude week%s" % (
-                pace, f["expire"], (" (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d"))
+                pace, cents_down(f["expire"]), (" (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d"))
                 if surplus_from > now() else "")
         out.append(line)
     return out

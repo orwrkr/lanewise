@@ -30,6 +30,7 @@ project** (files under `~/.lanewise/`). Personal data never goes into a reposito
 | Account balances (the provider's figure, shared by all keys of an account) | `orch balance` → `balances.json` |
 | Availability ("away", "out until …") | `orch quota set|clear` → `availability.json` |
 | Status line | `"statusLine": { … "orch statusline" }` in Claude Code settings |
+| The Agent SDK behind `claude-sdk` (a plan's API credits) | `orch agent-sdk install` → `agent-sdk/` (its own virtual environment); `orch agent-sdk` and `orch doctor` show it |
 
 Bindings and spend limits sit in the shared files but are **path-keyed**, so a project keeps its own effective
 values while the file is shared. `ORCH_HOME` relocates all of `~/.lanewise/` (separate per OS unless shared).
@@ -70,6 +71,14 @@ prints it and never reads either file**; it only ever says "add `NAME=sk-…`" a
 reports whether each declared key is set (`✔` / missing) without showing the value, checks both files' permissions
 (Linux, macOS, WSL) and warns when git does not ignore the project's file. A profile's `key` is explicit-only: a stray
 `NAME=…` line alone never switches a login profile to API billing.
+
+**A Claude plan's API credits** (Max, Ultra, Team) pay for the API and the Agent SDK, never for Claude Code, so their
+key gets a `claude-sdk` profile of its own: `orch profile set claude-sdk credits --key ANTHROPIC_CREDITS_KEY
+--credits 100 --cycle-day 26` (the monthly amount and the day the credits' period starts), after `orch agent-sdk
+install` once. `orch profile use claude-sdk credits --default` makes it apply in **every** project, client projects
+included; a project or folder that must not spend them gets `orch profile use claude-sdk off` (with `--path` for a
+folder of projects). `orch status` then shows the credits' forecast, and the routing rule spends them only while
+Claude is `TIGHT` or they say `SURPLUS` — `orch guide budget`, `orch guide spend`.
 
 ## Telegram — `orch guide telegram`
 

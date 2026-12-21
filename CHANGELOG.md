@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.50.1
+
+- **Setting up a plan's API credits is easier to find.** `orch doctor` shows the Agent SDK behind `claude-sdk`: its
+  version and Python, "optional … orch agent-sdk install" while it is not installed, and a problem when its
+  environment does not load the SDK. The README's quick start has the install line and the two profile commands, and
+  `orch guide settings` names `orch agent-sdk install`, the credits fields and how to keep the credits out of a
+  project (`orch profile use claude-sdk off`).
+- **Plan credits left are rounded down,** as the Console shows them: $99.997 is $99.99, never $100.00.
+
 ## 0.50.0
 
 - **Claude on a plan's API credits: the `claude-sdk` executor.** Max, Ultra and Team plans include monthly API

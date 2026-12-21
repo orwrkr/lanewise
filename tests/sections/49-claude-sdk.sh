@@ -176,7 +176,7 @@ open(sys.argv[1], "a", encoding="utf-8").write(json.dumps(dict(base, id="sdk-aft
 EOF
 out=$($ORCH status)
 contains "$out" "Claude plan credits (Claude SDK@credits): \$89\.77 of \$100 left (Console \$92\.77 at [0-9][0-9]:[0-9][0-9], less orch's runs since) until" "status: the Console's figure less the run recorded after it"
-contains "$out" "Claude SDK@credits .*Console \$92\.77 (entered" "status: the API keys line shows the typed-in figure, not \"no balance API\""
+contains "$out" "Claude SDK@credits .*Console \$92\.77 (read" "status: the API keys line shows the typed-in figure, not \"no balance API\""
 out=$(ORCH_BALANCE=on $ORCH balance 2>&1); contains "$out" "Claude SDK@credits .*ANTHROPIC_CREDITS_KEY .*\$92\.77 .*typed in from the Console" "orch balance lists the typed-in figure as such"
 out=$(ORCH_BALANCE=on $ORCH balance --json 2>/dev/null)
 $PY -c 'import json, sys; r = [x for x in json.loads(sys.argv[1]) if x["scope"] == "claude-sdk@credits"][0]; assert r["amount"] == 92.77 and r["currency"] == "USD" and r["source"] == "manual" and r["supported"] is False, r' "$out" \

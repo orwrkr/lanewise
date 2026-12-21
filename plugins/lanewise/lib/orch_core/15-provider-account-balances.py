@@ -376,7 +376,7 @@ def balance_status_lines(where):
             if scope.partition("@")[0] not in BALANCE_PROVIDERS:
                 manual = manual_balance(entry)
                 if manual:
-                    parts.append("Console %s (entered %s)" % (money(manual[0], "USD"), human_delta(manual[1])))
+                    parts.append("Console %s (read %s)" % (money(manual[0], "USD"), human_delta(manual[1])))
                 else:
                     parts.append("no balance API")
             else:

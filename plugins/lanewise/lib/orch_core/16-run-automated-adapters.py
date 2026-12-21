@@ -263,12 +263,176 @@ def kill_tree(proc, job=None):
         pass
 
 
+# A run whose `orch run` was killed (Claude Code stops background shells when memory runs low) never writes its end:
+# meta.json keeps no status and the ledger never hears of what the executor spent. The sweep below finds such runs
+# and logs them once, as KILLED, with the usage the adapter had written to usage_live.json.
+ORPHAN_QUIET_SECONDS = 300             # a run whose files have not changed this long, and whose process is gone
+ORPHAN_NO_PID_SECONDS = 6 * 3600       # a run of an older orch (no pid in its meta): dead after this much quiet
+ORPHAN_PROJECT_DAYS = 14               # other projects are swept when the ledger has a run of theirs this recent
+ORPHAN_LEDGER_MAX_BYTES = 256 << 20
+
+
+def orphan_ledger_projects(days=ORPHAN_PROJECT_DAYS):
+    """Project paths of the ledger's runs of the last `days` days: reads the end of the ledger only."""
+    cutoff = now() - dt.timedelta(days=days)
+    try:
+        total = USAGE_FILE.stat().st_size
+    except OSError:
+        return []
+    size = 1 << 20
+    while True:
+        found, oldest = [], None
+        for line in tail_lines(USAGE_FILE, size):
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            ts = parse_iso(str(rec.get("ts") or "")) if isinstance(rec, dict) else None
+            if ts is None:
+                continue
+            oldest = ts if oldest is None or ts < oldest else oldest
+            if rec.get("kind") == "run" and ts >= cutoff and rec.get("project_path"):
+                found.append(str(rec["project_path"]))
+        if size >= total or size >= ORPHAN_LEDGER_MAX_BYTES or (oldest is not None and oldest < cutoff):
+            return list(dict.fromkeys(found))
+        size *= 4
+
+
+def orphan_candidates(runs_dir, t_now):
+    """[(run dir, meta, time of the last change)] of the runs under `runs_dir` that look killed with their `orch run`:
+    no status, the process gone, and nothing written for a while. Reads no file of a run older than the horizon."""
+    out = []
+    try:
+        entries = list(os.scandir(str(runs_dir)))
+    except OSError:
+        return out
+    for e in entries:
+        try:
+            run_dir = Path(e.path)
+            if not e.is_dir() or (run_dir / "meta.json").stat().st_mtime < t_now - ORPHAN_PROJECT_DAYS * 86400:
+                continue
+            meta = read_json(run_dir / "meta.json", None)
+            if not isinstance(meta, dict) or meta.get("status"):
+                continue
+            times = []
+            for name in ("usage_live.json", "log.txt"):
+                try:
+                    times.append((run_dir / name).stat().st_mtime)
+                except OSError:
+                    pass
+            last = max(times) if times else (run_dir / "meta.json").stat().st_mtime
+            if meta.get("pid") is not None:
+                if t_now - last < ORPHAN_QUIET_SECONDS or activity_pid_alive(meta["pid"], parse_iso(meta.get("started"))):
+                    continue
+            elif t_now - last < ORPHAN_NO_PID_SECONDS:
+                continue
+            out.append((run_dir, meta, last))
+        except Exception:
+            continue
+    return out
+
+
+def orphan_entry(run_dir, meta, last):
+    """(meta fields to add, ledger record, cost) of a killed run, priced as a finished run is. Takes no lock."""
+    provider = str(meta.get("provider") or "")
+    cwd = Path(meta["cwd"]) if meta.get("cwd") else run_dir
+    usage = None
+    try:
+        usage = read_json(run_dir / "usage_live.json", None)
+        if provider == "codex" and not usage:
+            usage = live_usage(run_dir, provider, cwd)
+    except Exception:
+        usage = None
+    usage = usage if isinstance(usage, dict) and usage else None
+    label, billing = meta.get("label"), meta.get("billing")
+    if not label or billing not in ("api", "subscription"):         # a run of an orch that did not record them
+        try:
+            prof = resolve_profile(provider, cwd, meta.get("profile") or None)
+            label = label or prof.label
+            if billing not in ("api", "subscription"):
+                billing = "api" if profile_api_scope(prof, provider, cwd) else "subscription"
+        except Exception:
+            label = label or provider
+    cost = 0.0
+    if usage:
+        try:
+            cost = usage_cost(usage, provider, usage.get("model") or meta.get("model"))
+        except Exception:
+            cost = 0.0                   # bad price data must not lose the tokens
+    finished = dt.datetime.fromtimestamp(last).astimezone()
+    started = parse_iso(str(meta.get("started") or ""))
+    elapsed = max(0, int((finished - started).total_seconds())) if started else 0
+    proj = project_root(cwd)
+    model = (usage or {}).get("model") or meta.get("model")
+    fields = {"finished": iso(finished), "elapsed_s": elapsed, "status": "KILLED", "usage": usage}
+    record = {"kind": "run", "session": meta.get("session"), "project": canon_path(proj), "project_path": str(proj),
+              "id": meta.get("id") or run_dir.name, "provider": provider, "label": label, "model": model,
+              "effort": meta.get("effort"), "mode": meta.get("mode"), "task": meta.get("task"), "status": "KILLED",
+              "elapsed_s": elapsed, "usage": usage, "handoff": meta.get("handoff"), "billing": billing,
+              "cost_usd": cost, "cost_as_of": price_as_of(provider)}
+    return fields, record, finished, cost
+
+
+def orphan_mark(run_dir, fields, record, finished):
+    """Mark the run and log it, once: decided under the home lock, with meta.json read again inside it, so two sweeps
+    at the same time log a run one time. A failed ledger write takes the mark back, so a later sweep tries again."""
+    with state_lock(ORCH_HOME / ".state.lock"):
+        meta = read_json(run_dir / "meta.json", None)
+        if not isinstance(meta, dict) or meta.get("status"):
+            return False
+        write_json(run_dir / "meta.json", dict(meta, **fields))
+        if not ledger_append(record, finished):
+            write_json(run_dir / "meta.json", meta)
+            return False
+    return True
+
+
+def sweep_orphan_runs():
+    """Log the runs killed together with their `orch run` (see above): the current project's and those of every project
+    with a run in the ledger in the last 14 days. → [(run id, cost USD)] of the runs logged now. Never raises (a hook
+    must not crash), takes the lock only for a run it is about to log, and is not called from the status line."""
+    logged = []
+    try:
+        if os.environ.get("ORCH_WORKER") or os.environ.get("ORCH_USAGE_LOG", "1") == "0":
+            return logged
+        t_now = time.time()
+        here = project_dir()
+        dirs = [here / state_dir_name(here), project_root(here) / state_dir_name(project_root(here))]
+        for p in orphan_ledger_projects():
+            try:
+                base = Path(local_path(p))
+                dirs.append(base / state_dir_name(base))
+            except Exception:
+                continue
+        seen = set()
+        for d in dirs:
+            try:
+                key = os.path.normcase(str(Path(d).resolve()))
+                if key in seen or not (Path(d) / "runs").is_dir():
+                    continue
+                seen.add(key)
+                candidates = orphan_candidates(Path(d) / "runs", t_now)
+            except Exception:
+                continue
+            for run_dir, meta, last in candidates:
+                try:
+                    fields, record, finished, cost = orphan_entry(run_dir, meta, last)
+                    if orphan_mark(run_dir, fields, record, finished):
+                        logged.append((record["id"], cost))
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return logged
+
+
 def cmd_run(a):
     import signal
     import subprocess
     if os.environ.get("ORCH_WORKER"):
         raise SystemExit("orch: you are an executor (ORCH_WORKER=%s) — nested delegation is not allowed, "
                          "return your result to the orchestrator" % os.environ["ORCH_WORKER"])
+    sweep_orphan_runs()
     provider = a.provider.lower()
     adapter = find_adapter(provider)
     if adapter is None:
@@ -353,7 +517,7 @@ def cmd_run(a):
     meta = {"id": run_id, "provider": provider, "profile": prof.name if prof.explicit else None,
             "profile_source": prof.source, "model": model, "effort": effort, "mode": a.mode, "task": task,
             "session": session_id(), "cwd": str(cwd), "started": iso(now()), "adapter": str(adapter),
-            "allow": a.allow or [], "pid": os.getpid()}
+            "allow": a.allow or [], "pid": os.getpid(), "label": prof.label, "billing": billing, "handoff": handoff}
     write_json(run_dir / "meta.json", meta)
     role_file = run_dir / "role.md"
     role_file.write_text(WORKER_BRIEF.format(provider=provider, model=model or "default model",

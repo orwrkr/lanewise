@@ -1,10 +1,15 @@
 # ───────────────────────── status / doctor ─────────────────────────
 
 def cmd_status(a):
+    killed = sweep_orphan_runs()       # first: the spend figures below must count what a killed run spent
     if not a.brief:                    # the SessionStart hook (brief) starts a detached fetch instead of waiting for one
         balance_refresh_stale(project_dir())
     data = load_avail()
     lines = [lead_line()] if lead_line() else []
+    if killed:
+        lines.append("Logged %d run%s killed together with orch run (status KILLED): %s" % (
+            len(killed), "" if len(killed) == 1 else "s",
+            ", ".join("%s $%.2f" % (rid, cost) for rid, cost in killed[:3]) + (" …" if len(killed) > 3 else "")))
     if a.brief:
         line = "Lanewise: executor registry — %s" % registry_path()
         note = registry_stale_note()

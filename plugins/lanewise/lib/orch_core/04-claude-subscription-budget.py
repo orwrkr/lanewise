@@ -552,9 +552,11 @@ def _claude_budget(where=None):
         week_reserve_txt = week_reserve_text(cfg["week_reserve"], eff)
         week_tight = wu >= 100 - eff or (
             elapsed >= 86400 and weekly >= 100 - eff)
-    instruction = "treat Claude as low (conserve it; offload to Codex / DeepSeek)."
+    def tight_instruction():           # only when TIGHT: the status line runs this on every update
+        return "treat Claude as low (conserve it; offload to %sCodex / DeepSeek)." % (
+            "Claude plan credits (orch run claude-sdk), then " if credits_available(where or project_dir()) else "")
     weekly_line = (" TIGHT: weekly limit is tight (%s, %d%% used, reserve %s) — %s"
-                   % (projection, pct(week[0]), week_reserve_txt, instruction)) if week_tight else ""
+                   % (projection, pct(week[0]), week_reserve_txt, tight_instruction())) if week_tight else ""
     week_note = (" (≈%d%% by the reset)" % pct(week_projection)) if week_projection is not None else ""
     if not five or five[1] is None:
         if not week:
@@ -595,7 +597,8 @@ def _claude_budget(where=None):
         hit = measured + dt.timedelta(minutes=max(cap - used, 0) / rate) if rate else None
         when = ("it reaches the reserve ≈%s, before the reset" % hit.astimezone().strftime("%H:%M")
                 if hit and hit > now() else "the reserve is already reached or projected to be reached")
-        return "tight", line + ". TIGHT: at the current pace (%s) %s — %s" % (basis or "used share", when, instruction)
+        return "tight", line + ". TIGHT: at the current pace (%s) %s — %s" % (basis or "used share", when,
+                                                                               tight_instruction())
     spare = cap - projected
     if rate is None or stale or cfg["surplus"] <= 0 or spare < cfg["surplus"]:
         return "normal", line + "."

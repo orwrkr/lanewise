@@ -17,6 +17,10 @@ There are two kinds because there are two kinds of payment:
 **manual** reset. Everything else API-billed has an automatic **monthly** reset. Both can be changed for any scope
 with `--reset month|manual`.
 
+**Plan credits** (a `claude-sdk` profile with `credits`) have a **cycle** reset: the counter starts on the profile's
+`cycle_day` each month, the limit defaults to `credits` and the mode to `stop`, since what is left at the end of a
+period expires and none carries over. A refusal for credits blocks the profile until the next period starts.
+
 For a prepaid key, set the limit to roughly what is on the account. A manual counter only grows: when it is
 blocked, top up, then `orch spend reset <scope> [--limit N]` (the reset can also raise the limit in one step).
 

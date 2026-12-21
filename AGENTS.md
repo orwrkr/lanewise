@@ -28,7 +28,8 @@ be in the user's language; whatever goes into the repository is English.
   `hooks/run.sh` → `orch hook <event>`
 - `plugins/lanewise/adapters/` — adapters for automated executors (Python: `codex` — `codex exec --json`;
   `deepseek` — headless Claude Code on the DeepSeek API, also the `orch launch deepseek` lead; `claude` — headless
-  Claude Code on the user's own login; `_claude_headless.py` — shared by the last two; contract template)
+  Claude Code on the user's own login; `claude-sdk` — the Claude Agent SDK on a key (a plan's API credits), through
+  `_agent_sdk_runner.py`; `_claude_headless.py` — shared by the last three; contract template)
 - `plugins/lanewise/bin/orch.cmd` — `orch` launcher for PowerShell/cmd on Windows
 - `tests/run_tests.sh` — self-test (fake codex and claude, temporary git repository): preamble
   `lib.sh`, then `sections/NN-<slug>.sh`; `--list` names them, `run_tests.sh <sel>…` runs some alone
@@ -52,7 +53,10 @@ PRIVACY.md, the README's storage table or network section, or the CHANGELOG says
 ## Rules
 
 - `orch` and the adapters — Python standard library only, compatible with 3.8 (`vermin -t=3.8- bin/orch
-  lib/orch_core/*.py adapters/codex adapters/deepseek adapters/claude adapters/_claude_headless.py`).
+  lib/orch_core/*.py adapters/codex adapters/deepseek adapters/claude adapters/claude-sdk
+  adapters/_claude_headless.py`). The one exception, approved by the maintainer: `adapters/_agent_sdk_runner.py` runs
+  in the Agent SDK's own virtual environment (`~/.lanewise/agent-sdk/venv`, Python 3.10+, `claude-agent-sdk`) and is
+  only ever started by `adapters/claude-sdk`; nothing else imports a third-party package.
 - No machine-specific content: no absolute paths, user names, distro names or personal settings in code, docs,
   tests or commit messages (examples use `/path/to/…`, `<you>`; test data, the user `me`); the repository works from any
   location. `tests/check_portable.py` enforces this in the self-test and in the git hooks (`.githooks`); don't bypass it.

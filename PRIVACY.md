@@ -24,6 +24,8 @@ account, no server, no telemetry and no analytics, and nothing about you or your
   `~/.lanewise/activity/sleep.json` keeps the computer's sleep spans that `orch activity` read from the system log
   (Windows' System log, systemd's journal or macOS's power log): their start and end times, nothing else, for 60
   days. `ORCH_SLEEP=0` turns the reading off.
+- `~/.lanewise/agent-sdk/`, once you install the Claude Agent SDK (`orch agent-sdk install`): its virtual
+  environment and the Claude config folder of the `claude-sdk` executor's runs.
 - `<project>/.lanewise/` in projects where you used the plugin: executor runs, task prompts and manual tasks, and
   the project's own API keys if you put them in its `secrets.env`.
 
@@ -37,9 +39,10 @@ and `orch migrate` moves it to the new name.
 
 - **Executors you choose.** When the orchestrator gives a task to Codex, DeepSeek or Claude, that executor sends the
   task, your project's rules (CLAUDE.md, AGENTS.md) and the files it reads to its own provider: OpenAI, DeepSeek or
-  Anthropic. It uses your account or API key, under that provider's terms and privacy policy. Images the worker opens
-  are sent like any file it reads, and a worker granted `--allow WebSearch` sends its search queries to the provider's
-  server-side search (DeepSeek's). Claude subagents run inside your Claude Code session, like any subagent.
+  Anthropic. It uses your account or API key, under that provider's terms and privacy policy; the `claude-sdk`
+  executor sends to Anthropic through the Claude Agent SDK, on its profile's API key (a plan's API credits). Images
+  the worker opens are sent like any file it reads, and a worker granted `--allow WebSearch` sends its search
+  queries to the provider's server-side search (DeepSeek's). Claude subagents run inside your Claude Code session, like any subagent.
 - **Two requests of the plugin's own, each turned off by its own switch.** `orch` reads your DeepSeek account balance
   from DeepSeek (`GET https://api.deepseek.com/user/balance`), with your DeepSeek key; `ORCH_BALANCE=off` turns it off.
   It also sends messages to Telegram (`POST https://api.telegram.org/bot<token>/<method>`), **only when you have
@@ -52,6 +55,9 @@ and `orch migrate` moves it to the new name.
   in a `secrets.env`, and the plugin never prints or stores it. `ORCH_TELEGRAM=off` turns every send and every queue
   off. **Telegram's chats with bots are not end-to-end encrypted**: Telegram, and anyone who holds the bot's token
   or can open the chat, can read what is sent.
+- **An install you start.** `orch agent-sdk install` has pip (or uv) download the `claude-agent-sdk` package and its
+  dependencies from the Python Package Index (pypi.org); like any download, it tells pypi.org your IP address and the
+  versions it asks for. It runs only when you type it.
 - **Manual agents** (Antigravity and similar) receive nothing from the plugin. It writes task files into your
   project, and you hand them over yourself.
 

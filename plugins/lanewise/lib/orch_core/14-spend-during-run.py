@@ -108,6 +108,118 @@ def shown_api_scopes(where, cache=None, records=None):
     return out, cache
 
 
+CREDITS_SURPLUS_DAYS = 7      # plan credits left over in the last week of their period would expire: SURPLUS
+
+
+def credit_scopes(where):
+    """The spend scopes active in a directory whose profile holds a Claude plan's API credits."""
+    return [s for s in api_scopes(where) if scope_credits(s)[0] is not None]
+
+
+def _blocked_now(scope):
+    """True when availability.json blocks the scope now. A plain read, without the home lock or pruning: the status
+    line calls this on every update and must neither wait for a lock nor write."""
+    try:
+        entries = (read_json(AVAIL_FILE, {"entries": {}}) or {}).get("entries") or {}
+        for k in key_chain(scope):
+            e = entries.get(k)
+            if isinstance(e, dict):
+                until = parse_iso(e.get("until"))
+                if until is None or until > now():
+                    return e.get("status") not in ("low", "ok")
+    except Exception:
+        pass
+    return False
+
+
+def credits_forecast(scope, where, records=None, spent=None):
+    """The period of a plan-credit scope at the current pace: {limit, spent, left, end, pace (USD a day), expire
+    (USD left over at the end), state}. State: used (nothing left or blocked) · tight (they run out before the
+    period ends) · surplus (some would expire, in the period's last week) · keep (a reserve for a TIGHT Claude week).
+    `spent`, when the caller has it, saves reading the spend records again (the status line)."""
+    config = load_spend_limits()[0]
+    credits, day = scope_credits(scope)
+    limit = _limit_number(resolve_spend(config, scope, where))
+    limit = credits if limit is None else min(limit, credits)
+    t = now()
+    start = counter_start(config, scope, where) or t
+    if day and resolve_reset(config, scope, where) != "month":    # a month override counts by calendar month
+        end = next_cycle_start(day)
+    else:
+        m = month_start(t)
+        end = dt.datetime(m.year + (m.month == 12), m.month % 12 + 1, 1).astimezone()
+    if spent is None:
+        spent = current_spend(scope, where, records)
+    elapsed = max((t - start).total_seconds() / 86400.0, 1.0)     # a fresh period has no pace of its own yet
+    remaining = max((end - t).total_seconds() / 86400.0, 0.0)
+    pace = spent / elapsed
+    left = max(limit - spent, 0.0)
+    expire = max(left - pace * remaining, 0.0)
+    ok = not _blocked_now(scope)
+    if left <= 0 or not ok:
+        state = "used"
+    elif pace * remaining >= left:
+        state = "tight"
+    elif expire >= 1 and remaining <= CREDITS_SURPLUS_DAYS:
+        state = "surplus"
+    else:
+        state = "keep"
+    return {"limit": limit, "spent": spent, "left": left, "end": end, "pace": pace, "expire": expire, "state": state,
+            "blocked": not ok}
+
+
+def credits_tag(f):
+    """The short state of plan credits for the status line and Telegram."""
+    until = f["end"].strftime("%b %d")
+    if f["state"] == "used":
+        return ("blocked" if f["blocked"] else "used up") + " until " + until
+    if f["state"] == "surplus":
+        return "SURPLUS: ≈$%.0f would expire %s" % (f["expire"], until)
+    if f["state"] == "tight":
+        return "TIGHT: run out before %s" % until
+    return "until " + until
+
+
+def credits_status_lines(where):
+    """'Claude plan credits: …' for orch status and SessionStart: what is left, until when, the pace and the state
+    the routing rule reads (SURPLUS → spend them; else only while Claude is TIGHT)."""
+    out = []
+    records = None
+    for scope in credit_scopes(where):
+        try:
+            if records is None:
+                records, _ = spend_cache_update()
+            f = credits_forecast(scope, where, records)
+        except Exception:                 # one unreadable scope must not cost orch status or SessionStart the rest
+            continue
+        line = "Claude plan credits (%s): $%.2f of %s left until %s (%s)" % (
+            scope_name(scope), f["left"], limit_text(f["limit"]), f["end"].strftime("%b %d %H:%M"),
+            human_delta(f["end"]))
+        pace = "at $%.2f/day" % f["pace"]
+        if f["state"] == "used":
+            line += " — %s; Claude work goes to the subscription or other providers" % (
+                "blocked (orch quota show)" if f["blocked"] else "used up")
+        elif f["state"] == "tight":
+            line += "; %s they run out before then — TIGHT: only while Claude is TIGHT" % pace
+        elif f["state"] == "surplus":
+            line += "; %s ≈$%.2f would expire — SURPLUS: give Claude work to orch run claude-sdk" % (pace, f["expire"])
+        else:
+            surplus_from = f["end"] - dt.timedelta(days=CREDITS_SURPLUS_DAYS)
+            line += "; %s ≈$%.2f would be left over — keep them for a TIGHT Claude week%s" % (
+                pace, f["expire"], (" (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d"))
+                if surplus_from > now() else "")
+        out.append(line)
+    return out
+
+
+def credits_available(where):
+    """True when a plan-credit scope active in the directory still has credits and is not blocked."""
+    try:
+        return any(credits_forecast(s, where)["state"] != "used" for s in credit_scopes(where))
+    except Exception:
+        return False
+
+
 def spend_status_items(where):
     """For the status line, each API-billed scope active in the directory, always: [(lowercase label, display name,
     text)] where the text is our own estimate and limit and, where one is cached, the provider's figure for the account —
@@ -132,6 +244,10 @@ def spend_status_items(where):
             if limit is not None:
                 est += "/" + limit_text(limit)
             text = [est] + ([acct] if acct else [])
+            if scope_credits(label)[0] is not None:
+                tag = quietly(lambda: credits_tag(credits_forecast(label, where, spent=spent)))
+                if tag:
+                    text.append(tag)
         money_text = ", ".join(text)
         if label in notes:
             money_text = notes[label] + ("; " + money_text if money_text else "")
@@ -156,8 +272,9 @@ def spend_event(announce=True):
         if limit is None or limit <= 0:
             continue
         spent = current_spend(scope, where)
-        era = (get_baseline(config, scope, where) or "none") if resolve_reset(config, scope, where) == "manual" \
-            else month_key()
+        kind = resolve_reset(config, scope, where)
+        era = ((get_baseline(config, scope, where) or "none") if kind == "manual" else
+               iso(counter_start(config, scope, where)) if kind == "cycle" else month_key())
         cur = announced.get(scope)
         level = cur.get("level") if isinstance(cur, dict) and cur.get("era") == era else None
         if spent >= limit and level != "100":

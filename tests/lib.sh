@@ -163,6 +163,10 @@ if mode == "ok":
 elif mode == "limit":           # Claude subscription limit
     emit({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit · resets 3pm"})
     sys.exit(1)
+elif mode == "credit":          # an API key whose organization has no credits that pay for Claude Code
+    emit({"type": "result", "subtype": "success", "is_error": True,
+          "result": "Credit balance too low · Add funds"})
+    sys.exit(1)
 elif mode in ("402", "429", "401"):
     emit({"type": "result", "subtype": "success", "is_error": True, "api_error_status": int(mode),
           "result": "API Error: %s %s" % (mode, {"402": "Insufficient Balance", "429": "Rate Limit Reached",

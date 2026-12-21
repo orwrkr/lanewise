@@ -53,7 +53,7 @@ done
 # the brief view: what the orchestrator reads once per session
 $ORCH registry show > "$T/registry-brief.txt"; rc=$?
 expect_rc 0 $rc "registry show (brief)"
-BRIEF_MAX=7000     # bytes (CRLF on Windows included): the built-in good_for texts, ids, models, calls and routes alone come to about 4.5 KB
+BRIEF_MAX=7400     # bytes (CRLF on Windows included): the built-in good_for texts, ids, models, calls and routes alone come to about 4.8 KB
 brief_checks=$($PY - "$(native "$T/registry-brief.txt")" "$(native "$T/registry-shown.json")" "$BRIEF_MAX" <<'EOF'
 import json, sys
 brief = open(sys.argv[1], encoding="utf-8").read()
@@ -89,7 +89,7 @@ lacks "$out" "codex/luna-low" "registry show deepseek: no other provider's slots
 lacks "$out" "explore:" "registry show deepseek: no route that names none of its slots"
 out=$($ORCH registry show nosuch 2>&1); rc=$?
 expect_rc 2 $rc "registry show with an unknown provider"
-contains "$out" "claude, codex, deepseek, antigravity" "an unknown provider: the known ones are named"
+contains "$out" "claude, claude-sdk, codex, deepseek, antigravity" "an unknown provider: the known ones are named"
 out=$($ORCH registry path claude 2>&1); rc=$?
 expect_rc 2 $rc "registry path with a provider is refused"
 out=$($ORCH registry show --full deepseek 2>&1); rc=$?

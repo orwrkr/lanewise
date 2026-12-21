@@ -14,6 +14,7 @@ def cmd_status(a):
     mode, budget = claude_budget()
     if budget:
         lines.append(budget)
+    lines += quietly(credits_status_lines, project_dir()) or []     # informational: never costs the rest
     _, codex = codex_budget()
     if codex:
         lines.append(codex)

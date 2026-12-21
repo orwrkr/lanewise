@@ -113,13 +113,22 @@ def price_multiplier(rates, when):
     return float(off)
 
 
+PRICE_PROVIDER_ALIASES = {"claude-sdk": "claude"}     # executors billed at another provider's price list
+
+
+def price_source(provider):
+    """The provider whose price list prices this one: claude-sdk → claude (the same Claude API rates)."""
+    provider = (provider or "").lower()
+    return PRICE_PROVIDER_ALIASES.get(provider, provider)
+
+
 def price_entry(model, provider):
     """The raw rates entry (dict or dated list) for a model, else the default; None when nothing is priced."""
     prices = load_prices()
     rates = prices.get("usd_per_1m_tokens") or {}
     default = prices.get("default")
     m = str(model or "").lower().split("[")[0].strip()
-    provider = (provider or "").lower()
+    provider = price_source(provider)
     entry = None
     if provider == "claude":                      # the adapter reports aliases or ids like claude-sonnet-5-5-…
         for fam in ("fable", "opus", "sonnet", "haiku"):
@@ -157,14 +166,14 @@ def price_for(model, provider, when=None):
 def price_as_of(provider):
     """The `as_of` date of the effective price list for a provider, or None."""
     prices = load_prices()
-    s = (prices.get("sources") or {}).get((provider or "").lower())
+    s = (prices.get("sources") or {}).get(price_source(provider))
     return s.get("as_of") if isinstance(s, dict) else None
 
 
 def price_staleness(provider):
     """A warning when a provider's prices are older than 30 days; None otherwise. Kept out of `orch status`."""
     prices = load_prices()
-    s = (prices.get("sources") or {}).get((provider or "").lower())
+    s = (prices.get("sources") or {}).get(price_source(provider))
     if not isinstance(s, dict) or not s.get("as_of"):
         return None
     d = _parse_date(s["as_of"])

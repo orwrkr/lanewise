@@ -29,6 +29,55 @@ def month_start(t=None):
     return dt.datetime(t.year, t.month, 1).astimezone()
 
 
+def _cycle_date(year, month, day):
+    """Local midnight (naive) on `day` of a month, or on its last day when the month is shorter."""
+    import calendar
+    return dt.datetime(year, month, min(day, calendar.monthrange(year, month)[1]))
+
+
+def cycle_start(day, t=None):
+    """When the current period of a Claude plan's API credits began: local midnight on the cycle day at or before
+    `t`, with the UTC offset of that moment (like month_start)."""
+    t = (t or now()).astimezone().replace(tzinfo=None)
+    start = _cycle_date(t.year, t.month, day)
+    if start > t:
+        start = _cycle_date(t.year - 1, 12, day) if t.month == 1 else _cycle_date(t.year, t.month - 1, day)
+    return start.astimezone()
+
+
+def next_cycle_start(day, t=None):
+    """When the next period of plan credits starts."""
+    start = cycle_start(day, t).replace(tzinfo=None)
+    nxt = _cycle_date(start.year + 1, 1, day) if start.month == 12 else _cycle_date(start.year, start.month + 1, day)
+    return nxt.astimezone()
+
+
+def scope_credits(scope):
+    """(credits in USD, cycle day or None) of a provider@profile scope whose profile holds a Claude plan's API
+    credits (`orch profile set claude-sdk <name> --credits N --cycle-day D`), else (None, None)."""
+    provider, _, name = (scope or "").lower().partition("@")
+    if not name:
+        return None, None
+    try:
+        data, err = load_profiles()
+    except Exception:
+        return None, None
+    d = provider_section(data, provider)[1].get(name) if not err else None
+    if not isinstance(d, dict) or d.get("credits") in (None, ""):
+        return None, None
+    try:
+        credits = float(d["credits"])
+    except (TypeError, ValueError):
+        return None, None
+    if not (0 < credits < float("inf")):                 # NaN and a hand-edited Infinity fail this too
+        return None, None
+    try:
+        day = int(d.get("cycle_day"))
+    except (TypeError, ValueError):
+        day = None
+    return credits, (day if day and 1 <= day <= 31 else None)
+
+
 def spend_where(where):
     """Canonical project path of a directory; an already-canonical ledger path passes through unchanged."""
     if isinstance(where, str) and re.match(r"^[A-Za-z]:", where.replace("\\", "/")):
@@ -179,7 +228,8 @@ def ensure_baseline(scope, where):
 
 
 def resolve_reset(config, scope, where):
-    """The reset kind for a scope: project → global → default, else the rule (an API key → manual, else month)."""
+    """The reset kind for a scope: project → global → the plan credits of its profile (cycle: from their cycle day;
+    month without one) → default, else the rule (an API key → manual, else month)."""
     defaults = config.get("defaults") or {}
     g = (config.get("global") or {}).get(scope)
     p = (_project_settings(config, spend_where(where)) or {}).get(scope)
@@ -188,6 +238,9 @@ def resolve_reset(config, scope, where):
     for src in (p, g):
         if src.get("reset") in ("manual", "month"):
             return src["reset"]
+    credits, day = scope_credits(scope)
+    if credits is not None:
+        return "cycle" if day else "month"
     d = defaults.get("reset")
     if d in ("manual", "month"):
         return d
@@ -196,26 +249,37 @@ def resolve_reset(config, scope, where):
 
 def counter_start(config, scope, where):
     """Datetime the counter for `scope` counts from in `where`: a manual scope counts from its baseline (None until
-    one is written — first seen), a month scope from the 1st of this month."""
-    if resolve_reset(config, scope, where) == "month":
+    one is written — first seen), a month scope from the 1st of this month, a cycle scope from the day its plan
+    credits last arrived (or from a later `orch spend reset` within that period)."""
+    kind = resolve_reset(config, scope, where)
+    if kind == "month":
         return month_start(now())
+    if kind == "cycle":
+        start = cycle_start(scope_credits(scope)[1])
+        ts = get_baseline(config, scope, where)
+        reset = parse_iso(str(ts)) if ts else None
+        return reset if reset is not None and reset > start else start
     ts = get_baseline(config, scope, where)
     return parse_iso(str(ts)) if ts else None
 
 
 def resolve_spend(config, scope, where):
-    """Effective {limit, mode, lead_mode, overrun} for a scope in a directory (project → global → defaults)."""
+    """Effective {limit, mode, lead_mode, overrun} for a scope in a directory (project → global → the plan credits
+    of its profile: their amount, mode stop → defaults)."""
     defaults = config.get("defaults") or {}
     g = (config.get("global") or {}).get(scope)
     p = (_project_settings(config, spend_where(where)) or {}).get(scope)
     g = g if isinstance(g, dict) else {}
     p = p if isinstance(p, dict) else {}
+    credits = scope_credits(scope)[0]
     out = {}
     for field in ("limit", "mode", "lead_mode", "overrun"):
         if field in p and p[field] is not None:
             out[field] = p[field]
         elif field in g and g[field] is not None:
             out[field] = g[field]
+        elif credits is not None and field in ("limit", "mode"):
+            out[field] = credits if field == "limit" else "stop"
         else:
             out[field] = defaults.get(field, DEFAULT_SPEND.get(field))
     return out
@@ -525,18 +589,27 @@ def preferred_api_profiles(where):
 
 
 def counter_cover(config, scope, where):
-    """What the counter covers, for the user: 'manual, since Nov 02 18:40' or 'this month'."""
-    if resolve_reset(config, scope, where) == "manual":
+    """What the counter covers, for the user: 'manual, since Nov 02 18:40', 'credit period Dec 26 – Jan 26' or
+    'this month'."""
+    kind = resolve_reset(config, scope, where)
+    if kind == "manual":
         ts = get_baseline(config, scope, where)
         t = parse_iso(str(ts)) if ts else None
         return "manual, since %s" % t.strftime("%b %d %H:%M") if t else "manual"
+    if kind == "cycle":
+        day = scope_credits(scope)[1]
+        return "credit period %s – %s" % (cycle_start(day).strftime("%b %d"), next_cycle_start(day).strftime("%b %d"))
     return "this month"
 
 
 def _way_out(config, scope, where):
     """The operator's way out of a blocked scope, for messages."""
-    if resolve_reset(config, scope, where) == "manual":
+    kind = resolve_reset(config, scope, where)
+    if kind == "manual":
         return "top up and orch spend reset %s [--limit N]" % scope
+    if kind == "cycle":
+        return "wait for the next credit period (%s) or raise the limit (orch spend limit %s N)" % (
+            next_cycle_start(scope_credits(scope)[1]).strftime("%b %d"), scope)
     return "raise the limit (orch spend limit %s N) or wait for the 1st" % scope
 
 

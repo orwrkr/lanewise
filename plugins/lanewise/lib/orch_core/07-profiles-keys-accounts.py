@@ -68,6 +68,54 @@ def profile_key_vars():
     return out
 
 
+def credit_profiles(data):
+    """[(provider, name, key variable)] of the profiles that hold a Claude plan's API credits (field `credits`). Such
+    credits pay for the Claude API and the Agent SDK, never for Claude Code."""
+    out = []
+    for provider, sec in sorted((data.get("providers") or {}).items()):
+        profs = sec.get("profiles") if isinstance(sec, dict) else None
+        for name, prof in sorted((profs or {}).items() if isinstance(profs, dict) else []):
+            if isinstance(prof, dict) and prof.get("credits") not in (None, "") and prof.get("key"):
+                out.append((provider, name, prof["key"]))
+    return out
+
+
+def credit_key_owner(var, data=None):
+    """'claude-sdk@credits' when the key variable `var` belongs to a profile with plan credits, else None."""
+    if not var:
+        return None
+    if data is None:
+        data, err = load_profiles()
+        if err:
+            return None
+    for provider, name, key in credit_profiles(data):
+        if key == var:
+            return "%s@%s" % (provider, name)
+    return None
+
+
+def credit_key_conflicts(data):
+    """Claude Code profiles (provider claude) whose key holds plan credits, which do not pay for Claude Code: a
+    session or `orch run claude` on that key would only get "Credit balance too low". → messages."""
+    _, profs = provider_section(data, "claude")
+    out = []
+    for name, prof in sorted(profs.items()):
+        owner = credit_key_owner(prof.get("key") if isinstance(prof, dict) else None, data)
+        if owner:
+            out.append("claude@%s uses %s, the key of %s, which holds a Claude plan's API credits: they do not pay "
+                       "for Claude Code. Use that key through %s (orch run claude-sdk) only; a key with purchased "
+                       "credits for Claude Code goes in a variable of its own"
+                       % (name, prof["key"], owner, owner.split("@")[0]))
+    seen = {}
+    for provider, name, key in credit_profiles(data):
+        if key in seen:
+            out.append("%s@%s and %s use the same key %s: one set of plan credits takes one profile, or each would "
+                       "count the whole amount" % (provider, name, seen[key], key))
+        else:
+            seen[key] = "%s@%s" % (provider, name)
+    return out
+
+
 def save_profiles(data):
     data["_readme"] = ("Lanewise executor profiles: orch profile list|show|use|set|rm. "
                        "API keys live only in secrets.env; this file holds variable names.")
@@ -413,7 +461,10 @@ def describe_profile(prof, profs=None):
         parts = ["%s (%s)" % (prof.name, prof.source)]
     if d.get("key"):
         parts.append("key %s %s" % (d["key"], "✔" if key_origin(d["key"]) else "✘ in no secrets.env"))
-    for f in sorted(set(d) - set(RULE_FIELDS) - {"key", "max_open"}):
+    if d.get("credits") not in (None, ""):
+        parts.append("plan credits $%s a month%s" % (d["credits"], " from day %s" % d["cycle_day"]
+                                                      if d.get("cycle_day") not in (None, "") else ""))
+    for f in sorted(set(d) - set(RULE_FIELDS) - {"key", "max_open", "credits", "cycle_day"}):
         parts.append("%s %s" % (f, d[f]))
     if d.get("models"):
         parts.append("models: " + ", ".join(map(str, d["models"])))
@@ -525,6 +576,18 @@ def parse_profile_value(field, raw):
         if value is None or value != value or not lo <= value <= hi:
             raise SystemExit("orch: --%s must be a number %g–%g" % (field.replace("_", "-"), lo, hi))
         return int(value) if value == int(value) else value
+    if field == "credits":
+        try:
+            value = float(raw.lstrip("$"))
+        except ValueError:
+            value = None
+        if value is None or value != value or not 0 < value <= 100000:
+            raise SystemExit("orch: --credits takes the plan's monthly API credits in USD (e.g. 100)")
+        return int(value) if value == int(value) else value
+    if field == "cycle_day":
+        if not raw.isdigit() or not 1 <= int(raw) <= 31:
+            raise SystemExit("orch: --cycle-day takes the day of the month the plan credits arrive, 1–31")
+        return int(raw)
     if field == "key" and not VAR_RE.fullmatch(raw):
         raise SystemExit("orch: --key takes a variable name (e.g. DEEPSEEK_API_KEY_WORK), not the key itself: %s"
                          % key_line_hint("NAME"))

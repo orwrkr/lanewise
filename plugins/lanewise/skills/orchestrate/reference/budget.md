@@ -172,6 +172,21 @@ it doesn't.
 `orch profile use claude <name>` for a project or `--default`. "Keep more for my other sessions" → raise `reserve`.
 With the `claude` profile `off` there is no surplus mode (Claude is not used at all).
 
+## A Claude plan's API credits
+
+A `claude-sdk` profile with `credits` adds a line to `orch status` and the session start, and the credits' state to
+the status line and the Telegram status:
+`Claude plan credits (Claude SDK@credits): $72.40 of $100 left until Dec 26 00:00 (in 4d 6h); at $1.10/day ≈$68.00
+would expire — SURPLUS: give Claude work to orch run claude-sdk`. The pace is this period's spend per day (at least
+one day). The states:
+
+- `SURPLUS` — within the period's last 7 days, at least $1 would expire: spend them now, Claude work first
+  (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions and other keys.
+- `TIGHT` — at this pace they run out before the period ends: use them only while Claude is `TIGHT`.
+- neither (`keep them for a TIGHT Claude week`) — use them only while Claude is `TIGHT`; then they come before Codex
+  and DeepSeek, and the Claude `TIGHT` advice names them.
+- `used up` / `blocked` — nothing until the next period.
+
 ## Codex subscription limits
 
 Codex writes its own rate limits into its session logs, `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`

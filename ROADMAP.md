@@ -40,3 +40,23 @@ Nothing queued.
   need; no documented read-only preset, and its workspace-write preset leaves reads and network unconfined, so a
   worker could read files such as `~/.lanewise/secrets.env` that the current executor is denied; no flags for model
   or working directory. Revisit at a stable release that reports usage and confines reads.
+
+- **Anthropic's own cost figure for plan credits (Admin API).** *product* The `claude-sdk` spend counter and the
+  credits forecast count only orch's own runs, priced from the usage the API reports. Credits spent elsewhere
+  (Console, Playground, other programs) are invisible to them. The Usage and Cost Analytics API
+  (`GET /v1/organizations/analytics/cost`, beta header `analytics-usage-cost-2026-08-24`) would fill that gap as an
+  account figure beside the estimate, like DeepSeek's balance in `orch balance`: cost by day, API key and model since
+  the cycle day, correcting the forecast. What it does not give, as of 2026-12-21:
+  - no credit balance and no billing period: `amount` is the cost before credits are applied, so the cycle day stays
+    a profile field and what is left stays credits minus cost;
+  - no live data: it typically refreshes within 4 hours and can take up to 24, so the live counter and the spend stop
+    stay orch's own estimate;
+  - no access without an organization: an individual Console account cannot create an Admin API key, and
+    organizations on the claude.ai Team plan have no Admin API.
+
+  The credential is the hard part. A Console Admin API key (`sk-ant-admin01-…`) manages the whole organization
+  (members, workspaces, API keys), far too much power to keep in `secrets.env` for reading one number. If built, it
+  should use a short-lived token with the `org:admin` scope (`ant auth login --profile <name> --admin`), read only the
+  cost endpoint, and show the figure with its `data_refreshed_at`. Like any new request, it also needs disclosing in
+  PRIVACY.md and the README. Parked: it is out of reach for an individual account, and when the credits are spent only
+  through orch, the estimate is enough. It is wanted later, for organizations and for credits also spent outside orch.

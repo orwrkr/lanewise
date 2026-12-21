@@ -132,6 +132,11 @@ def cmd_key(a):
     if not var:
         print("orch: no API key on the active claude profile", file=sys.stderr)
         return 1
+    owner = credit_key_owner(var)
+    if owner:          # a hand-edited profiles.json: the session would only get "Credit balance too low"
+        print("orch: %s is the key of %s, which holds a Claude plan's API credits: they do not pay for Claude Code"
+              % (var, owner), file=sys.stderr)
+        return 1
     scope = profile_api_scope(prof, "claude", project_dir())
     if scope:
         allowed, line = spend_lead_key(scope, project_dir())
@@ -236,6 +241,7 @@ def cmd_profile(a):
         raise SystemExit("orch: unknown provider %r (available: %s)" % (provider, ", ".join(managed_providers(data))))
     sec, profs = provider_section(data, provider)
     name = a.name.lower()
+    known_conflicts = set(credit_key_conflicts(data))     # a hand-edited conflict must not block unrelated changes
 
     if a.action == "use":
         if name not in ("off", "inherit") and name not in profile_names(profs):
@@ -259,6 +265,9 @@ def cmd_profile(a):
             else:
                 binding[provider] = name
             scope = "for %s" % k
+        conflicts = [c for c in credit_key_conflicts(data) if c not in known_conflicts]
+        if conflicts:
+            raise SystemExit("orch: " + "\norch: ".join(conflicts))
         save_profiles(data)
         if provider == "claude":
             manage_claude_helper(name, data, a.default, a.path)
@@ -276,7 +285,8 @@ def cmd_profile(a):
                                    ("codex_profile", a.codex_profile), ("fast_model", a.fast_model),
                                    ("base_url", a.base_url), ("fallback", a.fallback),
                                    ("session_soft", a.session_soft), ("session_hard", a.session_hard),
-                                   ("balance_floor", a.balance_floor)) if v is not None}
+                                   ("balance_floor", a.balance_floor), ("credits", a.credits),
+                                   ("cycle_day", a.cycle_day)) if v is not None}
         for opt in a.opt or []:
             f, sep, v = opt.partition("=")
             if not sep:
@@ -304,8 +314,13 @@ def cmd_profile(a):
         if prof.get("session_soft") is not None and prof.get("session_hard") is not None \
                 and prof["session_soft"] >= prof["session_hard"]:
             raise SystemExit("orch: session-soft must be below session-hard")
+        if prof.get("cycle_day") is not None and prof.get("credits") is None:
+            raise SystemExit("orch: --cycle-day belongs to plan credits: give --credits too")
         if a.default:
             sec["default"] = name
+        conflicts = [c for c in credit_key_conflicts(data) if c not in known_conflicts]
+        if conflicts:
+            raise SystemExit("orch: " + "\norch: ".join(conflicts))
         save_profiles(data)
         p = Profile(provider, name, prof, "default" if sec.get("default") == name else "profile", True)
         print("saved %s: %s" % (p.label, describe_profile(p, sec["profiles"])))

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.50.0
+
+- **Claude on a plan's API credits: the `claude-sdk` executor.** Max, Ultra and Team plans include monthly API
+  credits that pay for the API and the Agent SDK but not for Claude Code. `orch run claude-sdk` spends them: the
+  official Claude Agent SDK runs the task on the key of a `claude-sdk` profile, with the Claude executor's tools, deny
+  rules, role and project rules, and no claude.ai login, user settings, hooks, MCP servers or session files.
+  `orch agent-sdk install` makes its virtual environment in `~/.lanewise/agent-sdk/` (a Python 3.10+ or uv, then pip
+  downloads `claude-agent-sdk` from pypi.org); `orch agent-sdk` shows its status. The registry has `claude-sdk/*`
+  slots, first in `fallback_when_claude_exhausted`.
+- **Plan credits in profiles and spend.** `orch profile set claude-sdk <name> --key VAR --credits 100 --cycle-day 26`
+  marks a key as a plan's credits: its spend counter restarts on the cycle day with the credits as the limit, and
+  running out blocks the profile until the next period. The key is refused for a `claude` profile, `orch run claude`
+  and the session's `apiKeyHelper`. The Claude executor now reports "Credit balance too low" (a key whose
+  organization has no credits for Claude Code) as exit 75 and blocks that profile.
+- **A forecast of the credits.** `orch status` and the session start show what is left, until when, the pace and what
+  would expire; the status line and the Telegram status show the state next to the key's spend. `SURPLUS` (credits
+  would expire unused within the period's last week) sends Claude work to them; otherwise they are kept for a
+  `TIGHT` Claude week, and the Claude `TIGHT` advice then names them first.
+
 ## 0.49.4
 
 - **Subscription points in `orch usage --daily` no longer grow with every hook.** After a figure dropped within a

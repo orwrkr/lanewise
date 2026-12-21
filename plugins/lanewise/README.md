@@ -82,7 +82,7 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
   - The status line and every hook start it, so it keeps the compiled bytecode in `~/.lanewise/.pycache/` and runs it from there, as Python's own `__pycache__` does.
   - The cache is keyed by a SHA-256 of those sources and the Python version, so a changed file or another Python compiles anew. `PYTHONDONTWRITEBYTECODE=1` keeps it from writing the cache.
   - Nothing is downloaded, and nothing but these files is decoded or run.
-- **Nothing is installed for you.** Commands in this README that install software, such as `npm i -g @openai/codex` for the optional Codex executor, are for you to run if you want that tool; the plugin downloads and installs nothing.
+- **Nothing is installed for you.** Commands in this README that install software, such as `npm i -g @openai/codex` for the optional Codex executor, are for you to run if you want that tool; the plugin downloads and installs nothing on its own. The one install command of its own, `orch agent-sdk install`, runs only when you type it: pip (or uv) downloads the `claude-agent-sdk` package and its dependencies from `https://pypi.org` into `~/.lanewise/agent-sdk/venv` (about 160 MB with the Claude Code binary it bundles).
 - **`orch`'s own network requests**, two, each off by its own switch (`orch prices check` makes none: it writes a task for an agent):
   - **DeepSeek's balance**, `GET https://api.deepseek.com/user/balance`, sent with each DeepSeek key your profiles use. It happens on `orch balance`, `orch status` and `orch spend`, before a DeepSeek run that a per-session budget checks and after every DeepSeek run, and on SessionStart and on each user prompt through a detached `orch balance --quiet` when any stored figure is older than 10 minutes. That covers every key, including the ones the current project does not use; hooks start at most one fetch every two minutes. `ORCH_BALANCE=off` turns it off everywhere.
   - **Telegram**, `POST https://api.telegram.org/bot<token>/<method>`, **only when you have turned the Telegram
@@ -94,6 +94,7 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
   - Codex: `codex exec` → OpenAI, on your Codex login or API key;
   - DeepSeek: headless Claude Code (`claude -p`) → `https://api.deepseek.com/anthropic` with your DeepSeek key (`ORCH_DEEPSEEK_BASE_URL` changes the address);
   - Claude: headless Claude Code on your own Claude login or API key → Anthropic;
+  - Claude SDK: the official Claude Agent SDK on the API key of a `claude-sdk` profile → Anthropic (`https://api.anthropic.com`), with no Claude login;
   - `orch launch deepseek`: an interactive Claude Code session whose every model request goes to DeepSeek.
 - **Claude subagents** (`orch-*`) run inside your session, like any Claude Code subagent.
 - **Manual agents** (Antigravity and similar) are never started or driven: Lanewise writes task files and reads the results.
@@ -152,7 +153,38 @@ Out of balance (HTTP 402) → exit 75, and DeepSeek is blocked until `orch quota
 
 ### Claude as an external executor
 
-`adapters/claude` runs headless Claude Code on **your own** Claude login (`orch run claude --model sonnet --effort high …`). In a Claude-led session you don't need it — Claude workers are the plugin's subagents. It is the Claude lane of a [non-Claude lead](#deepseek-as-the-lead), where every in-session request goes to the lead's API. Same isolation as the DeepSeek executor, but on your Claude config, because that is where the login lives: `--setting-sources user` plus `disableAllHooks`, no MCP servers, no auto-memory or session files, and the lead's endpoint and token are stripped from its environment. A profile can point it at another config directory (`--home`, a second account) or at an API key (`--key`). A usage limit → exit 75 with the reset time.
+`adapters/claude` runs headless Claude Code on **your own** Claude login (`orch run claude --model sonnet --effort high …`). In a Claude-led session you don't need it — Claude workers are the plugin's subagents. It is the Claude lane of a [non-Claude lead](#deepseek-as-the-lead), where every in-session request goes to the lead's API. Same isolation as the DeepSeek executor, but on your Claude config, because that is where the login lives: `--setting-sources user` plus `disableAllHooks`, no MCP servers, no auto-memory or session files, and the lead's endpoint and token are stripped from its environment. A profile can point it at another config directory (`--home`, a second account) or at an API key (`--key`). A usage limit → exit 75 with the reset time. A key whose organization has no credits that pay for Claude Code ("Credit balance too low") → exit 75, and that profile is blocked until `orch quota clear`.
+
+### Claude on a plan's API credits (`claude-sdk`)
+
+Max, Ultra and Team plans include monthly API credits (claimed on claude.ai). They pay for the Claude API and the
+Agent SDK, **not for Claude Code**, expire at the end of each billing period and do not carry over. `adapters/claude-sdk`
+spends them: it runs the task through the official [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk)
+(`claude-agent-sdk`) on the key, with the same tools, deny rules, role and project rules as the Claude executor, but
+no claude.ai login, no user settings, hooks, MCP servers, auto-memory or session files (its own config folder
+`~/.lanewise/agent-sdk/config`).
+
+```bash
+orch agent-sdk install          # once per machine: a Python 3.10+ (or uv) and pip; status: orch agent-sdk
+# the key goes in ~/.lanewise/secrets.env as ANTHROPIC_CREDITS_KEY=sk-ant-…
+orch profile set claude-sdk credits --key ANTHROPIC_CREDITS_KEY --credits 100 --cycle-day 26
+orch profile use claude-sdk credits --default
+orch run claude-sdk --model sonnet --effort medium --mode write --task "…" --prompt-file …
+```
+
+`--credits` is the monthly amount and `--cycle-day` the day your period starts (the API credits' own billing
+period; without it, the calendar month). The spend counter then restarts on that day with the credits as its limit
+(`orch spend`), and running out (a `billing_error`) blocks the profile until the next period. The credits key is never
+used for Claude Code: `orch` refuses it for a `claude` profile, for `orch run claude` and as the session's
+`apiKeyHelper`. A key with purchased credits, which do pay for Claude Code, stays an ordinary `claude` key profile.
+
+`orch status` forecasts the credits at this period's pace: what is left, until when, and what would expire.
+`SURPLUS` (credits would expire unused within the period's last week) sends Claude work to them; otherwise they are
+kept for a week when the Claude subscription is `TIGHT`, and the `TIGHT` advice then names them first. The status line
+and the Telegram status show the same state next to the key's spend.
+
+The SDK needs Python 3.10 or newer and packages of its own, so it lives in its own virtual environment; `orch` and the
+adapter stay standard-library Python 3.8, and only `adapters/_agent_sdk_runner.py` runs in that environment.
 
 ## Usage
 
@@ -375,6 +407,7 @@ Project rules are private requirements for the orchestrator, independent of prof
 | `key` | name of the variable holding the API key (from the environment or `secrets.env`); the adapter receives its value as `DEEPSEEK_API_KEY` (`ANTHROPIC_API_KEY` for `claude`, `CODEX_API_KEY` for `codex`) | `orch` |
 | `home`, `codex_profile` | Codex account (`CODEX_HOME`) and the `codex --profile` settings layer; for `claude`, its config directory (`CLAUDE_CONFIG_DIR`) | `orch` |
 | `fast_model`, `base_url` | DeepSeek: model for light background calls, endpoint | `orch` |
+| `credits`, `cycle_day` | `claude-sdk`: a Claude plan's monthly API credits in USD and the day their period starts; the spend counter follows that period, and the key is refused for Claude Code | `orch` |
 | `off` (instead of a profile) | the executor is not started: `orch run` / `orch handoff new` → `PROFILE_OFF`, exit 75 (`--force` doesn't help) | `orch` |
 | `models` | allowed models, the first one is the default; for Antigravity, model keys (`gemini-4-argon`) | `orch` |
 | `max_effort` | effort ceiling: anything higher is lowered, with a note in the report | `orch` |
@@ -605,6 +638,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/prices.json` | your price overrides and the dated entries `orch prices apply` writes |
 | `~/.lanewise/prices/` | one folder per `orch prices check` run: the task written for an agent, then its report |
 | `~/.lanewise/workers/deepseek-<platform>/` | isolated Claude Code config for the DeepSeek executor |
+| `~/.lanewise/agent-sdk/` | the Claude Agent SDK for `claude-sdk`: its virtual environment (`venv/`, made by `orch agent-sdk install`) and the Claude config folder of its runs (`config/`) |
 | `<project>/.lanewise/runs/` | executor runs: prompt, role, project rules, response, log, tokens |
 | `<project>/.lanewise/secrets.env` | API keys for this project only, the same format as `~/.lanewise/secrets.env`; read by `orch` working in the project; the DeepSeek and Claude executors are denied reading it |
 | `<project>/.lanewise/handoffs/AG-…/` | manual tasks: meta, BODY.md, TASK.md, RESULT.md |

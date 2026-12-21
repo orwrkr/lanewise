@@ -35,6 +35,7 @@ import _claude_headless as H  # noqa: E402
 DEFAULT_MODEL = "sonnet"
 CLAUDE_MODEL_ALIASES = ("haiku", "sonnet", "opus", "fable", "opusplan", "default", "best")
 LIMIT_RE = re.compile(r"usage limit|hit your (?:usage )?limit|limit reached|out of (?:extra )?usage|rate.?limit", re.I)
+CREDIT_RE = re.compile(r"credit balance (?:is )?too low", re.I)
 RESET_EPOCH = re.compile(r"\|(\d{10})\b")
 RESET_IN = re.compile(r"(?:resets?|try again)\s+in\s+(\d+)\s*(minute|min|hour|hr|h|m)", re.I)
 RESET_AT = re.compile(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.I)
@@ -171,6 +172,11 @@ def main():
     status = result.get("api_error_status")
     if result.get("is_error") or result.get("subtype") != "success":
         say("error: %s" % H.one_line(text or result.get("subtype"), 500))
+        if os.environ.get("ANTHROPIC_API_KEY") and CREDIT_RE.search(text):
+            (run_dir / "quota_until").write_text("manual\n", encoding="utf-8")
+            say("the key's organization has no credits that pay for Claude Code (the API credits of a Claude plan "
+                "never do): top up in the Console, or give the task to orch run claude-sdk")
+            return H.EXIT_QUOTA
         if status == 429 or LIMIT_RE.search(text):
             hint = reset_hint(text) or ("+15m" if status == 429 and not LIMIT_RE.search(text) else None)
             if hint:

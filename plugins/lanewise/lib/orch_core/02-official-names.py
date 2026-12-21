@@ -3,7 +3,7 @@
 # --json, the ledger, profiles/cache, the registry); display names are for what a person reads.
 
 PROVIDER_NAMES = {
-    "claude": "Claude", "codex": "Codex", "deepseek": "DeepSeek", "gemini": "Gemini",
+    "claude": "Claude", "claude-sdk": "Claude SDK", "codex": "Codex", "deepseek": "DeepSeek", "gemini": "Gemini",
     "antigravity": "Antigravity",
 }
 MODEL_NAMES = {

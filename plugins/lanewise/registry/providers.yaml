@@ -102,6 +102,49 @@ providers:
         max_difficulty: 5
         good_for: [frontier tasks where Opus and Sol have already failed]
 
+  # ───────────── Claude through the Agent SDK (API key, e.g. a plan's API credits; automated lane) ─────────────
+  claude-sdk:
+    lane: cli
+    billing: api               # per token from the key's Console organization; plan credits expire each period
+    quota_key: claude-sdk      # a profile (its key) — claude-sdk@<profile>; never the Claude subscription
+    invoke: orch run claude-sdk --model <alias> --effort <effort> --mode analysis|write [--cd <worktree>] [--allow 'Bash(<command>:*)']
+    efforts: [low, medium, high, xhigh, max]
+    notes: >
+      The same Claude models and agent loop as Claude Code, run through the official Agent SDK on an API key only
+      (never a claude.ai login). The door for the monthly API credits of a Max, Ultra or Team plan, which pay for
+      the API and the Agent SDK but not for Claude Code: a profile with --credits N --cycle-day D
+      (orch profile set claude-sdk <name> --key VAR --credits 100 --cycle-day 26). Needs orch agent-sdk install
+      once (Python 3.10+, its own virtual environment). Isolated like the DeepSeek executor: reads and writes only
+      inside --cd, Bash only git reads and --allow rules. Run in the background, like Codex.
+      Plan credits are used in two cases (orch status names them): Claude is TIGHT — offload Claude work here
+      before other providers — or the credits line says SURPLUS (they would expire unused at the current pace).
+      Otherwise keep them. Out of credits → exit 75 and a block until the next period.
+    slots:
+      - id: claude-sdk/haiku-low
+        model: haiku
+        effort: low
+        cost: 1
+        max_difficulty: 2
+        good_for: [as claude/haiku-low]
+      - id: claude-sdk/sonnet-medium
+        model: sonnet
+        effort: medium
+        cost: 2
+        max_difficulty: 3
+        good_for: [as claude/sonnet-medium]
+      - id: claude-sdk/sonnet-high
+        model: sonnet
+        effort: high
+        cost: 3
+        max_difficulty: 4
+        good_for: [as claude/sonnet-high]
+      - id: claude-sdk/opus-high
+        model: opus
+        effort: high
+        cost: 4
+        max_difficulty: 5
+        good_for: [as claude/opus-high]
+
   # ───────────── OpenAI Codex CLI (ChatGPT subscription, automated lane) ─────────────
   codex:
     lane: cli
@@ -309,6 +352,6 @@ routing:
   architecture:       [main-thread, codex/sol-xhigh, deepseek/flash-max]   # critics
   ui_verify:          [antigravity/argon-high, claude/sonnet-high, deepseek/flash-high]
   isolated_big_task:  [antigravity/argon-high, codex/sol-high, deepseek/flash-high]  # off the critical path
-  fallback_when_claude_exhausted:   [codex/*, deepseek/*, antigravity/claude-opus]
+  fallback_when_claude_exhausted:   [claude-sdk/*, codex/*, deepseek/*, antigravity/claude-opus]
   fallback_when_codex_exhausted:    [claude/*, deepseek/*, antigravity/argon-medium]
   fallback_when_deepseek_exhausted: [codex/*, claude/*]

@@ -162,6 +162,12 @@ def build_parser():
     x.add_argument("--quiet", action="store_true", help="fetch and store, print nothing, always exit 0")
     x.set_defaults(fn=cmd_balance)
 
+    x = sub.add_parser("agent-sdk", help="the Claude Agent SDK behind orch run claude-sdk: install (or upgrade) it in "
+                                         "a virtual environment of its own, or show its status")
+    x.add_argument("action", nargs="?", choices=("status", "install"), default="status")
+    x.add_argument("--python", help="install: the Python 3.10+ to make the environment with (default: found here)")
+    x.set_defaults(fn=cmd_agent_sdk)
+
     x = sub.add_parser("launch", help="start Claude Code with another model as the lead (e.g. deepseek)")
     x.add_argument("provider", help="an adapter declaring `# orch-launch: env` (deepseek)")
     x.add_argument("--profile", help="the lead's profile (key, models) instead of the project's")
@@ -216,6 +222,9 @@ def build_parser():
     x.add_argument("--codex-profile", help="codex: --profile <name> ($CODEX_HOME/<name>.config.toml)")
     x.add_argument("--fast-model", help="deepseek: model for the worker's light background calls")
     x.add_argument("--base-url", help="deepseek: Anthropic-compatible endpoint")
+    x.add_argument("--credits", help="claude-sdk: the Claude plan's monthly API credits in USD (the key's organization "
+                                     "is linked to a Max, Ultra or Team plan)")
+    x.add_argument("--cycle-day", help="claude-sdk: day of the month the plan credits arrive (their period starts)")
     x.add_argument("--opt", action="append", metavar="FIELD=VALUE", help="adapter-specific field (# orch-profile-env)")
     x.add_argument("--default", action="store_true", help="also make it the provider default")
     x = fs.add_parser("rm", help="delete a profile")

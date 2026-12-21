@@ -1,4 +1,4 @@
-# Shared runner of Lanewise's headless Claude Code executors (adapters `claude` and `deepseek`).
+# Shared runner of Lanewise's headless Claude Code executors (adapters `claude`, `claude-sdk` and `deepseek`).
 #
 # Not an adapter itself: orch ignores adapter names that start with "_". The adapters import it from their own
 # directory, so if you override one of them in the personal folder's adapters/ (~/.lanewise; ~/.partitura before
@@ -167,6 +167,22 @@ def command(claude, model, run_dir, isolation, extra_args, say, system_extra="")
     say("model=%s mode=%s tools=%s allow=%s deny=%s" % (model, os.environ.get("ORCH_MODE"), tools,
                                                         " ".join(allowed), " ".join(disallowed)))
     return cmd
+
+
+def sdk_spec(model, run_dir, say, system_extra=""):
+    """The same executor as command() for the Agent SDK runner (adapters/_agent_sdk_runner.py): tools, permission
+    rules, role and project rules as data, in place of `claude -p` arguments."""
+    tools, allowed = tool_policy()
+    effort = (os.environ.get("ORCH_EFFORT") or "").lower()
+    if effort and effort not in EFFORTS:
+        say("effort %r is not supported (%s) — keeping the default" % (effort, "|".join(EFFORTS)))
+        effort = ""
+    disallowed = disallowed_tools(say)
+    say("model=%s mode=%s tools=%s allow=%s deny=%s" % (model, os.environ.get("ORCH_MODE"), tools,
+                                                        " ".join(allowed), " ".join(disallowed)))
+    return {"cwd": os.environ["ORCH_CWD"], "model": model, "effort": effort, "tools": tools.split(","),
+            "allowed": allowed, "disallowed": disallowed,
+            "append": system_prompt(run_dir, system_extra).read_text(encoding="utf-8")}
 
 
 def clean_live_usage(u, model):

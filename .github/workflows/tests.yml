@@ -44,4 +44,5 @@ jobs:
           plugins/lanewise/adapters/codex
           plugins/lanewise/adapters/deepseek
           plugins/lanewise/adapters/claude
+          plugins/lanewise/adapters/claude-sdk
           plugins/lanewise/adapters/_claude_headless.py

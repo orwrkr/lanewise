@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+# Lanewise adapter: Claude through the official Claude Agent SDK, on an API key only.
+#
+# The door for a key whose Console organization pays with the API credits of a Max, Ultra or Team plan: those pay for
+# the Claude API and the Agent SDK, not for Claude Code, so `orch run claude` (headless Claude Code) cannot use them.
+# A key with purchased credits works here too. The SDK needs Python 3.10+ and packages of its own, so it lives in a
+# virtual environment (`orch agent-sdk install` → <personal folder>/agent-sdk/venv); this file stays standard library,
+# Python 3.8, and starts adapters/_agent_sdk_runner.py there. Isolation as for the claude executor, stricter:
+#   - no settings at all (setting_sources []), no MCP servers, no hooks, no session files, no auto-memory;
+#   - CLAUDE_CONFIG_DIR is a folder of its own (<personal folder>/agent-sdk/config), so no claude.ai login is ever
+#     picked up: Anthropic does not allow third-party tools to use it, and the key is the point;
+#   - only ANTHROPIC_API_KEY of the Anthropic variables: the credits pay on the Claude API itself, not via a gateway;
+#   - --permission-mode dontAsk with the analysis / write tool rules of the other headless executors.
+# Plan credits: profile fields credits (USD a month) and cycle_day (the day of the month they arrive). When they run
+# out, the run ends with exit 75 and orch blocks the profile until the next period starts.
+# Models: aliases haiku | sonnet | opus | fable or full model ids; registry slot claude-sdk/<alias>-<effort>.
+#
+# orch-secrets: ANTHROPIC_API_KEY
+# orch-secrets-explicit: ANTHROPIC_API_KEY
+# orch-limit-detect: exit-code
+# orch-profile-env: credits=ORCH_CREDITS_USD cycle_day=ORCH_CREDITS_CYCLE_DAY
+# Contract: adapters/_template.example. Exit 75 = limit (reset time → $ORCH_RUN_DIR/quota_until).
+# Overrides: ORCH_AGENT_SDK_PYTHON (the interpreter that has claude-agent-sdk), ORCH_AGENT_SDK_RUNNER (the runner).
+import calendar
+import datetime as dt
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True        # no __pycache__ inside the plugin's adapters/
+import _claude_headless as H  # noqa: E402
+
+DEFAULT_MODEL = "sonnet"
+CREDIT_RE = re.compile(r"credit balance (?:is )?too low|billing_error", re.I)
+LIMIT_RE = re.compile(r"rate.?limit|too many requests", re.I)
+
+
+def say(msg):
+    print("[claude-sdk] " + msg, flush=True)
+
+
+def blocked(text):
+    """A STATUS: BLOCKED report the orchestrator reads, for a run that cannot start."""
+    try:
+        Path(os.environ["ORCH_OUTPUT_FILE"]).write_text("STATUS: BLOCKED\n\n" + text + "\n", encoding="utf-8")
+    except (KeyError, OSError):
+        pass
+    say(text)
+
+
+def sdk_python():
+    """ORCH_AGENT_SDK_PYTHON, else the interpreter of the agent-sdk virtual environment, or None."""
+    v = os.environ.get("ORCH_AGENT_SDK_PYTHON")
+    if v:
+        return v
+    venv = H.orch_home() / "agent-sdk" / "venv"
+    p = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return str(p) if p.is_file() else None
+
+
+def plugin_version():
+    try:
+        meta = json.loads((Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json")
+                          .read_text(encoding="utf-8"))
+        return str(meta.get("version") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def cycle_date(year, month, day):
+    """Local midnight on `day` of a month, or on its last day when the month is shorter."""
+    return dt.datetime(year, month, min(day, calendar.monthrange(year, month)[1]))
+
+
+def next_cycle(day, t=None):
+    """When the next period of plan credits starts: local midnight on the cycle day after `t` (default: now)."""
+    t = (t or dt.datetime.now().astimezone()).astimezone().replace(tzinfo=None)
+    cand = cycle_date(t.year, t.month, day)
+    if cand <= t:
+        y, m = (t.year + 1, 1) if t.month == 12 else (t.year, t.month + 1)
+        cand = cycle_date(y, m, day)
+    return cand.astimezone()
+
+
+def cycle_day():
+    try:
+        day = int(float(os.environ.get("ORCH_CREDITS_CYCLE_DAY") or 0))
+    except ValueError:
+        return None
+    return day if 1 <= day <= 31 else None
+
+
+def label():
+    return "claude-sdk" + ("@" + os.environ["ORCH_PROFILE"] if os.environ.get("ORCH_PROFILE") else "")
+
+
+def out_of_credits(run_dir):
+    """The key's organization has no credits left that pay for this: block the profile until the next period of
+    plan credits (the cycle day, else the 1st: orch counts such credits by calendar month), or until a top-up
+    (manual) when the profile holds no plan credits."""
+    day = cycle_day() or (1 if os.environ.get("ORCH_CREDITS_USD") else None)
+    until = next_cycle(day) if day else None
+    (run_dir / "quota_until").write_text((until.isoformat(timespec="minutes") if until else "manual") + "\n",
+                                         encoding="utf-8")
+    if until:
+        say("the plan credits of %s are used up until %s (the next period)" % (label(), until.strftime("%b %d %H:%M")))
+    else:
+        say("the key of %s has no credits left: top up in the Console, then orch quota clear %s" % (label(), label()))
+    return H.EXIT_QUOTA
+
+
+def main():
+    H.utf8_stdio()
+    run_dir = Path(os.environ["ORCH_RUN_DIR"])
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        blocked("orch run claude-sdk runs only on an API key: give the project a claude-sdk profile with one "
+                "(orch profile set claude-sdk <name> --key VAR, then orch profile use claude-sdk <name>). "
+                "A claude.ai login is never used here.")
+        return 1
+    python = sdk_python()
+    if not python:
+        blocked("the Agent SDK is not installed: orch agent-sdk install (Python 3.10+ and the claude-agent-sdk "
+                "package, in a virtual environment of its own under the personal folder)")
+        return 1
+    runner = os.environ.get("ORCH_AGENT_SDK_RUNNER") or str(Path(__file__).resolve().parent / "_agent_sdk_runner.py")
+    model = os.environ.get("ORCH_MODEL") or DEFAULT_MODEL
+    config = H.orch_home() / "agent-sdk" / "config"
+    config.mkdir(parents=True, exist_ok=True)
+    env = H.base_env(drop_anthropic=True)
+    env.update({"ANTHROPIC_API_KEY": os.environ["ANTHROPIC_API_KEY"], "CLAUDE_CONFIG_DIR": str(config),
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "DISABLE_AUTOUPDATER": "1"})
+    spec = H.sdk_spec(model, run_dir, say)
+    spec["client_app"] = "lanewise/" + (plugin_version() or "dev")
+    spec["extra_args"] = {"no-session-persistence": None, "settings": json.dumps({"disableAllHooks": True})}
+    spec_file = run_dir / "sdk_spec.json"
+    spec_file.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding="utf-8")
+    cmd = [python, runner, str(spec_file)]
+    result, rc = H.run(cmd, env)
+
+    if result is None:
+        if rc == 3:
+            blocked("the Agent SDK is not importable by %s: orch agent-sdk install" % python)
+        else:
+            say("the Agent SDK ended without a result (rc=%s); see the log above" % rc)
+        return rc or 1
+    H.write_usage(run_dir, result, model)
+    text = result.get("result") or ""
+    status = result.get("api_error_status")
+    errors = [str(e) for e in (result.get("assistant_errors") or []) + (result.get("errors") or [])]
+    text = " ".join([text] + errors)          # the result's own error list may be all a refusal says
+    if result.get("is_error") or result.get("subtype") != "success":
+        say("error: %s" % H.one_line(text or result.get("subtype"), 500))
+        if "billing_error" in errors or CREDIT_RE.search(text):
+            return out_of_credits(run_dir)
+        if status == 429 or "rate_limit" in errors or LIMIT_RE.search(text):
+            (run_dir / "quota_until").write_text("+15m\n", encoding="utf-8")
+            say("Claude API rate limit for %s: %s" % (label(), H.one_line(text, 300)))
+            return H.EXIT_QUOTA
+        if status == 401 or "authentication_failed" in errors:
+            say("Claude rejected the API key (401) — check the key of %s (orch profile show)" % label())
+        return rc or 1
+    H.write_output(result)
+    say("done: %s turns, %.0f s, SDK estimate $%.4f" % (
+        result.get("num_turns"), (result.get("duration_ms") or 0) / 1000.0, float(result.get("total_cost_usd") or 0)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

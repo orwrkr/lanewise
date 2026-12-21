@@ -303,6 +303,12 @@ def cmd_run(a):
         print("PROFILE_ERROR %s — %s" % (provider, ex))
         return 1
     key_var = prof.data.get("key") if prof.explicit else None    # the run's own API key variable (--profile honoured)
+    owner = credit_key_owner(key_var) if provider == "claude" else None
+    if owner:                     # profiles.json edited by hand: `orch profile set` refuses this pairing
+        print("PROFILE_DENIED %s — its key %s holds the Claude plan's API credits of %s, which do not pay for Claude "
+              "Code (%s)." % (prof.label, key_var, owner, prof.source))
+        print("Give the task to orch run %s instead." % owner.split("@")[0])
+        return EXIT_QUOTA
     key = prof.label + ("/" + model if model else "")
     ok, e, k = availability(key)
     if not ok and not a.force:

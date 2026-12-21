@@ -437,6 +437,20 @@ expect_rc 0 $rc "SessionStart hook with the provider down"
 sleep 2
 out=$(sl_bal); contains "$out" "account \$4.00" "status line with the provider down"
 
+# a figure typed in for a provider with no balance API: stored apart from fetched ones, listed as such, never overwritten
+out=$(bal balance deepseek@client --set 5 2>&1); rc=$?
+expect_rc 1 $rc "--set on a provider with a balance API → refused"
+contains "$out" "deepseek@client has a balance API: orch balance fetches it" "…and says orch fetches it"
+out=$(bal balance codex@work --set 12.5 2>&1); rc=$?
+expect_rc 0 $rc "--set on a scope whose provider has no balance API"
+bal balance >/dev/null 2>&1                       # a fetch of every key (the server is stopped: they fail)
+out=$(bal balance --json 2>/dev/null)
+$PY -c 'import json, sys; r = [x for x in json.loads(sys.argv[1]) if x["scope"] == "codex@work"][0]; assert r["amount"] == 12.5 and r["currency"] == "USD" and r["source"] == "manual", r' "$out" \
+  && ok "balance --json lists the typed-in figure as manual, and a fetch left it" || bad "typed-in figure: $out"
+[[ "$(bal_cache_get codex@work source)" == "manual" && -z "$(bal_cache_get deepseek@client source)" ]] \
+  && ok "only the typed-in entry carries source manual" || bad "source marker wrong"
+out=$(bal balance); contains "$out" "Codex@work .*\$12.50 .*typed in from the Console" "balance: the listing shows the typed-in figure as such"
+
 # a key is never written outside secrets.env
 leaks=$(grep -rl "sk-fake" "$BDIR" 2>/dev/null | grep -v "secrets.env$")
 [[ -z "$leaks" ]] && ok "no key value in any file under ORCH_HOME except secrets.env" || bad "a key is stored in: $leaks"

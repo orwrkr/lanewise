@@ -33,15 +33,16 @@ def month_start(t=None):
 
 
 def _cycle_date(year, month, day):
-    """Local midnight (naive) on `day` of a month, or on its last day when the month is shorter."""
+    """00:00 UTC (aware) on `day` of a month, or on its last day when the month is shorter."""
     import calendar
-    return dt.datetime(year, month, min(day, calendar.monthrange(year, month)[1]))
+    return dt.datetime(year, month, min(day, calendar.monthrange(year, month)[1]), tzinfo=dt.timezone.utc)
 
 
 def cycle_start(day, t=None):
-    """When the current period of a Claude plan's API credits began: local midnight on the cycle day at or before
-    `t`, with the UTC offset of that moment (like month_start)."""
-    t = (t or now()).astimezone().replace(tzinfo=None)
+    """When the current period of a Claude plan's API credits began: 00:00 UTC on the cycle day at or before `t`
+    (the Console's expiry moment, which it shows in the user's time zone). Returned in local time, like month_start:
+    the same instant, so everything shown reads in the user's own zone."""
+    t = (t or now()).astimezone(dt.timezone.utc)
     start = _cycle_date(t.year, t.month, day)
     if start > t:
         start = _cycle_date(t.year - 1, 12, day) if t.month == 1 else _cycle_date(t.year, t.month - 1, day)
@@ -49,8 +50,8 @@ def cycle_start(day, t=None):
 
 
 def next_cycle_start(day, t=None):
-    """When the next period of plan credits starts."""
-    start = cycle_start(day, t).replace(tzinfo=None)
+    """When the next period of plan credits starts (00:00 UTC on the cycle day of the next month), in local time."""
+    start = cycle_start(day, t).astimezone(dt.timezone.utc)
     nxt = _cycle_date(start.year + 1, 1, day) if start.month == 12 else _cycle_date(start.year, start.month + 1, day)
     return nxt.astimezone()
 
@@ -514,8 +515,19 @@ def current_spend(scope, where, records=None):
     if records is None:
         records, _ = spend_cache_update()
     config = load_spend_limits()[0]
+    return _spend_from(config, scope, where, records, counter_start(config, scope, where))
+
+
+def spend_since(scope, where, since, records=None):
+    """Dollars of `scope`'s runs and lead sessions recorded at or after `since`, whatever the counter's own start: what
+    orch itself spent after a figure the user read off the provider's Console."""
+    if records is None:
+        records, _ = spend_cache_update()
+    return _spend_from(load_spend_limits()[0], scope, where, records, since)
+
+
+def _spend_from(config, scope, where, records, start):
     key = counter_key(config, scope, spend_where(where))[0]
-    start = counter_start(config, scope, where)
     if start is None:                                    # manual scope not yet seen: nothing counts yet
         return 0.0
     total = 0.0

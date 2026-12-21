@@ -71,13 +71,13 @@ def plugin_version():
 
 
 def cycle_date(year, month, day):
-    """Local midnight on `day` of a month, or on its last day when the month is shorter."""
-    return dt.datetime(year, month, min(day, calendar.monthrange(year, month)[1]))
+    """00:00 UTC on `day` of a month, or on its last day when the month is shorter."""
+    return dt.datetime(year, month, min(day, calendar.monthrange(year, month)[1]), tzinfo=dt.timezone.utc)
 
 
 def next_cycle(day, t=None):
-    """When the next period of plan credits starts: local midnight on the cycle day after `t` (default: now)."""
-    t = (t or dt.datetime.now().astimezone()).astimezone().replace(tzinfo=None)
+    """When the next period of plan credits starts: 00:00 UTC on the cycle day after `t` (default: now), in local time."""
+    t = (t or dt.datetime.now().astimezone()).astimezone(dt.timezone.utc)
     cand = cycle_date(t.year, t.month, day)
     if cand <= t:
         y, m = (t.year + 1, 1) if t.month == 12 else (t.year, t.month + 1)

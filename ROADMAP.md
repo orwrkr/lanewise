@@ -13,7 +13,16 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Next
 
-Nothing queued.
+- **Limit promotions and the free limit reset.** *product* Usage that counts at a fraction for a while (Claude's
+  holiday 2026 offer: half until 2027-01-03 16:00 PT) makes the weekly forecast project from the old rate and call
+  the week TIGHT too early. Declare such a window (factor, from, until; Codex promotions too) so the forecast counts
+  consumption at its own rate, and record a one-time limit reset with its deadline: shown in `orch status`, the status
+  line and Telegram, offered in place of a pause when the limit runs out, a reminder before the deadline, marked used
+  when the percentages drop.
+- **Runs in progress in spend and plan credits.** *product* A run counts only when it finishes, so an hour-long Opus
+  review on plan credits is invisible to `orch status` until then. Each run already writes its live usage
+  (`usage_live.json`); a small shared record of the runs in progress per scope would let the spend lines and the
+  credits forecast add them, with stale entries of crashed runs dropped.
 
 ## Parked
 

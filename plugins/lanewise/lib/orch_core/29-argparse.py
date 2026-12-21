@@ -156,10 +156,17 @@ def build_parser():
     x.add_argument("--model", action="append", metavar="M", help="only this model key (repeatable)")
     x.add_argument("--yes", action="store_true", help="write; without it only the diff is shown")
 
-    x = sub.add_parser("balance", help="the provider's own balance of the account behind each API key (DeepSeek)")
+    x = sub.add_parser("balance", help="the provider's own balance of the account behind each API key (DeepSeek); "
+                                       "--set types in the Console's figure where there is no balance API")
     x.add_argument("scopes", nargs="*", metavar="SCOPE", help="only these scopes (provider@profile); default: all keys")
     x.add_argument("--json", action="store_true")
     x.add_argument("--quiet", action="store_true", help="fetch and store, print nothing, always exit 0")
+    x.add_argument("--set", dest="set_amount", metavar="AMOUNT",
+                   help="one SCOPE whose provider has no balance API (claude-sdk@credits): the USD the Console shows "
+                        "you now; orch counts its own runs after it to estimate what is left")
+    x.add_argument("--at", metavar="WHEN",
+                   help="with --set: when you read it: HH:MM (today; a later time means yesterday) or an ISO time; "
+                        "default now")
     x.set_defaults(fn=cmd_balance)
 
     x = sub.add_parser("agent-sdk", help="the Claude Agent SDK behind orch run claude-sdk: install (or upgrade) it in "
@@ -224,7 +231,9 @@ def build_parser():
     x.add_argument("--base-url", help="deepseek: Anthropic-compatible endpoint")
     x.add_argument("--credits", help="claude-sdk: the Claude plan's monthly API credits in USD (the key's organization "
                                      "is linked to a Max, Ultra or Team plan)")
-    x.add_argument("--cycle-day", help="claude-sdk: day of the month the plan credits arrive (their period starts)")
+    x.add_argument("--cycle-day", help="claude-sdk: day of the month the plan credits renew, at 00:00 UTC (the Console "
+                                       "shows that moment in your time zone as their expiry: 03:00 on the 27th in "
+                                       "GMT+3, 16:00 on the 26th in GMT-8, are both day 27)")
     x.add_argument("--opt", action="append", metavar="FIELD=VALUE", help="adapter-specific field (# orch-profile-env)")
     x.add_argument("--default", action="store_true", help="also make it the provider default")
     x = fs.add_parser("rm", help="delete a profile")

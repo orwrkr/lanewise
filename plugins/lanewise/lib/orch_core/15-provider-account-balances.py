@@ -107,6 +107,23 @@ def balance_known(entry):
     return None
 
 
+def manual_balance(entry):
+    """(amount in USD, when it was read) of a figure the user typed in from a provider's Console (`orch balance SCOPE
+    --set`), else None: an entry without `source: manual`, or with an unusable amount or time, is no manual figure."""
+    import math
+    known = balance_known(entry)
+    if not known or entry.get("source") != "manual" or not math.isfinite(known[0]) or known[0] < 0:
+        return None
+    at = parse_iso(str(entry.get("at") or ""))
+    return (known[0], at) if at is not None else None
+
+
+def manual_at_text(at):
+    """'00:39' for a moment of today (local), else 'Dec 21 23:50'."""
+    at = at.astimezone()
+    return at.strftime("%H:%M" if at.date() == now().date() else "%b %d %H:%M")
+
+
 def balance_checked(entry):
     """When the provider was last asked about this scope, success or not (the later of `at` and the error's time)."""
     if not isinstance(entry, dict):
@@ -311,7 +328,11 @@ def balance_age_note(entry):
 
 
 def balance_cell(entry):
-    """The balance column of `orch spend`: '$8.42', '$8.42 (3h ago)', or '' where unknown."""
+    """The balance column of `orch spend`: '$8.42', '$8.42 (3h ago)', 'Console $92.77' for a figure typed in, or ''
+    where unknown."""
+    manual = manual_balance(entry)
+    if manual:
+        return "Console " + money(manual[0], "USD")
     known = balance_known(entry)
     return (money(*known) + balance_age_note(entry)) if known else ""
 
@@ -353,7 +374,11 @@ def balance_status_lines(where):
             parts = [ours]
             entry = cache.get(scope)
             if scope.partition("@")[0] not in BALANCE_PROVIDERS:
-                parts.append("no balance API")
+                manual = manual_balance(entry)
+                if manual:
+                    parts.append("Console %s (entered %s)" % (money(manual[0], "USD"), human_delta(manual[1])))
+                else:
+                    parts.append("no balance API")
             else:
                 known = balance_known(entry)
                 if known:
@@ -473,8 +498,12 @@ def balance_store(results):
     keeps the last amount and records the error with its time. Held only for the write, never during a request."""
     cache = read_json(BALANCE_FILE, {}, recover_corrupt=True)
     stamp = iso(now())
+    if not isinstance(cache, dict):
+        cache = {}
     for scope, (data, error) in results.items():
         old = cache.get(scope) if isinstance(cache.get(scope), dict) else {}
+        if old.get("source") == "manual":      # a figure typed in is the user's: a fetch never replaces or drops it
+            continue
         if data is not None:
             cache[scope] = {"amount": data["amount"], "currency": data["currency"], "at": stamp}
         else:
@@ -586,7 +615,12 @@ def balance_row(target, entry):
     supported = target["provider"] in BALANCE_PROVIDERS
     row = {"scope": target["scope"], "provider": target["provider"], "key_variable": target["var"],
            "supported": supported, "amount": None, "currency": None, "checked_at": None, "error": None,
-           "error_at": None, "note": None if supported else NO_BALANCE_API}
+           "error_at": None, "note": None if supported else NO_BALANCE_API, "source": None}
+    manual = manual_balance(entry)
+    if manual and not supported:                  # the Console's figure, typed in with --set
+        row.update(amount=manual[0], currency="USD", checked_at=entry.get("at"), source="manual",
+                   note="typed in from the Console (orch balance %s --set)" % target["scope"])
+        return row
     if not supported or not isinstance(entry, dict):
         return row
     known = balance_known(entry)
@@ -597,15 +631,94 @@ def balance_row(target, entry):
     return row
 
 
+def parse_balance_at(text):
+    """The moment of `--at`: 'HH:MM' (today, local; a time later than now means yesterday), an ISO time (no zone: local),
+    or now. Never in the future."""
+    t = now()
+    s = str(text or "").strip()
+    if not s:
+        return t
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", s)
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2))
+        if hour > 23 or minute > 59:
+            raise SystemExit("orch: --at is HH:MM (24 hours) or an ISO time, got %r" % s)
+        day = t.date()
+        at = dt.datetime(day.year, day.month, day.day, hour, minute).astimezone()
+        if at > t:
+            day = day - dt.timedelta(days=1)
+            at = dt.datetime(day.year, day.month, day.day, hour, minute).astimezone()
+        return at
+    at = parse_iso(s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s)
+    if at is None:
+        raise SystemExit("orch: --at is HH:MM or an ISO time (2026-12-21T23:50), got %r" % s)
+    if at > t:
+        raise SystemExit("orch: --at is in the future: %s" % at.strftime("%b %d %H:%M"))
+    return at
+
+
+@locked("home")
+def balance_store_manual(scope, amount, at):
+    """Keep a figure the user read off a provider's Console: the same lock and re-read as balance_store."""
+    cache = read_json(BALANCE_FILE, {}, recover_corrupt=True)
+    if not isinstance(cache, dict):
+        cache = {}
+    cache[scope] = {"amount": amount, "currency": "USD", "at": iso_precise(at), "source": "manual"}
+    write_json(BALANCE_FILE, cache)
+
+
+def balance_set(a, data):
+    """orch balance SCOPE --set AMOUNT [--at WHEN]: type in what the Console shows for a scope whose provider has no
+    balance API (a Claude plan's API credits), so orch's estimate of what is left starts from the real figure."""
+    import math
+    if getattr(a, "at", None) is not None and getattr(a, "set_amount", None) is None:
+        raise SystemExit("orch: --at goes with --set")
+    scopes = [s.strip().lower() for s in a.scopes]
+    if len(scopes) != 1:
+        raise SystemExit("orch: --set takes exactly one scope: orch balance SCOPE --set AMOUNT [--at WHEN]")
+    scope = scopes[0]
+    if scope.partition("@")[0] in BALANCE_PROVIDERS:
+        raise SystemExit("orch: %s has a balance API: orch balance fetches it" % scope)
+    if scope not in {t["scope"] for t in balance_targets(data)}:
+        raise SystemExit("orch: no API key for %s (orch balance lists the keys it knows)" % scope)
+    try:
+        amount = float(a.set_amount)
+        if not math.isfinite(amount) or amount < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise SystemExit("orch: --set takes the amount the Console shows, in USD (0 or more), got %r" % a.set_amount)
+    at = parse_balance_at(getattr(a, "at", None))
+    balance_store_manual(scope, amount, at)
+    print("Saved %s: Console %s at %s (%s)." % (scope_name(scope), money(amount, "USD"), manual_at_text(at),
+                                                 human_delta(at)))
+    if scope_credits(scope)[0] is None:
+        print("orch shows it in orch status; only a profile with --credits uses it to estimate what is left.")
+        return 0
+    f = credits_forecast(scope, project_dir())
+    if not f.get("console"):
+        print("It is from an earlier credit period, so orch ignores it: the estimate stays at $%.2f of %s left." % (
+            cents_down(f["left"]), limit_text(f["limit"])))
+    else:
+        print("Left by orch's estimate now: $%.2f of %s (the Console's figure less orch's runs since, until %s)." % (
+            cents_down(f["left"]), limit_text(f["limit"]), f["end"].strftime("%b %d %H:%M")))
+    return 0
+
+
 def cmd_balance(a):
     """orch balance [SCOPE …] [--json] [--quiet]: ask each provider for the balance of the account behind every API
     key (a profile with a `key`, DeepSeek's built-in key) and keep it for status, spend and the status line. Keys of
-    one account share the figure. Exit 1 when a fetch
-    failed (the last amount is kept); --quiet prints nothing and always exits 0."""
+    one account share the figure. Exit 1 when a fetch failed (the last amount is kept); --quiet prints nothing and
+    always exits 0. `orch balance SCOPE --set AMOUNT [--at WHEN]` instead keeps the figure of a Console that has no
+    balance API (never overwritten by a fetch)."""
     if os.environ.get("ORCH_WORKER"):
         if a.quiet:
             return 0
         raise SystemExit("orch: you are an executor (ORCH_WORKER) — only the orchestrator reads balances")
+    if getattr(a, "set_amount", None) is not None or getattr(a, "at", None) is not None:
+        data, err = load_profiles()
+        if err:
+            raise SystemExit("orch: %s" % err)
+        return balance_set(a, data)
     if balance_off():
         if not a.quiet:
             print("[]" if a.json else "Balance checks are off (ORCH_BALANCE=off): nothing was fetched.")

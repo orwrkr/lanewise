@@ -8,6 +8,25 @@
   `orch guide settings` names `orch agent-sdk install`, the credits fields and how to keep the credits out of a
   project (`orch profile use claude-sdk off`).
 - **Plan credits left are rounded down,** as the Console shows them: $99.997 is $99.99, never $100.00.
+- **`claude-sdk` runs on Windows whatever the size of the project rules.** The role and the rules went to the CLI as
+  text on its command line, which Windows limits to 32,767 characters: a project with a 41k-character AGENTS.md
+  failed every run in 2 seconds ("Claude Code not found"). They now go as a file (`--append-system-prompt-file`), as
+  the `claude` and `deepseek` adapters already passed them.
+- **Runs that use several models are no longer counted low.** A headless Claude run with background calls on another
+  model (Haiku) kept only each model's uncached input and output: its cache reads and writes were lost, and an Opus
+  review was logged at $1.81 where the Agent SDK said $4.51. Each model now carries its cache reads and writes, in
+  `usage.json` and in the live usage of the mid-run spend check.
+- **Cache writes are priced at the cache-write rate** (Anthropic's 5-minute rate, 1.25 × input) where the price list
+  has one, through a new `cache_write_tokens` field (a part of `input_tokens`); DeepSeek and Codex are priced as before.
+  The same Opus review now costs $4.507, the SDK's own figure $4.5076. Lead sessions on Claude and the API-rate
+  equivalents of subscription work use the same rule from now on; days already totalled keep their figures.
+- **Plan credits renew at 00:00 UTC** on the cycle day, which the Console shows as their expiry in your time zone
+  (03:00 on the 27th in GMT+3 is day 27). The period was counted from local midnight, hours off.
+- **The Console's figure for plan credits:** `orch balance claude-sdk@credits --set 92.77 [--at 00:39]`. Anthropic
+  offers no balance API for an ordinary key, and the credits are also spent outside `orch`; from such a figure, what
+  is left is that amount less `orch`'s runs recorded after it (`Console $92.77 at 00:39, less orch's runs since`), and
+  `orch status` shows it for the API key in place of "no balance API". A fetch never overwrites it; a figure from an
+  earlier period is ignored. Runs still in progress are counted when they finish.
 
 ## 0.50.0
 

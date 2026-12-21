@@ -69,7 +69,8 @@ In `orch doctor`, `✔` is fine, `·` is optional and not set up, `✘` is a pro
 
 For a plan's API credits (they pay for the API and the Agent SDK, not for Claude Code), put the credits key in
 `~/.lanewise/secrets.env` as `ANTHROPIC_CREDITS_KEY=sk-ant-…`, then give it a profile with the monthly amount and the
-day the credits' period starts, as the default for every project:
+day of the month the credits renew (at 00:00 UTC; the Console shows that moment in your time zone as their expiry),
+as the default for every project:
 
 ```bash
 orch profile set claude-sdk credits --key ANTHROPIC_CREDITS_KEY --credits 100 --cycle-day 26

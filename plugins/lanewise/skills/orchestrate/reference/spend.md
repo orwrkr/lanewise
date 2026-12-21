@@ -18,7 +18,7 @@ There are two kinds because there are two kinds of payment:
 with `--reset month|manual`.
 
 **Plan credits** (a `claude-sdk` profile with `credits`) have a **cycle** reset: the counter starts on the profile's
-`cycle_day` each month, the limit defaults to `credits` and the mode to `stop`, since what is left at the end of a
+`cycle_day` each month (00:00 UTC), the limit defaults to `credits` and the mode to `stop`, since what is left at the end of a
 period expires and none carries over. A refusal for credits blocks the profile until the next period starts.
 
 For a prepaid key, set the limit to roughly what is on the account. A manual counter only grows: when it is
@@ -182,6 +182,11 @@ confirms what it found. Nothing happens by itself.
 `~/.lanewise/balances.json`: per scope `{amount, currency, at}`, plus the last error and its time. A failed fetch keeps
 the last amount; its age says how old it is. The currency is the provider's own (`$`, `¥` for CNY): nothing is
 converted, and the USD limits above stay as set by hand.
+
+Where there is no balance API (a Claude plan's API credits), `orch balance SCOPE --set AMOUNT [--at HH:MM|ISO]` keeps
+what the Console shows as `{amount, currency: USD, at, source: manual}` in the same file; a fetch never overwrites it.
+The credits' forecast then reads: that figure less the scope's runs recorded after `at` (a figure from an earlier credit
+period is ignored).
 
 **The figure belongs to the account, not to the key.** All keys of one DeepSeek account share one balance, and the
 account can be spent from outside `orch` (other tools, other people). So it is the account's balance everywhere it is

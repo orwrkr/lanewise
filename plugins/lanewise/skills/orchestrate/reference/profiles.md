@@ -41,8 +41,8 @@ These private operator requirements survive profile fallback; profile `rules` be
   *explicit-only* — only the profile's `key` supplies it; a `NAME=…` line in `secrets.env` alone never switches a
   login profile to API billing.
 - **A Claude plan's API credits** (Max, Ultra, Team) pay for the API and the Agent SDK, never for Claude Code: their
-  key belongs to a `claude-sdk` profile with `credits` (the monthly amount) and `cycle_day` (the day the period
-  starts; without it, the calendar month). `orch` refuses that key for a `claude` profile, for `orch run claude` and
+  key belongs to a `claude-sdk` profile with `credits` (the monthly amount) and `cycle_day` (the day of the month the
+  credits renew, at 00:00 UTC, which the Console shows in your time zone as their expiry; without it, the calendar month). `orch` refuses that key for a `claude` profile, for `orch run claude` and
   as the session's `apiKeyHelper`. A key with purchased credits is an ordinary `claude` key profile.
 - `orch profile use claude <profile>` with a key profile also writes Claude Code's `apiKeyHelper` into the project's
   `.claude/settings.local.json` (git-excluded), so the session and its subagents bill to that key; `--default`

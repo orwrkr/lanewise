@@ -62,7 +62,7 @@ r = json.load(open(sys.argv[1], encoding="utf-8")); s = r["spec"]; e = r["env"]
 sys.exit(0 if eval(sys.argv[2]) else 1)' "$FAKE_SDK_LOG" "$1" && ok "$2" || { bad "$2"; cat "$T/sdk.json"; echo; }
 }
 SDKRUN="env ORCH_AGENT_SDK_PYTHON=$(native "$(command -v "$PY")") ORCH_AGENT_SDK_RUNNER=$(native "$T/fakebin/fake_sdk_runner.py")"
-DAY=$($PY -c 'import datetime; print(datetime.date.today().day)')
+DAY=$($PY -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).day)')   # credit periods begin at 00:00 UTC
 
 # no key: the SDK never runs on a claude.ai login
 out=$($SDKRUN $ORCH run claude-sdk --task "sdk no key" "x"); expect_rc 1 $? "claude-sdk without a key profile → refused"
@@ -99,12 +99,13 @@ assert r["model"] == "claude-sonnet-5-5" and r["cost_usd"] > 0, r
 EOF
 out=$($ORCH status)
 contains "$out" "Claude plan credits (Claude SDK@credits): \$99\.99 of \$100 left" "status: what is left is rounded down, never up"
-# the credits counter starts on the cycle day: spend from before it does not count
+# the credits counter starts on the cycle day at 00:00 UTC: spend from before it does not count
 $PY - "$ORCH_HOME/usage.jsonl" <<'EOF'
 import datetime, json, sys
 base = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if '"sdk lane"' in l][-1]
 t = datetime.datetime.now().astimezone()
-old = (t.replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(hours=1)).isoformat()
+old = (t.astimezone(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+       - datetime.timedelta(hours=1)).isoformat()
 with open(sys.argv[1], "a", encoding="utf-8") as f:
     f.write(json.dumps(dict(base, id="sdk-old", ts=old, cost_usd=40.0, task="before the period")) + "\n")
     f.write(json.dumps(dict(base, id="sdk-new", ts=t.isoformat(), cost_usd=2.0, task="in the period")) + "\n")
@@ -116,17 +117,144 @@ contains "$out" "credit period" "API keys line names the credit period"
 out=$(printf '%s' '{"session_id":"sess-sdk","workspace":{"current_dir":"'"$(native "$REPO")"'"}}' | $ORCH statusline)
 contains "$out" "Claude SDK@credits.*until" "status line shows the credits and their end"
 # a cycle day of tomorrow: the period ends within a day and most of it would expire → SURPLUS
-TOMORROW=$($PY -c 'import datetime; print((datetime.date.today() + datetime.timedelta(days=1)).day)')
+TOMORROW=$($PY -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)).day)')
 $ORCH profile set claude-sdk credits --cycle-day "$TOMORROW" >/dev/null
 out=$($ORCH status); contains "$out" "SURPLUS: give Claude work to orch run claude-sdk" "status: credits that would expire → SURPLUS"
 $ORCH profile set claude-sdk credits --cycle-day "$DAY" >/dev/null
+# the period runs from 00:00 UTC to 00:00 UTC, whatever the time zone; what is shown stays in local time
+cycle_check() {   # TZ, the zone's UTC offset in hours, what 00:00 UTC on Dec 27 reads there
+  TZ="$1" $PY - "$(native "$PLUGIN/bin/orch")" "$2" "$3" <<'EOF'
+import datetime as dt, importlib.machinery, importlib.util, sys, time
+orch, hours, local = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+if hasattr(time, "tzset"):
+    time.tzset()
+loader = importlib.machinery.SourceFileLoader("cycle_orch", orch)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+utc = dt.timezone.utc
+U = lambda *a: dt.datetime(*a, tzinfo=utc)
+cases = [(27, U(2026, 12, 26, 22), U(2026, 11, 27), U(2026, 12, 27)),      # still the old period in UTC
+         (27, U(2026, 12, 26, 23, 59), U(2026, 11, 27), U(2026, 12, 27)),
+         (27, U(2026, 12, 27, 0), U(2026, 12, 27), U(2027, 1, 27)),        # the very moment the credits renew
+         (27, U(2026, 12, 27, 2), U(2026, 12, 27), U(2027, 1, 27)),
+         (31, U(2026, 1, 15, 12), U(2025, 12, 31), U(2026, 1, 31)),
+         (31, U(2026, 2, 10, 12), U(2026, 1, 31), U(2026, 2, 28)),         # a shorter month: its last day
+         (1, U(2026, 3, 1, 0), U(2026, 3, 1), U(2026, 4, 1))]
+for day, t, start, nxt in cases:
+    for when in (t, t.astimezone()):                                       # the same instant, in either zone
+        s, n = m.cycle_start(day, when), m.next_cycle_start(day, when)
+        assert s.tzinfo is not None and n.tzinfo is not None, (day, t)
+        assert s.astimezone(utc) == start and n.astimezone(utc) == nxt, (day, t, s, n, start, nxt)
+s = m.cycle_start(27, U(2026, 12, 27, 2))
+if s.utcoffset() == dt.timedelta(hours=hours):                             # the zone is known on this machine
+    assert s.strftime("%b %d %H:%M") == local, (s, local)
+EOF
+}
+cycle_check Etc/GMT-3 3 "Dec 27 03:00" && ok "credit period: 00:00 UTC to 00:00 UTC, shown in local time (GMT+3: Dec 27 03:00)" || bad "credit period under TZ=Etc/GMT-3"
+cycle_check America/Los_Angeles -8 "Dec 26 16:00" && ok "credit period: the same instants west of UTC (GMT-8: Dec 26 16:00)" || bad "credit period under TZ=America/Los_Angeles"
+for _tz in Etc/GMT-3 America/Los_Angeles; do
+  out=$(TZ=$_tz $ORCH status)
+  contains "$out" "Claude plan credits (Claude SDK@credits): \$9[78]\.[0-9][0-9] of \$100 left until" "status under TZ=$_tz: spend before 00:00 UTC of the cycle day is not counted"
+done
+# the Console's figure, typed in: what is left starts from it and subtracts orch's own runs recorded after it
+out=$($ORCH balance claude-sdk@credits --set 92.77 2>&1); expect_rc 0 $? "orch balance SCOPE --set stores the Console's figure"
+contains "$out" "Saved Claude SDK@credits: Console \$92\.77 at [0-9][0-9]:[0-9][0-9]" "…and says what it saved"
+contains "$out" "Left by orch's estimate now: \$92\.77 of \$100" "…and what is left by orch's estimate now"
+$PY - "$ORCH_HOME/balances.json" <<'EOF' && ok "balances.json: amount, USD, time and source manual" || bad "manual entry in balances.json"
+import datetime, json, sys
+e = json.load(open(sys.argv[1], encoding="utf-8"))["claude-sdk@credits"]
+assert e["amount"] == 92.77 and e["currency"] == "USD" and e["source"] == "manual", e
+assert abs((datetime.datetime.now().astimezone() - datetime.datetime.fromisoformat(e["at"])).total_seconds()) < 120, e
+EOF
+$PY - "$ORCH_HOME/usage.jsonl" <<'EOF'
+import datetime, json, sys
+base = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if '"sdk lane"' in l][-1]
+t = datetime.datetime.now().astimezone()
+open(sys.argv[1], "a", encoding="utf-8").write(json.dumps(dict(base, id="sdk-after", ts=t.isoformat(timespec="microseconds"),
+                                                              cost_usd=3.0, task="after the Console figure")) + "\n")
+EOF
+out=$($ORCH status)
+contains "$out" "Claude plan credits (Claude SDK@credits): \$89\.77 of \$100 left (Console \$92\.77 at [0-9][0-9]:[0-9][0-9], less orch's runs since) until" "status: the Console's figure less the run recorded after it"
+contains "$out" "Claude SDK@credits .*Console \$92\.77 (entered" "status: the API keys line shows the typed-in figure, not \"no balance API\""
+out=$(ORCH_BALANCE=on $ORCH balance 2>&1); contains "$out" "Claude SDK@credits .*ANTHROPIC_CREDITS_KEY .*\$92\.77 .*typed in from the Console" "orch balance lists the typed-in figure as such"
+out=$(ORCH_BALANCE=on $ORCH balance --json 2>/dev/null)
+$PY -c 'import json, sys; r = [x for x in json.loads(sys.argv[1]) if x["scope"] == "claude-sdk@credits"][0]; assert r["amount"] == 92.77 and r["currency"] == "USD" and r["source"] == "manual" and r["supported"] is False, r' "$out" \
+  && ok "orch balance --json: amount, source manual" || bad "orch balance --json: $out"
+# a fetch (the store of its results, a failed one too) never overwrites or drops a manual entry
+$PY - "$(native "$PLUGIN/bin/orch")" <<'EOF' && ok "a fetch keeps the manual entry, its result or its failure" || bad "a fetch changed the manual entry"
+import datetime as dt, importlib.machinery, importlib.util, json, sys
+loader = importlib.machinery.SourceFileLoader("manual_orch", sys.argv[1])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+before = json.loads(m.BALANCE_FILE.read_text(encoding="utf-8"))["claude-sdk@credits"]
+m.balance_store({"claude-sdk@credits": ({"amount": 1.0, "currency": "USD"}, None)})
+m.balance_store({"claude-sdk@credits": (None, "it failed")})
+after = json.loads(m.BALANCE_FILE.read_text(encoding="utf-8"))["claude-sdk@credits"]
+assert after == before, (before, after)
+# --at: HH:MM is today (local), a time later than now is yesterday; never the future
+now = m.now()
+later = (now + dt.timedelta(minutes=30)).strftime("%H:%M")
+at = m.parse_balance_at(later)
+assert at <= now and now - at < dt.timedelta(hours=25), (later, at)
+at = m.parse_balance_at((now - dt.timedelta(minutes=30)).strftime("%H:%M"))
+assert dt.timedelta(minutes=29) < now - at < dt.timedelta(hours=24) + dt.timedelta(minutes=2), at
+assert abs(m.parse_balance_at(None) - now) < dt.timedelta(seconds=30)
+iso = (now - dt.timedelta(hours=5)).isoformat(timespec="minutes")
+assert abs(m.parse_balance_at(iso) - (now - dt.timedelta(hours=5))) < dt.timedelta(minutes=1)
+for bad_at in ("25:00", "12:61", "tomorrow", (now + dt.timedelta(hours=1)).isoformat()):
+    try:
+        m.parse_balance_at(bad_at)
+    except SystemExit:
+        continue
+    raise AssertionError("accepted " + bad_at)
+EOF
+HM=$($PY -c 'import datetime; print(datetime.datetime.now().strftime("%H:%M"))')
+out=$($ORCH balance claude-sdk@credits --set 90 --at "$HM" 2>&1); expect_rc 0 $? "--at HH:MM (this minute) is accepted"
+contains "$out" "Saved Claude SDK@credits: Console \$90\.00 at $HM" "…and shown as that time"
+# an entry of an earlier period says nothing about this one
+PREV=$($PY -c 'import datetime as d; t = d.datetime.now(d.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - d.timedelta(hours=1); print(t.astimezone().isoformat(timespec="minutes"))')
+out=$($ORCH balance claude-sdk@credits --set 50 --at "$PREV" 2>&1); expect_rc 0 $? "an entry from the previous credit period is stored"
+contains "$out" "earlier credit period, so orch ignores it" "…and the answer says orch ignores it"
+out=$($ORCH status)
+contains "$out" "Claude plan credits (Claude SDK@credits): \$94\.9[0-9] of \$100 left until" "status: the earlier period's figure is ignored (orch's own estimate)"
+lacks "$(grep "Claude plan credits" <<<"$out")" "Console" "…and the credits line does not claim it"
+# refusals
+out=$($ORCH balance claude-sdk@credits other@x --set 1 2>&1); expect_rc 1 $? "--set with two scopes → refused"
+contains "$out" "exactly one scope" "…says it takes one scope"
+out=$($ORCH balance --set 1 2>&1); expect_rc 1 $? "--set without a scope → refused"
+out=$($ORCH balance claude-sdk@nope --set 1 2>&1); expect_rc 1 $? "--set on an unknown scope → refused"
+contains "$out" "no API key for claude-sdk@nope" "…names the scope"
+out=$($ORCH balance deepseek@client --set 5 2>&1); expect_rc 1 $? "--set on a provider with a balance API → refused"
+contains "$out" "deepseek@client has a balance API: orch balance fetches it" "…and says orch fetches it"
+out=$($ORCH balance claude-sdk@credits --set=-5 2>&1); expect_rc 1 $? "--set with a negative amount → refused"
+for _v in nan inf -inf abc; do
+  out=$($ORCH balance claude-sdk@credits --set="$_v" 2>&1); expect_rc 1 $? "--set $_v → refused"
+done
+out=$($ORCH balance claude-sdk@credits --set 1 --at "$($PY -c 'import datetime as d; print((d.datetime.now() + d.timedelta(hours=2)).isoformat(timespec="minutes"))')" 2>&1)
+expect_rc 1 $? "--at in the future → refused"
+contains "$out" "in the future" "…says so"
+out=$($ORCH balance claude-sdk@credits --at 10:00 2>&1); expect_rc 1 $? "--at without --set → refused"
+out=$(ORCH_WORKER=run-x $ORCH balance claude-sdk@credits --set 1 2>&1); expect_rc 1 $? "an executor (ORCH_WORKER) may not --set"
+$PY - "$ORCH_HOME/balances.json" <<'EOF' && ok "refusals left the entry as it was (the figure entered last)" || bad "a refusal changed balances.json"
+import json, sys
+e = json.load(open(sys.argv[1], encoding="utf-8"))["claude-sdk@credits"]
+assert e["amount"] == 50 and e["source"] == "manual", e
+EOF
+$PY - "$ORCH_HOME/balances.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+d.pop("claude-sdk@credits", None)
+json.dump(d, open(sys.argv[1], "w", encoding="utf-8"))
+EOF
 # out of credits → exit 75, blocked until the next period starts
 out=$(FAKE_SDK=credits $SDKRUN $ORCH run claude-sdk "x"); expect_rc 75 $? "plan credits used up → exit 75"
 NEXT=$($PY -c '
 import calendar, datetime, sys
-d = int(sys.argv[1]); t = datetime.date.today()
+d = int(sys.argv[1]); t = datetime.datetime.now(datetime.timezone.utc)
 y, m = (t.year + 1, 1) if t.month == 12 else (t.year, t.month + 1)
-print(datetime.date(y, m, min(d, calendar.monthrange(y, m)[1])).strftime("%d.%m"))' "$DAY")
+print(datetime.datetime(y, m, min(d, calendar.monthrange(y, m)[1]), tzinfo=datetime.timezone.utc).astimezone().strftime("%d.%m"))' "$DAY")
 out=$($ORCH quota show); contains "$out" "claude-sdk@credits .*exhausted until .*$NEXT" "…blocked until the next credit period"
 $ORCH quota clear claude-sdk@credits >/dev/null
 out=$(FAKE_SDK=credits-errors $SDKRUN $ORCH run claude-sdk "x"); expect_rc 75 $? "…also when only the result's error list says billing_error"

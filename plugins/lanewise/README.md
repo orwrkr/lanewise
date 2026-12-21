@@ -116,7 +116,7 @@ Multiple keys (personal, work) and per-project key selection are handled by [pro
 
 `deepseek-flash` sees images: a screenshot, a UI mockup, a diagram or a photographed document the worker opens with Read, as long as the file is inside `--cd` (DeepSeek bills an image at most 1024 input tokens). `deepseek-v4-pro` has no vision — the image arrives as `[Unsupported Image]` — so its system prompt says it cannot see and must not guess. PDFs are read only as page images, and the executor's system prompt tells it to call Read with `pages`; rendering them needs `pdftoppm` (Poppler) on `PATH`: `winget install --id oschwartz10612.Poppler -e` or `choco install poppler` on Windows (winget adds the folder to your user `PATH`, which only a terminal opened after the install has, so start Claude Code from a new one), `apt install poppler-utils` on Debian and Ubuntu, `brew install poppler` on macOS. A task run with `--allow WebSearch` gets DeepSeek's server-side web search: DeepSeek bills it per call (USD 0.75 per 1,000 searches) on top of tokens, and `orch spend` counts tokens only. To have the worker look at a web page itself, allow a screenshot command pinned to the Playwright version whose browsers are installed, for example `--allow 'Bash(npx playwright@1.61.1 screenshot:*)'`: it takes the screenshot and reads it. A bare `npx playwright` fetches the newest version, whose browser may not be installed.
 
-`orch balance` reads the balance of the DeepSeek account behind a key from DeepSeek itself (`GET /user/balance`) and keeps it in `~/.lanewise/balances.json`. The status line then shows, for every API-billed scope of the directory, our own estimate and limit next to it, in parentheses after the session counter of the same name: `DeepSeek@client 1.5M/988k (est. $1.47/$10, account $15.09)`. The account figure is the provider's, shared by all keys of that account (which can also be spent from outside `orch`), so it is never a key's balance and a drop in it says nothing about one key's spend; limits stay hand-set budgets for `orch`'s own runs, and the provider's refusal (402) is what stops an empty account. Other providers give an ordinary key no balance to read, so they show only the estimate. See `orch guide spend`.
+`orch balance` reads the balance of the DeepSeek account behind a key from DeepSeek itself (`GET /user/balance`) and keeps it in `~/.lanewise/balances.json`. The status line then shows, for every API-billed scope of the directory, our own estimate and limit next to it, in parentheses after the session counter of the same name: `DeepSeek@client 1.5M/988k (est. $1.47/$10, account $15.09)`. The account figure is the provider's, shared by all keys of that account (which can also be spent from outside `orch`), so it is never a key's balance and a drop in it says nothing about one key's spend; limits stay hand-set budgets for `orch`'s own runs, and the provider's refusal (402) is what stops an empty account. Other providers give an ordinary key no balance to read, so they show only the estimate (a Claude plan's API credits: plus the figure you type in from the Console with `orch balance SCOPE --set`). See `orch guide spend`.
 
 `orch spend` prices tokens from a table (`registry/prices.json`, overridden by `~/.lanewise/prices.json`) and warns when a provider's prices are older than 30 days. `orch prices show` prints the table in effect with each provider's source and date. To refresh it, `orch prices check` writes a task for a cheap agent with web access (`orch` itself makes no web request); `orch prices diff <its report>` shows what the report would change, and `orch prices apply <its report> --yes`, after your confirmation, writes dated entries to your personal file. A newer plugin version's built-in prices replace an older check. See `orch guide spend`.
 
@@ -172,9 +172,11 @@ orch profile use claude-sdk credits --default
 orch run claude-sdk --model sonnet --effort medium --mode write --task "…" --prompt-file …
 ```
 
-`--credits` is the monthly amount and `--cycle-day` the day your period starts (the API credits' own billing
-period; without it, the calendar month). The spend counter then restarts on that day with the credits as its limit
-(`orch spend`), and running out (a `billing_error`) blocks the profile until the next period. The credits key is never
+`--credits` is the monthly amount and `--cycle-day` the day of the month the credits renew, at 00:00 UTC (the API
+credits' own period; without it, the calendar month). The Console shows that moment in your time zone as the credits'
+expiry: 03:00 on the 27th in GMT+3 is day 27, and so is 16:00 on the 26th in GMT-8. The spend counter restarts then with
+the credits as its limit (`orch spend`), and running out (a `billing_error`) blocks the profile until the next period.
+The credits key is never
 used for Claude Code: `orch` refuses it for a `claude` profile, for `orch run claude` and as the session's
 `apiKeyHelper`. A key with purchased credits, which do pay for Claude Code, stays an ordinary `claude` key profile.
 
@@ -182,6 +184,13 @@ used for Claude Code: `orch` refuses it for a `claude` profile, for `orch run cl
 `SURPLUS` (credits would expire unused within the period's last week) sends Claude work to them; otherwise they are
 kept for a week when the Claude subscription is `TIGHT`, and the `TIGHT` advice then names them first. The status line
 and the Telegram status show the same state next to the key's spend.
+
+Anthropic offers no balance API for an ordinary key, and the credits are also spent outside `orch` (the Console's
+Workbench, other programs on the same key), while the forecast only sees `orch`'s own finished runs. So type in what
+the Console shows: `orch balance claude-sdk@credits --set 92.77 [--at 00:39]` (`--at`: `HH:MM` today, or an ISO time;
+default now). From then on what is left is that figure less `orch`'s runs recorded after it, and `orch status` says so
+(`Console $92.77 at 00:39, less orch's runs since`); a figure from an earlier period is ignored. A later `orch balance`
+fetch never overwrites it.
 
 The SDK needs Python 3.10 or newer and packages of its own, so it lives in its own virtual environment; `orch` and the
 adapter stay standard-library Python 3.8, and only `adapters/_agent_sdk_runner.py` runs in that environment.
@@ -407,7 +416,7 @@ Project rules are private requirements for the orchestrator, independent of prof
 | `key` | name of the variable holding the API key (from the environment or `secrets.env`); the adapter receives its value as `DEEPSEEK_API_KEY` (`ANTHROPIC_API_KEY` for `claude`, `CODEX_API_KEY` for `codex`) | `orch` |
 | `home`, `codex_profile` | Codex account (`CODEX_HOME`) and the `codex --profile` settings layer; for `claude`, its config directory (`CLAUDE_CONFIG_DIR`) | `orch` |
 | `fast_model`, `base_url` | DeepSeek: model for light background calls, endpoint | `orch` |
-| `credits`, `cycle_day` | `claude-sdk`: a Claude plan's monthly API credits in USD and the day their period starts; the spend counter follows that period, and the key is refused for Claude Code | `orch` |
+| `credits`, `cycle_day` | `claude-sdk`: a Claude plan's monthly API credits in USD and the day of the month they renew (at 00:00 UTC); the spend counter follows that period, and the key is refused for Claude Code | `orch` |
 | `off` (instead of a profile) | the executor is not started: `orch run` / `orch handoff new` → `PROFILE_OFF`, exit 75 (`--force` doesn't help) | `orch` |
 | `models` | allowed models, the first one is the default; for Antigravity, model keys (`gemini-4-argon`) | `orch` |
 | `max_effort` | effort ceiling: anything higher is lowered, with a note in the report | `orch` |
@@ -630,7 +639,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/activity/transcripts/<session>.json` | what `orch activity` read from a session transcript of 1 MB or more, so the next report reads only the lines added since: the same kinds of events, the session's title and working folder, the bytes where the reading stopped; never a command; removed 60 days after its last update |
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
-| `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`) |
+| `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`); and, for a Claude plan's API credits, the figure you typed in from the Console (`orch balance SCOPE --set`) |
 | `~/.lanewise/telegram.json` | Telegram settings per project (`orch telegram`): on/off, the variable name holding the bot token or the channel plugin's folder (`key` / `channel_dir`), chat, label, digest size, and the `waiting` and `status` modes |
 | `~/.lanewise/telegram_state.json` | the Telegram outbox: messages the hooks queued until the detached sender sends them, the last send result and error per project, and the pinned status message's ID |
 | `~/.lanewise/spend_limits.json` | spend limits, their mode and reset, per scope (`orch spend`) |

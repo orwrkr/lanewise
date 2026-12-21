@@ -178,7 +178,10 @@ A `claude-sdk` profile with `credits` adds a line to `orch status` and the sessi
 the status line and the Telegram status:
 `Claude plan credits (Claude SDK@credits): $72.40 of $100 left until Dec 26 00:00 (in 4d 6h); at $1.10/day ≈$68.00
 would expire — SURPLUS: give Claude work to orch run claude-sdk`. The pace is this period's spend per day (at least
-one day). The states:
+one day). The period runs from 00:00 UTC on the profile's cycle day to the same moment a month later, shown in local
+time. Credits spent outside `orch` are invisible to it: `orch balance claude-sdk@credits --set 92.77 [--at 00:39]`
+types in the Console's figure, and the line then reads `$91.02 of $100 left (Console $92.77 at 00:39, less orch's runs
+since)`. The states:
 
 - `SURPLUS` — within the period's last 7 days, at least $1 would expire: spend them now, Claude work first
   (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions and other keys.

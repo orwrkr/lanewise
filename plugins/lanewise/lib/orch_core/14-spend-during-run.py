@@ -144,16 +144,25 @@ def credits_forecast(scope, where, records=None, spent=None):
     t = now()
     start = counter_start(config, scope, where) or t
     if day and resolve_reset(config, scope, where) != "month":    # a month override counts by calendar month
+        period = cycle_start(day)
         end = next_cycle_start(day)
     else:
-        m = month_start(t)
+        period = m = month_start(t)
         end = dt.datetime(m.year + (m.month == 12), m.month % 12 + 1, 1).astimezone()
     if spent is None:
         spent = current_spend(scope, where, records)
+    console = manual_balance(balance_cache().get(scope))
+    left = None
+    if console and period <= console[1] <= t:           # the Console's figure of this period, less orch's runs since
+        left = min(max(console[0] - spend_since(scope, where, console[1], records), 0.0), limit)
+        spent = max(credits - left, 0.0)
+    else:
+        console = None                                  # an entry of an earlier period says nothing about this one
     elapsed = max((t - start).total_seconds() / 86400.0, 1.0)     # a fresh period has no pace of its own yet
     remaining = max((end - t).total_seconds() / 86400.0, 0.0)
     pace = spent / elapsed
-    left = max(limit - spent, 0.0)
+    if left is None:
+        left = max(limit - spent, 0.0)
     expire = max(left - pace * remaining, 0.0)
     ok = not _blocked_now(scope)
     if left <= 0 or not ok:
@@ -165,7 +174,7 @@ def credits_forecast(scope, where, records=None, spent=None):
     else:
         state = "keep"
     return {"limit": limit, "spent": spent, "left": left, "end": end, "pace": pace, "expire": expire, "state": state,
-            "blocked": not ok}
+            "blocked": not ok, "console": console}
 
 
 def credits_tag(f):
@@ -198,9 +207,13 @@ def credits_status_lines(where):
             f = credits_forecast(scope, where, records)
         except Exception:                 # one unreadable scope must not cost orch status or SessionStart the rest
             continue
-        line = "Claude plan credits (%s): $%.2f of %s left until %s (%s)" % (
-            scope_name(scope), cents_down(f["left"]), limit_text(f["limit"]), f["end"].strftime("%b %d %H:%M"),
-            human_delta(f["end"]))
+        source = ""
+        if f.get("console"):
+            source = " (Console %s at %s, less orch's runs since)" % (
+                money(f["console"][0], "USD"), manual_at_text(f["console"][1]))
+        line = "Claude plan credits (%s): $%.2f of %s left%s until %s (%s)" % (
+            scope_name(scope), cents_down(f["left"]), limit_text(f["limit"]), source,
+            f["end"].strftime("%b %d %H:%M"), human_delta(f["end"]))
         pace = "at $%.2f/day" % f["pace"]
         if f["state"] == "used":
             line += " — %s; Claude work goes to the subscription or other providers" % (

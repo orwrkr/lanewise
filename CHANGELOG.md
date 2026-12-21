@@ -27,6 +27,19 @@
   is left is that amount less `orch`'s runs recorded after it (`Console $92.77 at 00:39, less orch's runs since`), and
   `orch status` shows it for the API key in place of "no balance API". A fetch never overwrites it; a figure from an
   earlier period is ignored. Runs still in progress are counted when they finish.
+- **What plan credits show as spent agrees with the Console.** With a Console figure typed in, the status line, the
+  Telegram status and the API keys line of `orch status` show the credits less what is left (`est. $30.78/$100` beside
+  the Console's $69.22), not `orch`'s own counter; the spend limit check still uses the counter.
+- **The plan-credits pace counts from the first use in the period,** the earlier of the first run that spent and the
+  Console figure's time, not from the period's start: credits first used mid-period in one evening read "≈$65 would
+  expire — SURPLUS" where they would run out in days.
+- **Runs killed together with `orch run` are logged as `KILLED`.** When Claude Code stops a background shell for low
+  memory, the executor goes with it and the run never reached the usage log: what it spent was missing from
+  `orch usage`, the spend counters and the credits forecast. `orch status` (and with it SessionStart) and the start of
+  `orch run` now find such runs in every project with a run in the last 14 days — no status, the `orch run` process
+  gone, files quiet for 5 minutes — and log each once from its live usage, stamped with its last write, so a Console
+  figure read later does not count it twice. A run started on another host or platform (a folder shared by WSL and
+  Windows) is left to the `orch` that started it.
 
 ## 0.50.0
 

@@ -133,22 +133,26 @@ def _blocked_now(scope):
 
 
 def credits_forecast(scope, where, records=None, spent=None):
-    """The period of a plan-credit scope at the current pace: {limit, spent, left, end, pace (USD a day), expire
-    (USD left over at the end), state}. State: used (nothing left or blocked) · tight (they run out before the
-    period ends) · surplus (some would expire, in the period's last week) · keep (a reserve for a TIGHT Claude week).
-    `spent`, when the caller has it, saves reading the spend records again (the status line)."""
+    """The period of a plan-credit scope at the current pace: {limit, spent, left, end, pace (USD a day, counted from the
+    first use in the period, not from its start), expire (USD left over at the end), state}. State: used (nothing
+    left or blocked) · tight (they run out before the period ends) · surplus (some would expire, in the period's last
+    week) · keep (a reserve for a TIGHT Claude week). `spent`, when the caller has it, saves summing the spend records
+    again (the status line); the records are still read, from the cache, for the first use."""
     config = load_spend_limits()[0]
     credits, day = scope_credits(scope)
     limit = _limit_number(resolve_spend(config, scope, where))
     limit = credits if limit is None else min(limit, credits)
     t = now()
-    start = counter_start(config, scope, where) or t
+    counter = counter_start(config, scope, where)
+    start = counter or t
     if day and resolve_reset(config, scope, where) != "month":    # a month override counts by calendar month
         period = cycle_start(day)
         end = next_cycle_start(day)
     else:
         period = m = month_start(t)
         end = dt.datetime(m.year + (m.month == 12), m.month % 12 + 1, 1).astimezone()
+    if records is None:                                 # the cache as it is: the status line takes no lock wait here
+        records, _ = spend_cache_update()
     if spent is None:
         spent = current_spend(scope, where, records)
     console = manual_balance(balance_cache().get(scope))
@@ -158,7 +162,16 @@ def credits_forecast(scope, where, records=None, spent=None):
         spent = max(credits - left, 0.0)
     else:
         console = None                                  # an entry of an earlier period says nothing about this one
-    elapsed = max((t - start).total_seconds() / 86400.0, 1.0)     # a fresh period has no pace of its own yet
+    # the pace counts from the first use in the period: credits are often first used mid-period and in bursts. That is
+    # the earlier of the first spend record at or after the period's start and the Console figure's time (what was
+    # spent before it is known, when is not); with neither, the period's start
+    first = console[1] if console else None
+    if counter is not None:
+        recorded = first_spend_at(scope, where, start, records)
+        if recorded is not None and (first is None or recorded < first):
+            first = recorded
+    first = max(first, start) if first is not None else start
+    elapsed = max((t - first).total_seconds() / 86400.0, 1.0)     # a day at least: one burst has no pace of its own yet
     remaining = max((end - t).total_seconds() / 86400.0, 0.0)
     pace = spent / elapsed
     if left is None:
@@ -193,6 +206,15 @@ def cents_down(x):
     """Round down to the cent, as the provider's Console shows what is left (never more money than there is)."""
     import math
     return math.floor(x * 100 + 1e-9) / 100.0
+
+
+def credits_shown_spent(f, spent):
+    """What a plan-credit scope shows beside its limit, from its forecast `f`: with a Console figure that applies, the
+    limit less what is left (rounded down as `orch status` prints it, so the two add up to the limit to the cent), as
+    the Console reads; else orch's own counter, `spent`."""
+    if f and f.get("console"):
+        return max(f["limit"] - cents_down(f["left"]), 0.0)
+    return spent
 
 
 def credits_status_lines(where):
@@ -260,14 +282,16 @@ def spend_status_items(where):
         text = []
         if label in rows:
             spent, limit, acct = rows[label]
-            est = "est. $%.2f" % spent
+            forecast = None
+            if scope_credits(label)[0] is not None:
+                forecast = quietly(credits_forecast, label, where, None, spent)
+            est = "est. $%.2f" % credits_shown_spent(forecast, spent)     # plan credits: as the Console reads them
             if limit is not None:
                 est += "/" + limit_text(limit)
             text = [est] + ([acct] if acct else [])
-            if scope_credits(label)[0] is not None:
-                tag = quietly(lambda: credits_tag(credits_forecast(label, where, spent=spent)))
-                if tag:
-                    text.append(tag)
+            tag = quietly(credits_tag, forecast) if forecast else None
+            if tag:
+                text.append(tag)
         money_text = ", ".join(text)
         if label in notes:
             money_text = notes[label] + ("; " + money_text if money_text else "")

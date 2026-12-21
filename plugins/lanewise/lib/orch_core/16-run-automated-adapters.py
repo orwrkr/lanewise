@@ -272,6 +272,22 @@ ORPHAN_PROJECT_DAYS = 14               # other projects are swept when the ledge
 ORPHAN_LEDGER_MAX_BYTES = 256 << 20
 
 
+def run_host():
+    """This machine's name, as meta.json records it beside the pid."""
+    import socket
+    try:
+        return socket.gethostname()
+    except Exception:
+        return ""
+
+
+def orphan_pid_here(meta):
+    """False for a run started on another machine or platform (a project folder shared by WSL and Windows): its pid
+    means nothing here, so it is swept where it was started. A run without these fields (an older orch) is judged here."""
+    host, platform = meta.get("host"), meta.get("platform")
+    return not ((host and host != run_host()) or (platform and platform != sys.platform))
+
+
 def orphan_ledger_projects(days=ORPHAN_PROJECT_DAYS):
     """Project paths of the ledger's runs of the last `days` days: reads the end of the ledger only."""
     cutoff = now() - dt.timedelta(days=days)
@@ -300,7 +316,8 @@ def orphan_ledger_projects(days=ORPHAN_PROJECT_DAYS):
 
 def orphan_candidates(runs_dir, t_now):
     """[(run dir, meta, time of the last change)] of the runs under `runs_dir` that look killed with their `orch run`:
-    no status, the process gone, and nothing written for a while. Reads no file of a run older than the horizon."""
+    no status, the process gone, and nothing written for a while. Reads no file of a run older than the horizon. A run
+    started on another machine or platform is not judged here (its pid is not ours to look up)."""
     out = []
     try:
         entries = list(os.scandir(str(runs_dir)))
@@ -312,7 +329,7 @@ def orphan_candidates(runs_dir, t_now):
             if not e.is_dir() or (run_dir / "meta.json").stat().st_mtime < t_now - ORPHAN_PROJECT_DAYS * 86400:
                 continue
             meta = read_json(run_dir / "meta.json", None)
-            if not isinstance(meta, dict) or meta.get("status"):
+            if not isinstance(meta, dict) or meta.get("status") or not orphan_pid_here(meta):
                 continue
             times = []
             for name in ("usage_live.json", "log.txt"):
@@ -517,7 +534,8 @@ def cmd_run(a):
     meta = {"id": run_id, "provider": provider, "profile": prof.name if prof.explicit else None,
             "profile_source": prof.source, "model": model, "effort": effort, "mode": a.mode, "task": task,
             "session": session_id(), "cwd": str(cwd), "started": iso(now()), "adapter": str(adapter),
-            "allow": a.allow or [], "pid": os.getpid(), "label": prof.label, "billing": billing, "handoff": handoff}
+            "allow": a.allow or [], "pid": os.getpid(), "label": prof.label, "billing": billing, "handoff": handoff,
+            "host": run_host(), "platform": sys.platform}      # where the pid lives: only that orch can judge it
     write_json(run_dir / "meta.json", meta)
     role_file = run_dir / "role.md"
     role_file.write_text(WORKER_BRIEF.format(provider=provider, model=model or "default model",

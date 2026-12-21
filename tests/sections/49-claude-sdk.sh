@@ -177,6 +177,17 @@ EOF
 out=$($ORCH status)
 contains "$out" "Claude plan credits (Claude SDK@credits): \$89\.77 of \$100 left (Console \$92\.77 at [0-9][0-9]:[0-9][0-9], less orch's runs since) until" "status: the Console's figure less the run recorded after it"
 contains "$out" "Claude SDK@credits .*Console \$92\.77 (read" "status: the API keys line shows the typed-in figure, not \"no balance API\""
+# what the credits show as spent agrees with the Console: the limit less what is left (orch's own counter is $5.0x)
+contains "$out" "Claude SDK@credits  *est\. \$10\.23 of \$100 (credit period [A-Z][a-z][a-z] [0-9]* – [A-Z][a-z][a-z] [0-9]*, from the Console's figure) · Console \$92\.77 (read" "status: the API keys line shows the spend as the Console reads it, and says where it comes from"
+SDKSL=$(printf '%s' '{"session_id":"sess-sdk","workspace":{"current_dir":"'"$(native "$REPO")"'"}}' | $ORCH statusline)
+contains "$SDKSL" "Claude SDK@credits.*est\. \$10\.23/\$100" "status line: est. is the limit less what is left, not orch's counter"
+lacks "$SDKSL" "Console" "status line: no Console part"
+$PY - "$out" "$SDKSL" <<'EOF' && ok "spent shown plus the left figure of orch status is the limit to the cent" || bad "spent plus left is not the limit"
+import re, sys
+left = float(re.search(r"Claude plan credits \(Claude SDK@credits\): \$([0-9.]+) of \$100 left", sys.argv[1]).group(1))
+spent = float(re.search(r"est\. \$([0-9.]+)/\$100", sys.argv[2]).group(1))
+assert round(left + spent, 2) == 100.0, (left, spent)
+EOF
 out=$(ORCH_BALANCE=on $ORCH balance 2>&1); contains "$out" "Claude SDK@credits .*ANTHROPIC_CREDITS_KEY .*\$92\.77 .*typed in from the Console" "orch balance lists the typed-in figure as such"
 out=$(ORCH_BALANCE=on $ORCH balance --json 2>/dev/null)
 $PY -c 'import json, sys; r = [x for x in json.loads(sys.argv[1]) if x["scope"] == "claude-sdk@credits"][0]; assert r["amount"] == 92.77 and r["currency"] == "USD" and r["source"] == "manual" and r["supported"] is False, r' "$out" \
@@ -220,6 +231,9 @@ contains "$out" "earlier credit period, so orch ignores it" "…and the answer s
 out=$($ORCH status)
 contains "$out" "Claude plan credits (Claude SDK@credits): \$94\.9[0-9] of \$100 left until" "status: the earlier period's figure is ignored (orch's own estimate)"
 lacks "$(grep "Claude plan credits" <<<"$out")" "Console" "…and the credits line does not claim it"
+contains "$out" "Claude SDK@credits  *est\. \$5\.0[0-9] of \$100 (credit period [A-Z][a-z][a-z] [0-9]* – [A-Z][a-z][a-z] [0-9]*)" "without an applying figure the API keys line shows orch's own counter, with no mention of the Console"
+SDKSL=$(printf '%s' '{"session_id":"sess-sdk","workspace":{"current_dir":"'"$(native "$REPO")"'"}}' | $ORCH statusline)
+contains "$SDKSL" "Claude SDK@credits.*est\. \$5\.0[0-9]/\$100" "…and so does the status line"
 # refusals
 out=$($ORCH balance claude-sdk@credits other@x --set 1 2>&1); expect_rc 1 $? "--set with two scopes → refused"
 contains "$out" "exactly one scope" "…says it takes one scope"
@@ -247,6 +261,56 @@ import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 d.pop("claude-sdk@credits", None)
 json.dump(d, open(sys.argv[1], "w", encoding="utf-8"))
+EOF
+# the pace counts from the first use in the period, not from its start: a period of 25½ days (it began Mar 1, 00:00 UTC),
+# credits $100, and one burst of $30 → tight when the burst was an hour ago, a slow $1.50/day when it was 20 days ago
+$PY - "$(native "$PLUGIN/bin/orch")" "$(native "$REPO")" <<'EOF' && ok "credits pace: from the first use in the period (1 day at least), the earlier of the first record and the Console figure" || bad "credits pace from the first use"
+import datetime as dt, importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("pace_orch", sys.argv[1])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+SCOPE, WHERE = "claude-sdk@credits", sys.argv[2]
+T = dt.datetime(2026, 3, 26, 12, tzinfo=dt.timezone.utc).astimezone()
+m.now = lambda: T
+m.scope_credits = lambda s: (100.0, 1) if s == SCOPE else (None, None)
+cache = {}
+m.balance_cache = lambda: cache
+def rec(ago, cost):
+    return {"label": SCOPE, "project": "", "cost": cost, "ts": (T - ago).isoformat(), "sid": None}
+def forecast(records):
+    return m.credits_forecast(SCOPE, WHERE, records)
+day, hour = dt.timedelta(days=1), dt.timedelta(hours=1)
+assert m.cycle_start(1, T).astimezone(dt.timezone.utc) == dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
+f = forecast([rec(hour, 30.0)])                      # one burst an hour ago: the day's minimum applies
+assert abs(f["pace"] - 30.0) < 1e-9 and f["state"] == "tight" and abs(f["left"] - 70.0) < 1e-9, f
+f = forecast([rec(20 * day, 30.0)])                  # the same $30 twenty days ago
+assert abs(f["pace"] - 1.5) < 1e-9 and f["state"] != "tight" and abs(f["expire"] - (70 - 1.5 * 5.5)) < 1e-6, f
+f = forecast([rec(hour, 10.0), rec(5 * day, 2.0), rec(3 * day, 18.0)])      # the earliest record of the period counts
+assert abs(f["pace"] - 30.0 / 5.0) < 1e-6, f
+f = forecast([rec(30 * day, 40.0), rec(2 * day, 4.0)])      # before the period's start: neither spent nor the start of the pace
+assert abs(f["pace"] - 2.0) < 1e-9 and abs(f["spent"] - 4.0) < 1e-9, f
+f = forecast([])                                     # nothing yet: the period's start, spent 0
+assert f["pace"] == 0 and f["state"] != "tight", f
+# a Console figure counts from its time; spending before it is known, its timing is not
+cache[SCOPE] = {"amount": 70.0, "currency": "USD", "source": "manual", "at": (T - 10 * day).isoformat()}
+f = forecast([])
+assert abs(f["spent"] - 30.0) < 1e-9 and abs(f["pace"] - 3.0) < 1e-9 and f["console"], f          # $30 in 10 days, not 25½
+f = forecast([rec(20 * day, 5.0)])                   # a record from before the figure is earlier still
+assert abs(f["pace"] - 30.0 / 20.0) < 1e-6, f
+f = forecast([rec(hour, 5.0)])                       # a run after the figure: its spend is subtracted, the figure's time counts
+assert abs(f["left"] - 65.0) < 1e-9 and abs(f["pace"] - 3.5) < 1e-9, f
+cache[SCOPE] = {"amount": 70.0, "currency": "USD", "source": "manual", "at": (T - 12 * hour).isoformat()}
+f = forecast([])
+assert abs(f["pace"] - 30.0) < 1e-9 and f["state"] == "tight", f                       # a day at least
+cache[SCOPE] = {"amount": 70.0, "currency": "USD", "source": "manual", "at": (T - 30 * day).isoformat()}
+f = forecast([])                                     # a figure of the previous period says nothing about this one
+assert f["console"] is None and f["pace"] == 0, f
+# the status line passes `spent` and no records: the first use is still read (from the spend cache)
+cache.clear()
+m.spend_cache_update = lambda: ([rec(20 * day, 30.0)], False)
+f = m.credits_forecast(SCOPE, WHERE, None, 30.0)
+assert abs(f["pace"] - 1.5) < 1e-9, f
 EOF
 # out of credits → exit 75, blocked until the next period starts
 out=$(FAKE_SDK=credits $SDKRUN $ORCH run claude-sdk "x"); expect_rc 75 $? "plan credits used up → exit 75"
@@ -418,13 +482,14 @@ for _i in $(seq 1 100); do [[ -s "$T/alive.pid" ]] && break; sleep 0.1; done
 ALIVEPID=$(cat "$T/alive.pid")
 mkdir -p "$T/other"
 $PY - "$REPO/.lanewise/runs" "$(native "$T/other")" "$DEADPID" "$ALIVEPID" "$T/orphans.json" "$ORCH_HOME/usage.jsonl" <<'EOF'
-import datetime, json, os, sys, time
+import datetime, json, os, socket, sys, time
 runs, other, dead, alive, out, ledger = sys.argv[1:7]
 dead, alive = int(dead), int(alive)
 now = time.time()
 usage = {"input_tokens": 2000000, "cached_input_tokens": 0, "output_tokens": 100000, "model": "claude-sonnet-5-5"}
 expect = {}
-def make(base, rid, pid, age, begun=None):
+here = {"host": socket.gethostname(), "platform": sys.platform}     # what `orch run` records beside the pid
+def make(base, rid, pid, age, begun=None, extra=None):
     d = os.path.join(base, rid)
     os.makedirs(d)
     # `begun`: when the run started, if not before its files (a live process must not look newer than its run)
@@ -434,14 +499,18 @@ def make(base, rid, pid, age, begun=None):
             "started": started, "label": "claude-sdk@credits", "billing": "api"}
     if pid is not None:
         meta["pid"] = pid
+    meta.update(extra or {})
     json.dump(meta, open(os.path.join(d, "meta.json"), "w", encoding="utf-8"))
     json.dump(usage, open(os.path.join(d, "usage_live.json"), "w", encoding="utf-8"))
     open(os.path.join(d, "log.txt"), "w", encoding="utf-8").write("working\n")
     for name in ("usage_live.json", "log.txt"):
         os.utime(os.path.join(d, name), (now - age, now - age))
     expect[rid] = now - age
-make(runs, "orph-dead", dead, 600)            # the process is gone and the files are 10 minutes old → logged
+make(runs, "orph-dead", dead, 600, extra=here)    # the process is gone and the files are 10 minutes old → logged
 make(runs, "orph-fresh", dead, 60)            # the files changed a minute ago → left alone
+# a pid of another platform or machine (a project folder shared by WSL and Windows) is not ours to look up: left alone
+make(runs, "orph-otherplat", dead, 600, extra=dict(here, platform="other-os"))
+make(runs, "orph-otherhost", dead, 600, extra=dict(here, host="another-host.invalid"))
 make(runs, "orph-alive", alive, 600, begun=now)   # the process runs → left alone
 make(runs, "orph-nopid", None, 7 * 3600)      # an older orch (no pid): dead after 6 hours of quiet → logged
 make(os.path.join(other, ".lanewise", "runs"), "orph-other", dead, 600)    # another project, known from the ledger
@@ -473,12 +542,25 @@ for base, rid in ((sys.argv[4], "orph-dead"), (sys.argv[4], "orph-nopid"), (sys.
     meta = json.load(open(os.path.join(base, rid, "meta.json"), encoding="utf-8"))
     assert meta["status"] == "KILLED" and meta["usage"]["output_tokens"] == 100000 and meta["finished"], meta
     assert meta["elapsed_s"] >= 100, meta
-for rid in ("orph-fresh", "orph-alive"):
+for rid in ("orph-fresh", "orph-alive", "orph-otherplat", "orph-otherhost"):
     meta = json.load(open(os.path.join(sys.argv[4], rid, "meta.json"), encoding="utf-8"))
     assert "status" not in meta, meta
 EOF
 }
 killed_check 3 && ok "usage log: KILLED records with the usage, the cost and the files' time; fresh and live runs untouched; another project found" || bad "killed runs in the usage log"
+$PY - "$REPO/.lanewise/runs" <<'EOF' && ok "a dead-pid, quiet run of another platform or host is not logged and keeps no status" || bad "a run of another platform or host was swept"
+import json, os, sys
+for rid in ("orph-otherplat", "orph-otherhost"):
+    meta = json.load(open(os.path.join(sys.argv[1], rid, "meta.json"), encoding="utf-8"))
+    assert "status" not in meta and "finished" not in meta, meta
+EOF
+$PY - "$REPO/.lanewise/runs" <<'EOF' && ok "meta.json of a run records the host and the platform beside the pid" || bad "host and platform in meta.json"
+import json, os, socket, sys
+metas = [json.load(open(os.path.join(sys.argv[1], d, "meta.json"), encoding="utf-8")) for d in os.listdir(sys.argv[1])
+         if not d.startswith("orph-")]
+mine = [m for m in metas if m.get("task") == "sdk lane"]
+assert mine and mine[0].get("platform") == sys.platform and mine[0].get("host") == socket.gethostname(), metas
+EOF
 out=$($ORCH status)
 lacks "$out" "killed together with orch run" "a second orch status logs nothing more"
 killed_check 3 && ok "…and the usage log still holds each run once" || bad "a killed run was logged twice"

@@ -177,8 +177,9 @@ With the `claude` profile `off` there is no surplus mode (Claude is not used at 
 A `claude-sdk` profile with `credits` adds a line to `orch status` and the session start, and the credits' state to
 the status line and the Telegram status:
 `Claude plan credits (Claude SDK@credits): $72.40 of $100 left until Dec 26 00:00 (in 4d 6h); at $1.10/day ≈$68.00
-would expire — SURPLUS: give Claude work to orch run claude-sdk`. The pace is this period's spend per day (at least
-one day). The period runs from 00:00 UTC on the profile's cycle day to the same moment a month later, shown in local
+would expire — SURPLUS: give Claude work to orch run claude-sdk`. The pace is this period's spend per day, counted
+from the first use in the period (the earlier of the first recorded run and the Console figure's time; never before the
+period's start; at least one day), not from the period's start. The period runs from 00:00 UTC on the profile's cycle day to the same moment a month later, shown in local
 time. Credits spent outside `orch` are invisible to it: `orch balance claude-sdk@credits --set 92.77 [--at 00:39]`
 types in the Console's figure, and the line then reads `$91.02 of $100 left (Console $92.77 at 00:39, less orch's runs
 since)`. The states:

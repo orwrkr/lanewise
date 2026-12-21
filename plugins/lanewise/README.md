@@ -180,7 +180,9 @@ The credits key is never
 used for Claude Code: `orch` refuses it for a `claude` profile, for `orch run claude` and as the session's
 `apiKeyHelper`. A key with purchased credits, which do pay for Claude Code, stays an ordinary `claude` key profile.
 
-`orch status` forecasts the credits at this period's pace: what is left, until when, and what would expire.
+`orch status` forecasts the credits at this period's pace: what is left, until when, and what would expire. The pace
+is counted from the first use in the period (the first recorded run, or the time of the Console's figure, whichever is
+earlier; at least one day), not from the period's start: credits are often first used mid-period and in bursts.
 `SURPLUS` (credits would expire unused within the period's last week) sends Claude work to them; otherwise they are
 kept for a week when the Claude subscription is `TIGHT`, and the `TIGHT` advice then names them first. The status line
 and the Telegram status show the same state next to the key's spend.
@@ -190,7 +192,9 @@ Workbench, other programs on the same key), while the forecast only sees `orch`'
 the Console shows: `orch balance claude-sdk@credits --set 92.77 [--at 00:39]` (`--at`: `HH:MM` today, or an ISO time;
 default now). From then on what is left is that figure less `orch`'s runs recorded after it, and `orch status` says so
 (`Console $92.77 at 00:39, less orch's runs since`); a figure from an earlier period is ignored. A later `orch balance`
-fetch never overwrites it.
+fetch never overwrites it. With such a figure the status line and the `API keys` line of `orch status` show the credits'
+spend as the Console would: `est. $30.78/$100` beside `$69.22 of $100 left`, the limit less what is left (the spend
+limit check of `orch run` still uses `orch`'s own counter).
 
 The SDK needs Python 3.10 or newer and packages of its own, so it lives in its own virtual environment; `orch` and the
 adapter stay standard-library Python 3.8, and only `adapters/_agent_sdk_runner.py` runs in that environment.

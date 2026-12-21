@@ -189,7 +189,11 @@ converted, and the USD limits above stay as set by hand.
 Where there is no balance API (a Claude plan's API credits), `orch balance SCOPE --set AMOUNT [--at HH:MM|ISO]` keeps
 what the Console shows as `{amount, currency: USD, at, source: manual}` in the same file; a fetch never overwrites it.
 The credits' forecast then reads: that figure less the scope's runs recorded after `at` (a figure from an earlier credit
-period is ignored).
+period is ignored), at a pace counted from the first use in the period (the first recorded run or `at`, whichever is
+earlier), not from the period's start. For such a scope the status line (`est. $30.78/$100`) and the `API keys` line
+of `orch status` (`est. $30.78 of $100 (credit period Nov 27 – Dec 27, from the Console's figure)`) show the limit less
+what is left, as the Console reads it; without a figure they show `orch`'s own counter, which the spend limit check
+(`orch run` refusing at a cap) always uses.
 
 **The figure belongs to the account, not to the key.** All keys of one DeepSeek account share one balance, and the
 account can be spent from outside `orch` (other tools, other people). So it is the account's balance everywhere it is

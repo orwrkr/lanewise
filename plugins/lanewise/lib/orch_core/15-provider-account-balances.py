@@ -368,9 +368,16 @@ def balance_status_lines(where):
         config = load_spend_limits()[0]
         lines = [API_KEYS_HEADING]
         for prof, scope, spent, limit, _ in rows:
-            ours = "est. $%.2f" % spent
+            forecast = None
+            if scope_credits(scope)[0] is not None:
+                try:
+                    forecast = credits_forecast(scope, where, spent=spent)
+                except Exception:
+                    forecast = None
+            ours = "est. $%.2f" % credits_shown_spent(forecast, spent)     # plan credits: as the Console reads them
             ours += (" of " + limit_text(limit)) if limit is not None else ", limit off"
-            ours += " (%s)" % counter_cover(config, scope, where)
+            ours += " (%s%s)" % (counter_cover(config, scope, where),
+                                 ", from the Console's figure" if forecast and forecast.get("console") else "")
             parts = [ours]
             entry = cache.get(scope)
             if scope.partition("@")[0] not in BALANCE_PROVIDERS:

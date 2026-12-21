@@ -77,7 +77,7 @@ key gets a `claude-sdk` profile of its own: `orch profile set claude-sdk credits
 --credits 100 --cycle-day 26` (the monthly amount and the day of the month the credits renew, at 00:00 UTC: the Console shows
 that moment in your time zone as their expiry), after `orch agent-sdk install` once. The credits are also spent outside
 `orch`: `orch balance claude-sdk@credits --set 92.77 [--at 00:39]` types in what the Console shows, and the forecast
-counts `orch`'s runs from there. `orch profile use claude-sdk credits --default` makes it apply in **every** project, client projects
+counts `orch`'s runs from there (its pace, from the first use in the period). `orch profile use claude-sdk credits --default` makes it apply in **every** project, client projects
 included; a project or folder that must not spend them gets `orch profile use claude-sdk off` (with `--path` for a
 folder of projects). `orch status` then shows the credits' forecast, and the routing rule spends them only while
 Claude is `TIGHT` or they say `SURPLUS` — `orch guide budget`, `orch guide spend`.

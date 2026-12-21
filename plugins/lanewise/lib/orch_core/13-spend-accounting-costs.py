@@ -526,11 +526,10 @@ def spend_since(scope, where, since, records=None):
     return _spend_from(load_spend_limits()[0], scope, where, records, since)
 
 
-def _spend_from(config, scope, where, records, start):
+def _scope_records(config, scope, where, records, start):
+    """[(record, time or None)] of the records of `scope` that its counter in `where` counts from `start` on."""
     key = counter_key(config, scope, spend_where(where))[0]
-    if start is None:                                    # manual scope not yet seen: nothing counts yet
-        return 0.0
-    total = 0.0
+    out = []
     for r in records:
         if r.get("label") != scope:
             continue
@@ -539,8 +538,24 @@ def _spend_from(config, scope, where, records, start):
         ts = parse_iso(str(r.get("ts") or ""))
         if ts is not None and ts < start:
             continue
-        total += float(r.get("cost") or 0)
-    return total
+        out.append((r, ts))
+    return out
+
+
+def _spend_from(config, scope, where, records, start):
+    if start is None:                                    # manual scope not yet seen: nothing counts yet
+        return 0.0
+    return sum(float(r.get("cost") or 0) for r, _ in _scope_records(config, scope, where, records, start))
+
+
+def first_spend_at(scope, where, since, records=None):
+    """When the first run or lead session of `scope` that spent anything was recorded at or after `since`, among the
+    records the counter counts (the same matching as current_spend), else None."""
+    if records is None:
+        records, _ = spend_cache_update()
+    found = [ts for r, ts in _scope_records(load_spend_limits()[0], scope, where, records, since)
+             if ts is not None and float(r.get("cost") or 0) > 0]
+    return min(found) if found else None
 
 
 def profile_api_scope(prof, provider, where=None):

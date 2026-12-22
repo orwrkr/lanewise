@@ -1,4 +1,5 @@
-# Shared runner of Lanewise's headless Claude Code executors (adapters `claude`, `claude-sdk` and `deepseek`).
+# Shared runner of Lanewise's headless Claude Code executors (adapters `claude`, `claude-sdk`, `deepseek` and the agent
+# runs of `local`).
 #
 # Not an adapter itself: orch ignores adapter names that start with "_". The adapters import it from their own
 # directory, so if you override one of them in the personal folder's adapters/ (~/.lanewise; ~/.partitura before
@@ -148,9 +149,11 @@ def disallowed_tools(say):
     return ENV_FILE_DENY + settings_deny(say)
 
 
-def command(claude, model, run_dir, isolation, extra_args, say, system_extra=""):
-    """`claude -p` in stream-json with the executor's tools, role and project rules."""
-    tools, allowed = tool_policy()
+def command(claude, model, run_dir, isolation, extra_args, say, system_extra="", tools=None):
+    """`claude -p` in stream-json with the executor's tools, role and project rules. `tools`: a narrower comma list than
+    the mode's own (the caller checks that it adds nothing)."""
+    mode_tools, allowed = tool_policy()
+    tools = mode_tools if tools is None else tools
     cmd = [sys.executable, claude] if claude.endswith(".py") else [claude]
     cmd += ["-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
             "--strict-mcp-config"] + list(isolation) + ["--permission-mode", "dontAsk", "--tools", tools,
@@ -233,41 +236,82 @@ def write_live(run_dir, live, requested=None):
         pass
 
 
-def run(cmd, env, requested=None):
+# The tool names a private run's log may show: a name comes from the model, so anything else could be content.
+LOG_TOOL_NAMES = ("Bash", "Read", "Grep", "Glob", "Edit", "Write", "WebFetch", "WebSearch", "NotebookEdit")
+
+
+def log_line(block, private):
+    """The run log's line for one content block, or None. `private`: nothing the model read or wrote — a tool call shows
+    its tool's name only, the model's text and a tool's error are left out."""
+    kind = block.get("type")
+    if kind == "tool_use":
+        if private:
+            name = block.get("name")
+            return "→ %s" % (name if name in LOG_TOOL_NAMES else "(another tool)")
+        return "→ %s %s" % (block.get("name"), brief(block.get("input")))
+    if kind == "text" and block.get("text", "").strip():
+        return None if private else "· " + one_line(block["text"], 300)
+    if kind == "tool_result" and block.get("is_error"):
+        return "  ✘ (a tool call failed)" if private else "  ✘ " + one_line(block.get("content"), 200)
+    return None
+
+
+def run(cmd, env, requested=None, private=False, stream=None, on_start=None, on_tool=None):
     """Run the worker on ORCH_PROMPT_FILE; condense stream-json into the run log. → (result event or None, rc).
-    `requested` is the model the run was started with (see main_model)."""
+    `requested` is the model the run was started with (see main_model). `private`: see log_line; the worker's stderr
+    then goes to stderr.txt of the run folder, and a line that is not an event is not printed. `stream`: a file that
+    gets the raw output. `on_start(proc)` gets the worker's process, `on_tool(name)` every tool it calls."""
     run_dir = Path(os.environ["ORCH_RUN_DIR"])
+    errors = open(str(run_dir / "stderr.txt"), "wb") if private else None
+    raw_out = open(str(stream), "wb") if stream else None
+    try:
+        with open(os.environ["ORCH_PROMPT_FILE"], "rb") as prompt:
+            proc = subprocess.Popen(cmd, cwd=os.environ["ORCH_CWD"], env=env, stdin=prompt, stdout=subprocess.PIPE,
+                                    stderr=errors)
+            if on_start:
+                on_start(proc)
+            result = follow(proc.stdout, run_dir, requested, private, raw_out, on_tool)
+            return result, proc.wait()
+    finally:
+        for f in (errors, raw_out):
+            if f:
+                f.close()
+
+
+def follow(lines, run_dir, requested, private, raw_out, on_tool):
+    """The worker's stream-json: the log and the running token total. → the result event or None."""
     live = {}                      # message id → usage, so the running total never double-counts a resend
-    with open(os.environ["ORCH_PROMPT_FILE"], "rb") as prompt:
-        proc = subprocess.Popen(cmd, cwd=os.environ["ORCH_CWD"], env=env, stdin=prompt, stdout=subprocess.PIPE)
-        result = None
-        for raw in proc.stdout:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except ValueError:
+    result = None
+    for raw in lines:
+        if raw_out:
+            raw_out.write(raw)
+            raw_out.flush()
+        line = raw.decode("utf-8", "replace").strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            if not private:
                 print(line, flush=True)
-                continue
-            kind = ev.get("type")
-            if kind == "assistant":
-                msg = ev.get("message") or {}
-                mid, model, u = msg.get("id"), msg.get("model"), msg.get("usage") or {}
-                if mid and model and isinstance(u, dict) and not str(model).startswith("<"):
-                    live[mid] = clean_live_usage(u, model)
-                    write_live(run_dir, live, requested)
-            content = (ev.get("message") or {}).get("content") if kind in ("assistant", "user") else None
-            for block in content if isinstance(content, list) else []:
-                if block.get("type") == "tool_use":
-                    print("→ %s %s" % (block.get("name"), brief(block.get("input"))), flush=True)
-                elif block.get("type") == "text" and block.get("text", "").strip():
-                    print("· " + one_line(block["text"], 300), flush=True)
-                elif block.get("type") == "tool_result" and block.get("is_error"):
-                    print("  ✘ " + one_line(block.get("content"), 200), flush=True)
-            if kind == "result":
-                result = ev
-        return result, proc.wait()
+            continue
+        kind = ev.get("type")
+        if kind == "assistant":
+            msg = ev.get("message") or {}
+            mid, model, u = msg.get("id"), msg.get("model"), msg.get("usage") or {}
+            if mid and model and isinstance(u, dict) and not str(model).startswith("<"):
+                live[mid] = clean_live_usage(u, model)
+                write_live(run_dir, live, requested)
+        content = (ev.get("message") or {}).get("content") if kind in ("assistant", "user") else None
+        for block in content if isinstance(content, list) else []:
+            if on_tool and block.get("type") == "tool_use":
+                on_tool(block.get("name"))
+            shown = log_line(block, private)
+            if shown:
+                print(shown, flush=True)
+        if kind == "result":
+            result = ev
+    return result
 
 
 def write_usage(run_dir, result, model):

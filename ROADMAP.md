@@ -13,18 +13,20 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Next
 
-- **Agentic local runs: a feasibility trial, then the lane.** *product* Claude Code headless on a local model through
-  the servers' Anthropic-compatible `/v1/messages` (as `adapters/deepseek` does for DeepSeek), for private work that
-  needs tools. First a trial on this hardware class (8 GB VRAM): one toy task on gpt-oss-20b in LM Studio, measuring
-  the prompt size, time per turn and tool-call reliability, with the full and a trimmed tool set, and Codex CLI `--oss`
-  for comparison. Then, if the numbers hold: the context set before the run (LM Studio preload, Ollama
-  `OLLAMA_CONTEXT_LENGTH` or a derived model), every model setting on the local model, nonessential traffic off, a
-  dead-port `HTTPS_PROXY` with `NO_PROXY` for loopback only, and the 0.54.0 guards (memory, one run, loopback, cloud
-  models, LM Link). A local lead (`orch launch local`) only after that, as a fully private session.
-- **Runs in progress in spend and plan credits.** *product* A run counts only when it finishes, so an hour-long Opus
-  review on plan credits is invisible to `orch status` until then. Each run already writes its live usage
-  (`usage_live.json`); a small shared record of the runs in progress per scope would let the spend lines and the
-  credits forecast add them, with stale entries of crashed runs dropped.
+- **A local lead: `orch launch local` as a fully private session.** *product* The whole session on a model on this
+  machine, with no Claude or cloud executor: what the operator says and the files it reads stay here. It builds on the
+  agent runs of the local lane (isolation, context, traffic), and needs a model that copes with the lead's prompt.
+- **Status layout: blocks, verdicts in headings, one fact per line.** *product* `orch status`, the hook events and
+  the Telegram status as blocks per source with a marked verdict (SURPLUS, TIGHT, …), aligned facts, advice on its own
+  line and merged API key entries; one block model, three renderers. In progress as 0.57.0.
+- **Plan credits: runs in progress, a forecast past the reset, never below zero.** *product* A run counts only when it
+  finishes, so long runs on plan credits (several at once, from several sessions) stay invisible until then and the
+  balance can run out while `orch status` still shows money left. Count each run's live usage (`usage_live.json`,
+  stale entries of crashed runs dropped) in the spend lines and the credits forecast. Judge the credits by whether
+  Claude would be TIGHT before they expire, not by today's pace alone: if the next Claude week covers the work, the
+  credits have no use after its reset and count as SURPLUS now. Keep a reserve (a profile setting): below it no new
+  run starts on the credits and running ones stop, as at a spend cap; a run whose likely cost does not fit above it is
+  refused; near the end orch asks the operator for a fresh Console figure.
 
 ## Parked
 

@@ -323,29 +323,30 @@ providers:
     lane: cli
     billing: local             # no money, no limits; only this machine's memory
     quota_key: local
-    invoke: orch run local --model small|medium --effort low|medium|high --mode analysis --input <path> [--private]
+    invoke: orch run local --model small|medium --effort low|medium|high [--mode analysis --input <path> | --mode write --cd <worktree>] [--private]
     efforts: [low, medium, high]
     notes: >
       A model on this machine, for two things: content that must not leave the machine (--private: orch prints no
-      answer text) and simple text processing (difficulty ≤ 2) at no cost, chiefly when the paid lanes are TIGHT or
-      low. Not an agent: one request with the prompt and the text of the --input files, one answer. No tools, no
-      writes, no reading of the project: name every file with --input (repeatable, globs). The models come from the
-      profile (orch local scan, then orch profile set local <name> --opt small=… --opt medium=…); without them the
-      lane is unavailable. Exit 75 here never blocks it: no model set, not enough memory, another local run going.
-      Details: orch guide local.
+      answer text) and simple work (difficulty ≤ 2) at no cost, chiefly when the paid lanes are TIGHT or low. Two
+      kinds of run. --mode analysis with --input (repeatable, globs): one request with the prompt and those files'
+      text, one answer, no tools. --mode write --cd <worktree>, or analysis without --input: an agent run, a headless
+      Claude Code on the local model that reads (and with write changes) the folder itself; only small well-described
+      tasks, check the result. The models come from the profile (orch local scan, then orch profile set local <name>
+      --opt small=… --opt medium=…); without them the lane is unavailable. Exit 75 here never blocks it: no model
+      set, not enough memory, another local run going. Details: orch guide local.
     slots:
       - id: local/small
         model: small
         effort: low
         cost: 0
         max_difficulty: 2
-        good_for: [summarize, classify, extract, private data]
+        good_for: [summarize, classify, extract, private data, small private edits and renames]
       - id: local/medium
         model: medium
         effort: medium
         cost: 0
         max_difficulty: 2
-        good_for: [the same with longer inputs, private data]
+        good_for: [the same with longer inputs, private data, fixing an obvious bug that a test shows]
 
   # ───────────── Templates for the future (uncomment and add an adapter) ─────────────
   # gemini-api:                # Gemini via an AI Studio API key (pay per token)

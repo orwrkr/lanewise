@@ -5,7 +5,7 @@ Claude Code stays in charge: it breaks the task down and decides on its own who 
 - **Claude subagents** — Haiku, Sonnet, Opus, Fable at different effort levels;
 - **Codex CLI** — on a ChatGPT subscription or an API key, automatically, in the background;
 - **DeepSeek** — with an API key (paid from your balance), automatically, in the background, with the same tools Claude has;
-- **local models** — Ollama or LM Studio on this machine, at $0: simple text processing, and content that must not leave the machine; no tools, no writes (see [Local models](#local-models-ollama-lm-studio));
+- **local models** — Ollama or LM Studio on this machine, at $0: simple text processing and small agent tasks, and content that must not leave the machine (see [Local models](#local-models-ollama-lm-studio));
 - **the manual task pool** — you pick a task yourself and hand it to Antigravity (or Cursor, etc.) with a single pasted line.
 
 It takes into account subscription limits and balance (which you report in plain words or which executors report themselves), your availability and the project's executor profiles, and it caps API-billed spend with a **spend limit** (`orch spend`, default $10 — a manual counter for prepaid keys, a monthly budget otherwise) so DeepSeek or a key profile cannot run up the bill. It keeps the manual channel off the critical path so you don't become the bottleneck, and for every session it keeps a log: which model did what and how many tokens it spent.
@@ -101,7 +101,9 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
 - **The local lane** (`orch run local`, `orch local scan`) talks only to model servers on this machine: Ollama
   (`http://127.0.0.1:11434`, or `OLLAMA_HOST`) and LM Studio (`http://127.0.0.1:1234`, or the port `lms server status`
   reports). Only loopback addresses are accepted (127.x, `::1`, `localhost`), through no proxy and following no
-  redirect. It sends the prompt and the text of the `--input` files; the project rules only with `rules=yes`.
+  redirect. A single request sends the prompt and the text of the `--input` files, the project rules only with
+  `rules=yes`. An [agent run](#local-models-ollama-lm-studio) is a headless Claude Code whose API address is that
+  server, with its background traffic switched off and a dead proxy (`http://127.0.0.1:9`) for anything else.
   - A run may start a server that is down (`ollama serve` with `OLLAMA_NO_CLOUD=1`; `lms server start`, with
     `lms daemon up` if the daemon is down) and stops what it started. `orch local scan` does so only with `--start`.
   - `orch status` and hooks start nothing and ask no server; `orch doctor` only looks for the `ollama` and `lms`
@@ -214,14 +216,24 @@ adapter stay standard-library Python 3.8, and only `adapters/_agent_sdk_runner.p
 ### Local models (Ollama, LM Studio)
 
 `adapters/local` runs a model installed in Ollama or LM Studio on this machine. It is for two kinds of work: content
-that must not leave the machine, and simple text processing (difficulty 2 or lower) that should cost nothing. It is not
-an agent: one request with the prompt and the text of the given files, one answer. It has no tools and writes no files.
+that must not leave the machine, and simple work (difficulty 2 or lower) that should cost nothing. A run is one of two
+kinds:
+
+- **A single request** (`--mode analysis` with `--input`): the prompt and the text of the given files, one answer. No
+  tools, no files written.
+- **An agent run** (`--mode write --cd <folder>`, or `--mode analysis` without `--input`): a headless Claude Code on the
+  local model, which reads the folder itself and, with `write`, changes it. For small edits, renames, running a test
+  and fixing an obvious bug. It needs the `claude` CLI (no account or key is used) and LM Studio 0.4.1+ or Ollama
+  0.14+. It runs with `--bare`, its own config folder, the tools and permission rules of the other headless executors
+  (no web tools) and none of your `ANTHROPIC_*`/`CLAUDE_*` variables; the model gets `agent_ctx` tokens of context
+  (default 32768). Small models often use tools badly: try yours on a toy task first.
 
 ```bash
 orch local scan                 # backends, installed models, whether each fits in memory now (--start, --json)
 orch profile set local box --opt small=ollama:<id> --opt medium=lmstudio:<id>
 orch profile use local box --default
 orch run local --model small --effort low --mode analysis --input notes.log --task "summary" "Summarize the errors."
+orch run local --model medium --mode write --cd <worktree> --task "rename" "Rename <old> to <new>."
 ```
 
 - Without `small` or `medium` in the profile the lane is unavailable.
@@ -230,7 +242,8 @@ orch run local --model small --effort low --mode analysis --input notes.log --ta
 - `--private`: `orch` prints only the outcome, the STATUS word, the token counts and the path of `output.md`, and the
   answer goes into no log, message or summary. Cloud models are refused, and on LM Studio the run goes on only when
   `lms link status` clearly says LM Link is off. Without `--private` the answer is printed into your session, like
-  any executor's, and so reaches the session's model provider.
+  any executor's, and so reaches the session's model provider. In an agent run it also keeps what the model read and
+  wrote out of the run's log.
 - A model is loaded only if it fits in free VRAM and RAM above a reserve; one local run at a time. A run that cannot
   happen now exits 75 (`CAPACITY` or `PROFILE_OFF`) without blocking the lane.
 
@@ -304,8 +317,9 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
   a private path that git tracks is in it too, and then only the local lane can work on it. The refusal keeps private
   files out of where an executor is sent, not out of its reach: Codex's sandbox limits writes, not reads, so it can
   read files outside `--cd` (the main folder of a worktree included) if it goes looking. `orch run local` takes
-  private files as `--input` or `--prompt-file`, and without `--private` refuses them; every other executor refuses a
-  private `--prompt-file`, and a prompt whose words name a private path that exists (naming the rule).
+  private files as `--input` or `--prompt-file`, and without `--private` refuses them; an agent run in a folder that
+  holds private paths is allowed and is always treated as `--private`. Every other executor refuses a private
+  `--prompt-file`, and a prompt whose words name a private path that exists (naming the rule).
 - **Project instructions.** For every executor except `local`, an `@import` of the project's `CLAUDE.md` or
   `AGENTS.md` that is private (or whose copy in the main folder, for a worktree, is) is left out of the instructions
   `orch run` hands over, with the line `[a private file is left out: orch private list]`, and `orch run` says so once.
@@ -558,6 +572,7 @@ Project rules are private requirements for the orchestrator, independent of prof
 | `home`, `codex_profile` | Codex account (`CODEX_HOME`) and the `codex --profile` settings layer; for `claude`, its config directory (`CLAUDE_CONFIG_DIR`) | `orch` |
 | `fast_model`, `base_url` | DeepSeek: model for light background calls, endpoint | `orch` |
 | `small`, `medium`, `max_ctx`, `max_output`, `ram_reserve_gb`, `ollama_url`, `lmstudio_url`, `ollama_models`, `rules` | `local` only, set with `--opt`: the two models (`ollama:<id>` or `lmstudio:<id>`), context and answer limits, RAM left free, loopback server addresses, the Ollama model folder, whether the project rules are sent. See `orch guide local` | `orch` |
+| `agent_ctx`, `agent_tools`, `agent_full_prompt`, `agent_turn_timeout` | `local` agent runs, set with `--opt`: the context the model gets (default 32768, at least 8192), a comma list narrowing the mode's tools, `yes` for Claude Code's full prompt instead of `--bare`, and seconds per request (default 900) | `orch` |
 | `credits`, `cycle_day` | `claude-sdk`: a Claude plan's monthly API credits in USD and the day of the month they renew (at 00:00 UTC); the spend counter follows that period, and the key is refused for Claude Code | `orch` |
 | `off` (instead of a profile) | the executor is not started: `orch run` / `orch handoff new` → `PROFILE_OFF`, exit 75 (`--force` doesn't help) | `orch` |
 | `models` | allowed models, the first one is the default; for Antigravity, model keys (`gemini-4-argon`) | `orch` |
@@ -805,6 +820,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/prices.json` | your price overrides and the dated entries `orch prices apply` writes |
 | `~/.lanewise/prices/` | one folder per `orch prices check` run: the task written for an agent, then its report |
 | `~/.lanewise/workers/deepseek-<platform>/` | isolated Claude Code config for the DeepSeek executor |
+| `~/.lanewise/workers/local-<platform>/` | isolated Claude Code config for the local lane's agent runs (a `--private` run uses one inside its run folder and removes it) |
 | `~/.lanewise/agent-sdk/` | the Claude Agent SDK for `claude-sdk`: its virtual environment (`venv/`, made by `orch agent-sdk install`) and the Claude config folder of its runs (`config/`) |
 | `<project>/.lanewise/runs/` | executor runs: prompt, role, project rules, response, log, tokens |
 | `<project>/.lanewise/secrets.env` | API keys for this project only, the same format as `~/.lanewise/secrets.env`; read by `orch` working in the project; the DeepSeek and Claude executors are denied reading it |

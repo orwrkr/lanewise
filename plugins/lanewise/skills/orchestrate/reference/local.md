@@ -2,11 +2,16 @@
 
 For two kinds of work:
 
-- content that must not leave the machine (a client's data, logs with secrets): summarize, classify, extract, search;
-- simple text processing (difficulty ≤ 2) at no cost, chiefly when the paid lanes are TIGHT or low.
+- content that must not leave the machine (a client's data, logs with secrets): summarize, classify, extract, search,
+  and simple private tasks that need tools;
+- simple work (difficulty ≤ 2) at no cost, chiefly when the paid lanes are TIGHT or low.
 
-Not for: anything with several steps, code changes, reviews, reading the project on its own, difficulty above 2. The
-lane is not an agent: one request with the prompt and the text of the given files, one answer. No tools, no writes.
+Not for: reviews, design, cross-module changes, difficulty above 2. A run is one of two kinds:
+
+| Run | What happens |
+|---|---|
+| `--mode analysis` with `--input` | one request with the prompt and the text of the given files, one answer: no tools, no writes |
+| `--mode analysis` without `--input`, or `--mode write --cd <folder>` | an **agent run**: a headless Claude Code on the local model, which reads (and, with write, changes) the folder itself ([Agent runs](#agent-runs)) |
 
 ## Setup
 
@@ -20,32 +25,95 @@ Without `small` or `medium` the lane is unavailable. Other profile fields (`--op
 
 | Field | Default | Meaning |
 |---|---|---|
-| `max_ctx` | 32768 | the largest context a run may ask for |
-| `max_output` | 4096 | the room for the answer (and for thinking) |
+| `max_ctx` | 32768 | single requests: the largest context one may ask for |
+| `max_output` | 4096 | the room for the answer (and for thinking); in an agent run, for each of its answers |
 | `ram_reserve_gb` | 6 | RAM left to everything else |
 | `ollama_url` | `OLLAMA_HOST`, else `http://127.0.0.1:11434` | loopback addresses only |
 | `lmstudio_url` | the port `lms server status` reports, else 1234 | loopback addresses only |
 | `ollama_models` | `OLLAMA_MODELS`, else the Ollama app's "Model location" | the model folder of an `ollama serve` orch starts |
-| `rules` | off | `yes`: also send the executor role and the project rules (large for a small model) |
+| `rules` | off | `yes`: also send the executor role and the project rules with a single request (large for a small model; an agent run always has them) |
+| `agent_ctx` | 32768 | agent runs: the context the model gets, 8192 or more. A generic default: what fits depends on your model and memory |
+| `agent_tools` | the mode's tools | agent runs: a comma list that narrows them (`Bash,Read,Edit,Write,Grep,Glob`) |
+| `agent_full_prompt` | no | agent runs: `yes` drops `--bare`, so Claude Code sends its full system prompt and tools' descriptions |
+| `agent_turn_timeout` | 900 | agent runs: seconds one request to the model may take (the whole run is bounded by `--timeout`) |
 
-## Running
+## Running a single request
 
     orch run local --model small --effort low --mode analysis --input <path> [--input <glob>] --prompt-file F
 
 - `--model`: `small`, `medium`, `ollama:<id>` or `lmstudio:<id>`.
 - `--input`: a file or a glob, relative to `--cd`; every file the model needs, since it can open none itself.
 - `--effort`: `low` turns thinking off (or takes the lowest level), `medium` and `high` set it.
-- `--mode write` is refused.
 - The context is a deliberately high estimate of the input (characters / 2.5) plus `max_output`, in steps of 4096, at
   least 8192. An input that does not fit the model's maximum or `max_ctx` ends the run (exit 1) with the numbers: split
   it, or raise `max_ctx`. Nothing is truncated: Ollama gets `truncate: false`, and after the answer the server's own
   count is checked (LM Studio: input tokens + `max_output` against the context it ran in; Ollama: `prompt_eval_count`
   against `num_ctx`): over it, the run fails (exit 1, "the input may have been cut") and the answer is not kept.
 
+## Agent runs
+
+    orch run local --model medium --mode write --cd <worktree> [--allow 'Bash(<command>:*)'] [--private] --prompt-file F
+    orch run local --model medium --mode analysis --prompt-file F        # read-only: no --input
+
+For small, well-described tasks that need tools: a small edit, a rename, running a test and fixing an obvious bug.
+Check the result yourself (diff, tests), as for any executor. `--mode write` needs `--cd`; use a worktree. `--input`
+is for single requests only: name the files in the prompt.
+
+**What runs.** `claude -p` (the Claude Code CLI must be installed; no Anthropic account or key is used), pointed at the
+server's Anthropic-compatible `/v1/messages` (LM Studio 0.4.1 or newer, Ollama 0.14 or newer; older: exit 75):
+
+- its own config folder `~/.lanewise/workers/local-<platform>` (a private run: inside its run folder, removed after it),
+  no operator settings, plugins, hooks, MCP servers, sessions or auto-memory; no settings of the project
+  (`--setting-sources user`); the executor role and the project rules in the appended system prompt;
+- `--bare` by default: Claude Code's short system prompt and its shell and file tools only;
+- tools and permissions as the other headless executors: `--permission-mode dontAsk`, reads inside the folder, git
+  reads, `--allow` rules, `Edit`/`Write` only inside `--cd`; no `WebFetch` or `WebSearch` (an `--allow` rule that asks
+  for one is refused);
+- none of your `ANTHROPIC_*` or `CLAUDE_*` variables: every model variable names the local model, the window is
+  `agent_ctx`, and one file read or command output is capped to a part of it.
+
+**The context** is made sure of before Claude Code starts, else the run is refused (exit 75):
+
+- LM Studio: a loaded instance with at least `agent_ctx`, or one the run loads with it (and unloads afterwards).
+- Ollama: the endpoint takes no context per request, so a request gets the server's default (or the model's Modelfile
+  `num_ctx`). A server orch starts gets `OLLAMA_CONTEXT_LENGTH=agent_ctx`. For a server that is already up the model is
+  loaded with no options and `/api/ps` must then report at least `agent_ctx`: set `OLLAMA_CONTEXT_LENGTH` for that
+  server, give the model a Modelfile with `PARAMETER num_ctx`, or quit the server so that orch starts its own.
+
+**Choosing a model and settings** (what worked and failed in trials; yours may differ, so test with a toy task):
+
+- Tool use is what matters: check the model's card for tool-use support (`orch local scan` shows what the server
+  reports). A model without it writes its tool call as text; such a run fails and says so.
+- Small models need the default `--bare` and few tools (`agent_tools`); the full prompt is many times longer and can
+  bury the task.
+- A model whose chat template allows a system message only at the start fails with the full prompt (the server answers
+  500).
+- Give it enough context: a too small window is cut silently by some servers, or forces constant compaction.
+- A list in `agent_tools` must fit every mode you use the profile in: a run whose mode lacks a listed tool (`Edit` in
+  analysis) is refused, so keep separate profiles, or list only reading tools.
+
+**Failures** end with exit 1 and a note saying what to try (a tool call written as text, a 500 from the chat template,
+a conversation that outgrew the context); a refused or overloaded server is exit 75, `CAPACITY`, as elsewhere. Usage is
+logged at $0 with the token counts the server reports (some report 0 output tokens).
+
+**Traffic.** The run talks to the server on loopback. Claude Code's own background traffic is switched off
+(`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`,
+`DISABLE_FEEDBACK_COMMAND`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`),
+and `HTTP_PROXY`/`HTTPS_PROXY` point to a closed local port with `NO_PROXY` for loopback, so anything left, and any
+command the model runs that honours a proxy, fails instead of leaving the machine. That is not a sandbox: a command you
+`--allow` that opens its own connection still can, and an organization's managed Claude Code settings apply to every
+run. To check a run: while it runs, list the connections of its processes (`netstat -ano` or `Get-NetTCPConnection` on
+Windows, `ss -tnp` or `lsof -nP -i` elsewhere) and expect loopback only, or block outgoing traffic for the `claude` and
+server programs at your firewall and look at its log.
+
 ## Private runs
 
 Content the operator says must not leave the machine: do not read it, not even a part of it, to write the prompt —
-name the files with `--input` and add `--private`.
+name the files with `--input` and add `--private`. Private work that needs tools:
+`orch run local --mode write --cd <worktree> --private`. In an agent run `--private` also keeps what the model read and
+wrote out of the run's log (tool calls show the tool's name only); the raw stream (`stream.jsonl`) and Claude Code's
+errors (`stderr.txt`) stay in the run folder. What a write run puts into files is in those files: do not read a diff
+that may hold private content.
 
 - `orch` prints only the outcome line, the STATUS word the answer starts with, the token counts and the path of
   `output.md`. Do not read that file: it is for the operator. The answer goes into no log, message or summary.
@@ -64,7 +132,9 @@ name the files with `--input` and add `--private`.
 directory, globs relative to it (`secret/**`, `**/*.key`, `clients/acme`; a glob that names a directory covers all in
 it; `*` stays inside one folder, `**` crosses folders). `--path DIR` names another directory; `orch private list
 [--all]`, `remove`, `check <path>…` (exit 1 when one is private). A glob that would cover the whole directory needs
-`--force`. Only `orch run local --private --input …` takes these files; without `--private` such an input is refused.
+`--force`. Only `orch run local --private` takes these files: named with `--input` (without `--private` such an input is
+refused), or read by an agent run. An agent run in a folder that holds private paths is always treated as `--private`,
+with or without the flag, since the model can read them there.
 
 What is enforced, and where:
 

@@ -486,6 +486,20 @@ def cmd_run(a):
     except ValueError as ex:
         print("orch: %s" % ex, file=sys.stderr)
         return 2
+    # a local run is one request with the --input files, or else an agent run that reads for itself
+    agent = provider == "local" and (a.mode == "write" or not inputs)
+    if provider == "local" and a.mode == "write":
+        if not a.cd:
+            problem = "orch run local --mode write needs --cd <folder>, the one it may change (a worktree is best: " \
+                      "orch worktree add <name>)"
+        elif inputs:
+            problem = "--input goes with a single request (--mode analysis); an agent run reads files itself: name " \
+                      "them in the prompt"
+        else:
+            problem = None
+        if problem:
+            print("orch: %s" % problem, file=sys.stderr)
+            return 2
     # private paths: only the local lane may read them, and only on request (--private); any other executor reads its
     # working directory itself, so it does not start where one is
     if provider == "local":
@@ -497,6 +511,11 @@ def cmd_run(a):
     if problem:
         print("orch: %s" % problem, file=sys.stderr)
         return 2
+    # a local agent started where private paths are can read them: its answer must not reach this session
+    if agent and not a.private and private_run_refusal(cwd):
+        a.private = True
+        print("orch: the folder may hold private paths (orch private list) and a local agent reads files itself: the "
+              "run is treated as --private, the answer stays in its output.md")
     retry = "Wait and retry, or ask the operator: private content goes to no other lane."   # for a --private run
     # profile of the project the worker works on: off / allowed models, write, effort cap / key or account
     try:

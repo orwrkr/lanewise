@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.56.0
+
+- **Agent runs on the local lane.** `orch run local --mode write --cd <folder>`, or `--mode analysis` without `--input`,
+  now runs a headless Claude Code on the model on this machine, which reads (and with write, changes) the folder itself;
+  `--mode analysis` with `--input` stays the single request. It uses the server's Anthropic-compatible `/v1/messages`
+  (LM Studio 0.4.1+, Ollama 0.14+; older servers: exit 75), needs the `claude` CLI, and has the tools and permission
+  rules of the other headless executors, without web tools.
+- **Isolated and offline.** Its own config folder `~/.lanewise/workers/local-<platform>`, `--bare` by default, none of
+  the session's `ANTHROPIC_*`/`CLAUDE_*` variables, every model variable set to the local model, background traffic off
+  and a dead proxy with loopback excepted. The guards of the single request apply (memory, one run at a time, loopback,
+  cloud models, LM Link, unloading only what it loaded).
+- **Context made sure of.** The model gets `agent_ctx` tokens (default 32768): LM Studio loads it so; Ollama gets
+  `OLLAMA_CONTEXT_LENGTH` from a server orch starts, and a running server must show at least that in `/api/ps`, else
+  the run is refused.
+- **Profile fields** `agent_ctx`, `agent_tools`, `agent_full_prompt`, `agent_turn_timeout`.
+- **Private agent runs** (`--private`) show tool names only in the run's log. An agent run in a folder that holds private
+  paths is always treated as private.
+- A model that writes a tool call as text, or a server that answers 500 from its chat template, fails the run with a note
+  on what to try.
+- **Changed:** `--mode write` was refused, and analysis without `--input` sent the prompt alone; both are agent runs now.
+
 ## 0.55.0
 
 - **Private paths, enforced.** `orch private add <glob>…` lists files that must not reach Claude or a cloud executor

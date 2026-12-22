@@ -72,6 +72,14 @@ and `orch migrate` moves it to the new name.
   model provider has them. Without `--private` the answer is printed into the session too, and so reaches that
   provider. With `--private` the session gets only the outcome, the STATUS word, token counts and the path of
   `output.md`; the answer stays in the run's folder, and is in no usage log, status, digest or Telegram message.
+- **Agent runs** (`--mode write`, or analysis without `--input`) run the `claude` CLI on your machine with its API
+  address set to the local server, so the prompt, the project rules, the files the model reads and its answer go to
+  that server and nowhere else. No Anthropic account, key or setting of yours is passed to it, Claude Code's telemetry,
+  error reports, update checks and other background requests are switched off, web tools are not given, and
+  `HTTP_PROXY`/`HTTPS_PROXY` point to a closed port (`http://127.0.0.1:9`) with loopback excepted. This is not a
+  sandbox: a command you `--allow` that opens its own connection can still send data, and an organization's managed
+  Claude Code settings apply. With `--private`, tool arguments, file contents and the answer are also kept out of the
+  session's log; they stay in the run's folder. A file the model wrote is in your folder, like any other edit.
 - **What the servers do themselves** is theirs, under their own terms, and the plugin does not control it:
   - Ollama checks for updates, and serves cloud models through the same local address. The plugin refuses a cloud
     model, and a server it starts has `OLLAMA_NO_CLOUD=1`. For a server you run yourself, set it there.
@@ -90,8 +98,8 @@ directories and globs, never content), and Lanewise enforces it on your machine:
   refuses to start Codex, DeepSeek, `claude` or `claude-sdk`, and `orch handoff` refuses to hand a manual agent a task,
   in a folder that holds private paths (up to the project's root); `orch run` also refuses a prompt that names one, and
   leaves a private `@import` of the project's instructions out of what it hands a cloud executor. `orch run local
-  --private --input …` is the one way to process them, with a model on this machine. An unreadable list denies instead
-  of allowing.
+  --private` is the one way to process them, with a model on this machine (named with `--input`, or read by an
+  agent run, which is always treated as `--private` there). An unreadable list denies instead of allowing.
 - **Best effort.** Bash, PowerShell and Monitor commands are checked as text: a command can still read a private file
   in a way that check does not see (a script, a variable, `git diff` or `git log -p` of a tracked private file, a bare
   name for a file that does not exist yet, another program), and tools of other MCP servers are not checked. A search

@@ -82,21 +82,25 @@ def build_parser():
     r.add_argument("provider")
     r.add_argument("--model")
     r.add_argument("--effort")
-    r.add_argument("--mode", choices=("analysis", "write"), default="analysis")
-    r.add_argument("--cd", help="working directory (e.g. a worktree)")
+    r.add_argument("--mode", choices=("analysis", "write"), default="analysis",
+                   help="local: analysis with --input is one request; write, or analysis without --input, is an agent "
+                        "run")
+    r.add_argument("--cd", help="working directory (e.g. a worktree); local: needed with --mode write")
     r.add_argument("--timeout", default="45m", help="e.g. 30m, 2h")
     r.add_argument("--prompt-file")
     r.add_argument("--max-chars", type=int, default=6000)
     r.add_argument("--quota-backoff", type=int, default=60, help="minutes to block provider when reset time unknown")
     r.add_argument("--quota-scope", choices=("provider", "model"), default="provider")
     r.add_argument("--allow", action="append", metavar="RULE",
-                   help="extra permission for the worker, e.g. 'Bash(npm test:*)' (repeatable; deepseek)")
+                   help="extra permission for the worker, e.g. 'Bash(npm test:*)' (repeatable; deepseek, claude, a "
+                        "local agent run)")
     r.add_argument("--profile", help="one-off profile instead of the project's (only on the operator's request)")
     r.add_argument("--task", help="short title for the usage log (default: first line of the prompt)")
     r.add_argument("--handoff", metavar="ID", help="the reclaimed pooled task this run executes (marked finished on OK)")
     r.add_argument("--force", action="store_true", help="ignore availability block")
     r.add_argument("--input", action="append", metavar="PATH",
-                   help="local: a file whose text goes with the prompt (repeatable; a glob; relative to --cd)")
+                   help="local: a file whose text goes with the prompt of a single request (repeatable; a glob; "
+                        "relative to --cd)")
     r.add_argument("--private", action="store_true",
                    help="local: print no answer text; it stays in the run's output.md")
     r.add_argument("prompt", nargs="*")

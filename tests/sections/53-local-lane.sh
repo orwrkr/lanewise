@@ -1,6 +1,7 @@
 echo "── local lane: models on this machine (fake Ollama and LM Studio on localhost)"
 # No real server, model or download: ORCH_OLLAMA_BIN and ORCH_LMS_BIN name fakes, the servers are a small HTTP server
 # on two free localhost ports, and ORCH_LOCAL_FREE_GB (read only with ORCH_TESTING) stands for the free memory.
+# Here: the single request (--input). Agent runs are in 55-local-agent, which uses the same fakes.
 LD="$T/local"; mkdir -p "$LD"
 cat > "$T/fakebin/fake_local.py" <<'EOF'
 import json, os, signal, subprocess, sys, threading, time, urllib.request
@@ -92,7 +93,13 @@ class Handler(BaseHTTPRequestHandler):
     def ollama(self, method, body):
         loaded = read("ollama-loaded", {})
         if self.path == "/api/version":
-            return self.reply({"version": "0.40.0"})
+            return self.reply({"version": read("ollama-version", "0.40.0")})
+        if self.path == "/api/generate":      # a load: the request's num_ctx, else the Modelfile's, else the server's
+            ctx = read("ollama-num-ctx") or int(os.environ.get("OLLAMA_CONTEXT_LENGTH")
+                                                or read("ollama-default-ctx", 4096))
+            loaded[body["model"]] = (body.get("options") or {}).get("num_ctx", ctx)
+            put("ollama-loaded", loaded)
+            return self.reply({"done": True})
         if self.path == "/api/tags":
             return self.reply({"models": TAGS})
         if self.path == "/api/ps":
@@ -101,7 +108,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"models": [{"model": m, "context_length": c} for m, c in loaded.items()]})
         if self.path == "/api/show":
             hit = [m for m in TAGS if m["name"] == body["model"]][0]
+            num_ctx = read("ollama-num-ctx")
             return self.reply(dict({k: hit[k] for k in ("capabilities", "details")},
+                                   parameters="temperature 0.7\nnum_ctx                        %d" % num_ctx if num_ctx else "",
                                    model_info={"llama.context_length": "__HUGE__" if hit["name"] == "bigctx:7b" else 40960}))
         if self.path == "/api/chat" and not body["messages"]:
             loaded.pop(body["model"], None)
@@ -122,6 +131,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def lmstudio(self, method, body):
         """Stateful: lm-loaded holds {model: [[instance id, context]]}; a load adds an instance, an unload removes it."""
+        if self.path == "/v1/messages":       # the Anthropic-compatible endpoint; an older LM Studio has none
+            if read("lm-messages") == "old":
+                return self.reply({"error": "Unexpected endpoint or method. (POST /v1/messages)"})
+            return self.reply({"type": "error", "error": {"type": "invalid_request_error", "message": "no model"}}, 400)
         if self.path == "/api/v1/models":
             loaded = read("lm-loaded", {})
             return self.reply({"models": [dict(m, loaded_instances=[
@@ -213,7 +226,8 @@ def alive(pid):
 
 
 def ollama_cli(args):
-    put("ollama-env", {k: os.environ.get(k) for k in ("OLLAMA_HOST", "OLLAMA_NO_CLOUD", "OLLAMA_DEBUG")})
+    put("ollama-env", {k: os.environ.get(k) for k in ("OLLAMA_HOST", "OLLAMA_NO_CLOUD", "OLLAMA_DEBUG",
+                                                       "OLLAMA_CONTEXT_LENGTH")})
     if args != ["serve"] or os.environ.get("FAKE_OLLAMA") == "fail":
         return 3
     if os.environ.get("FAKE_OLLAMA") == "slow":
@@ -357,7 +371,8 @@ lstop() {   # lstop <port>: shut a fake server down and reap it
 lreset() {
   rm -f "$LD"/*.jsonl "$LD/lms.log" "$LD"/ollama-loaded "$LD"/lm-loaded "$LD"/daemon "$LD"/ollama-env "$LD"/lm-counter \
     "$LD"/lm-load-mode "$LD"/lm-load-ctx "$LD"/lm-load-slow "$LD"/lm-input-tokens "$LD"/lm-chat-error "$LD"/ollama-ps \
-    "$LD"/ollama-input-tokens "$LD"/ollama-chat-error "$LD"/app-pid "$LD"/status-seen
+    "$LD"/ollama-input-tokens "$LD"/ollama-chat-error "$LD"/app-pid "$LD"/status-seen "$LD"/ollama-version \
+    "$LD"/ollama-num-ctx "$LD"/ollama-default-ctx "$LD"/lm-messages
 }
 # lstate '<python expr over s: the instances the fake LM Studio holds, {model: [[id, context]]}>' 'name'
 lstate() {
@@ -433,7 +448,7 @@ contains "$out" "orch profile set local <name> --opt small=<backend>:<id>" "scan
 
 # an Ollama run with the server down: started, asked once, unloaded, stopped
 lreset
-out=$($ORCH run local --model small --effort low --input app.txt --input 'secret.*' --task "ollama run" "Summarize the files"); rc=$?
+out=$($ORCH run local --input app.txt --model small --effort low --input app.txt --input 'secret.*' --task "ollama run" "Summarize the files"); rc=$?
 expect_rc 0 $rc "run on Ollama"
 contains "$out" "\[OK\] loc-.* · Local@box ollama:small:7b effort=low mode=analysis" "header: the model that ran"
 contains "$out" "ANSWER-MARKER" "the answer is printed"
@@ -464,7 +479,7 @@ assert r["usage"]["duration_s"] == 2 and r["label"] == "local@box", r' "$RD" "$O
 lserve ollama "$OPORT"; lreset
 for spec in "small:7b medium" "small:7b high" "small:7b xhigh" "gpt-oss:20b low" "plain high"; do
   set -- $spec
-  OLLAMA_HOST="0.0.0.0:$OPORT" $ORCH run local --model "ollama:$1" --effort "$2" --task t "x" >/dev/null || bad "run $spec"
+  OLLAMA_HOST="0.0.0.0:$OPORT" $ORCH run local --input app.txt --model "ollama:$1" --effort "$2" --task t "x" >/dev/null || bad "run $spec"
 done
 set --
 lcheck '[c.get("think", "none") for c in chats] == ["medium", "high", "high", "low", "none"]' "effort → think; none for a model that does not reason"
@@ -473,55 +488,55 @@ lget "$OPORT" __up && ok "a server that was up is left up" || bad "the server th
 [[ ! -e "$LD/ollama-env" ]] && ok "…and no second one is started" || bad "ollama serve was run"
 # a model someone else loaded, with enough context: used as it is, left loaded
 lreset; printf '{"small:7b": 16384}' > "$LD/ollama-loaded"
-out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "run on an already loaded model"
+out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 0 $? "run on an already loaded model"
 lcheck 'chats[0]["options"]["num_ctx"] == 16384 and "keep_alive" not in chats[0] and not unloads' "its context is used, it is not unloaded"
 # an /api/ps that cannot be read: nobody is known not to have loaded the model, so nothing is unloaded
 lreset; printf '"malformed"' > "$LD/ollama-ps"
-out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "run with an /api/ps that is not a list of models"
+out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 0 $? "run with an /api/ps that is not a list of models"
 lcheck 'len(chats) == 1 and "keep_alive" not in chats[0] and not unloads' "…sends no keep_alive and unloads nothing"
 # a model loaded by someone else, whose context the server reports as a number no float holds: still theirs
 lreset; printf '{"small:7b": "__HUGE__"}' > "$LD/ollama-loaded"
-out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "run on a loaded model whose reported context is 1e400"
+out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 0 $? "run on a loaded model whose reported context is 1e400"
 lcheck 'len(chats) == 1 and chats[0]["options"]["num_ctx"] == 8192 and "keep_alive" not in chats[0] and not unloads' "…the number is ignored, the model is left loaded"
 # the server's own count of the input says the context was too small
 lreset; printf '20000' > "$LD/ollama-input-tokens"
-out=$($ORCH run local --model small --task t "x"); expect_rc 1 $? "a prompt count over num_ctx → failed"
+out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 1 $? "a prompt count over num_ctx → failed"
 contains "$out" "the input may have been cut: the server counted 20000 input tokens in a context of 8192" "…with the numbers"
 lcheck 'len(unloads) == 1' "…and the model this run loaded is unloaded"
 # numbers a server should never send
 lreset
-out=$($ORCH run local --model ollama:neg:7b --task t "x"); expect_rc 75 $? "a negative model size → unavailable"
+out=$($ORCH run local --input app.txt --model ollama:neg:7b --task t "x"); expect_rc 75 $? "a negative model size → unavailable"
 contains "$out" "does not report a usable size" "…the size counts as missing"
-out=$($ORCH run local --model ollama:hugesize:7b --task t "x"); expect_rc 75 $? "a model size of 1e400 → unavailable, no OverflowError"
+out=$($ORCH run local --input app.txt --model ollama:hugesize:7b --task t "x"); expect_rc 75 $? "a model size of 1e400 → unavailable, no OverflowError"
 lcheck 'not chats' "…nothing is loaded"
-out=$($ORCH run local --model ollama:bigctx:7b --task t "x"); expect_rc 0 $? "a maximum context of 1e400 counts as unknown"
+out=$($ORCH run local --input app.txt --model ollama:bigctx:7b --task t "x"); expect_rc 0 $? "a maximum context of 1e400 counts as unknown"
 lcheck 'chats[0]["options"]["num_ctx"] == 8192' "…and the run goes on"
 # rules=yes sends the role and the project rules
 lreset; $ORCH profile set local box --opt rules=yes >/dev/null
-$ORCH run local --model small --task t "x" >/dev/null
+$ORCH run local --input app.txt --model small --task t "x" >/dev/null
 lcheck '"Lanewise executor" in chats[0]["messages"][0]["content"]' "rules=yes: the role goes with the system prompt"
 $ORCH profile set local box --opt rules= >/dev/null
 # a cut-off answer is not DONE
 printf '"length"' > "$LD/done_reason"
-out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "a cut-off answer"
+out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 0 $? "a cut-off answer"
 contains "$out" "\[PARTIAL\] loc-" "…is PARTIAL"
 contains "$out" "cut off at max_output=4096" "…and says why"
 rm -f "$LD/done_reason"
 # the time limit: exit 124, what the run loaded is unloaded
 lreset; printf '30' > "$LD/slow"
-out=$($ORCH run local --model small --timeout 10s --task t "x"); expect_rc 124 $? "a run over its time → 124"
+out=$($ORCH run local --input app.txt --model small --timeout 10s --task t "x"); expect_rc 124 $? "a run over its time → 124"
 contains "$out" "\[TIMEOUT\]" "…reported as TIMEOUT"
 lcheck 'len(unloads) == 1' "…and the model is unloaded"
 rm -f "$LD/slow"
 # a redirect is never followed
 lreset; lserve lmstudio "$LPORT"; printf '"http://127.0.0.1:%s/elsewhere"' "$LPORT" > "$LD/redirect"
-out=$($ORCH run local --model small --task t "x"); expect_rc 1 $? "a redirecting server → failed"
+out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 1 $? "a redirecting server → failed"
 lcheck 'not any(r["path"] == "/elsewhere" for r in l)' "…and the redirect is not followed"
 rm -f "$LD/redirect"; lstop "$LPORT"
 
 # LM Studio with server and daemon down: both brought up, the model loaded and unloaded, both stopped
 sleep 1; lreset
-out=$($ORCH run local --model medium --effort low --input app.txt --task "lm run" "Extract"); expect_rc 0 $? "run on LM Studio"
+out=$($ORCH run local --input app.txt --model medium --effort low --input app.txt --task "lm run" "Extract"); expect_rc 0 $? "run on LM Studio"
 contains "$out" "ANSWER-MARKER" "the message output is the answer"
 lacks "$out" "THINKING-TEXT" "the reasoning output is left out"
 lcheck '[r["body"] for r in l if r["path"] == "/api/v1/models/load"] == [{"model": "vendor/small-7b", "context_length": 8192, "echo_load_config": True}]' "load: the context and echo_load_config"
@@ -544,7 +559,7 @@ assert u["model"] == "lmstudio:vendor/small-7b" and u["reasoning_tokens"] == 5 a
 sleep 3     # the program that is not this run's is older than the 2 s a run allows before its own start
 for mode in own foreign nopid statusfail swap; do
   lreset
-  out=$(FAKE_LMS_APP=$mode $ORCH run local --model medium --task t "x"); expect_rc 0 $? "run with LM Studio's app opened by it ($mode)"
+  out=$(FAKE_LMS_APP=$mode $ORCH run local --input app.txt --model medium --task t "x"); expect_rc 0 $? "run with LM Studio's app opened by it ($mode)"
   RD="$(rundir "$out")"
   ! lget "$LPORT" __up && ok "$mode: the server is stopped" || { bad "$mode: the server is still up"; lget "$LPORT" __shutdown; }
   lalive "$FAKE_SURVIVOR_PID" && ok "$mode: a process that is not this run's keeps running" || bad "$mode: an unrelated process was ended"
@@ -559,80 +574,80 @@ for mode in own foreign nopid statusfail swap; do
 done
 # a start that fails after the server came up, a slow one, and a stop that does not stop the server
 lreset
-out=$(FAKE_LMS_START=fail $ORCH run local --model medium --task t "x"); expect_rc 75 $? "lms server start fails (the server did come up) → 75"
+out=$(FAKE_LMS_START=fail $ORCH run local --input app.txt --model medium --task t "x"); expect_rc 75 $? "lms server start fails (the server did come up) → 75"
 grep -q 'server stop' "$LD/lms.log" && ok "…what the run tried to start is stopped" || bad "…no server stop"
 ! lget "$LPORT" __up && ok "…and nothing is left running" || { bad "…the server is still up"; lget "$LPORT" __shutdown; }
 lreset
-out=$(FAKE_LMS_START=slow $ORCH run local --model medium --task t "x"); expect_rc 0 $? "a server that answers 3 s after lms server start returned → waited for"
+out=$(FAKE_LMS_START=slow $ORCH run local --input app.txt --model medium --task t "x"); expect_rc 0 $? "a server that answers 3 s after lms server start returned → waited for"
 ! lget "$LPORT" __up && ok "…and stopped" || { bad "…still up"; lget "$LPORT" __shutdown; }
 lreset
-out=$(FAKE_LMS_STOP=ignore $ORCH run local --model medium --task t "x"); expect_rc 0 $? "lms server stop that leaves the server up"
+out=$(FAKE_LMS_STOP=ignore $ORCH run local --input app.txt --model medium --task t "x"); expect_rc 0 $? "lms server stop that leaves the server up"
 RD="$(rundir "$out")"
 grep -q "still answers" "${RD}log.txt" && ok "…the log says the server still answers" || bad "…no log line"
 lget "$LPORT" __shutdown; sleep 1
 # a server and an instance that are there already: neither touched
 lserve lmstudio "$LPORT"; lreset; printf '{"vendor/small-7b": [["mine", 16384]]}' > "$LD/lm-loaded"
-$ORCH run local --model medium --effort high --task t "x" >/dev/null; expect_rc 0 $? "run on a loaded instance"
+$ORCH run local --input app.txt --model medium --effort high --task t "x" >/dev/null; expect_rc 0 $? "run on a loaded instance"
 lcheck 'lchats[0]["model"] == "mine" and lchats[0]["context_length"] == 16384 and lchats[0]["reasoning"] == "high"' "the loaded instance is used"
 lcheck 'not any(r["path"].startswith("/api/v1/models/") for r in l)' "nothing is loaded or unloaded"
 ! grep -qE 'server (start|stop)|daemon (up|down)' "$LD/lms.log" && ok "a running LM Studio is not started or stopped" || bad "lms start/stop on a running server"
 # instances: the one this run loads is its own; the ones that were there are not, whatever the load answers
 lreset; printf '{"vendor/small-7b": [["mine", 4096]]}' > "$LD/lm-loaded"
-$ORCH run local --model medium --task t "x" >/dev/null; expect_rc 0 $? "run beside an instance with too little context"
+$ORCH run local --input app.txt --model medium --task t "x" >/dev/null; expect_rc 0 $? "run beside an instance with too little context"
 lcheck 'lchats[0]["model"] == "inst-1"' "…it loads its own"
 lstate 's["vendor/small-7b"] == [["mine", 4096]]' "…and unloads only that: the other instance stays"
 lreset; printf '{"vendor/small-7b": [["mine", 4096]]}' > "$LD/lm-loaded"; printf '"existing"' > "$LD/lm-load-mode"
-out=$($ORCH run local --model medium --task t "x"); expect_rc 1 $? "a load that names an instance that was there, with too little context → failed"
+out=$($ORCH run local --input app.txt --model medium --task t "x"); expect_rc 1 $? "a load that names an instance that was there, with too little context → failed"
 contains "$out" "not the 8192 tokens of context this run needs" "…and says why"
 lcheck 'not lchats' "…nothing is sent to it"
 lstate 's["vendor/small-7b"] == [["mine", 4096]]' "…and that instance is not unloaded"
 printf '16384' > "$LD/lm-load-ctx"
-$ORCH run local --model medium --task t "x" >/dev/null; expect_rc 0 $? "the same load with enough context: used"
+$ORCH run local --input app.txt --model medium --task t "x" >/dev/null; expect_rc 0 $? "the same load with enough context: used"
 lcheck 'lchats[0]["model"] == "mine"' "…it is that instance"
 lstate 's["vendor/small-7b"] == [["mine", 4096]]' "…and it is still not unloaded"
 lreset; printf '2048' > "$LD/lm-load-ctx"
-out=$($ORCH run local --model medium --task t "x"); expect_rc 1 $? "an instance loaded with less context than asked → failed"
+out=$($ORCH run local --input app.txt --model medium --task t "x"); expect_rc 1 $? "an instance loaded with less context than asked → failed"
 contains "$out" "with a context of 2048, not the 8192 tokens" "…the echoed context is named"
 lcheck 'not lchats' "…nothing is sent to it"
 lstate 'not s["vendor/small-7b"]' "…and the instance is unloaded"
 lreset; printf '3' > "$LD/lm-load-slow"
-out=$(ORCH_LOCAL_LOAD_WAIT=1 $ORCH run local --model medium --task t "x"); expect_rc 124 $? "a load that does not answer in time → 124"
+out=$(ORCH_LOCAL_LOAD_WAIT=1 $ORCH run local --input app.txt --model medium --task t "x"); expect_rc 124 $? "a load that does not answer in time → 124"
 lcheck 'not lchats' "…nothing is sent"
 lstate 'not s["vendor/small-7b"]' "…and the instance that appears a moment later is unloaded"
 lreset; printf '6000' > "$LD/lm-input-tokens"
-out=$($ORCH run local --model medium --task t "x"); expect_rc 1 $? "an input count that leaves no room for the answer → failed"
+out=$($ORCH run local --input app.txt --model medium --task t "x"); expect_rc 1 $? "an input count that leaves no room for the answer → failed"
 contains "$out" "the input may have been cut: the server counted 6000 input tokens + 4096 for the answer in a context of 8192" "…with the numbers"
 lstate 'not s["vendor/small-7b"]' "…and the instance is unloaded"
 lreset
-out=$($ORCH run local --model lmstudio:vendor/neg --task t "x"); expect_rc 75 $? "LM Studio: a negative model size → unavailable"
+out=$($ORCH run local --input app.txt --model lmstudio:vendor/neg --task t "x"); expect_rc 75 $? "LM Studio: a negative model size → unavailable"
 lcheck 'not any(r["path"] == "/api/v1/models/load" for r in l)' "…nothing is loaded"
-out=$($ORCH run local --model lmstudio:vendor/hugectx --task t "x"); expect_rc 0 $? "LM Studio: a maximum context of 1e400 counts as unknown"
+out=$($ORCH run local --input app.txt --model lmstudio:vendor/hugectx --task t "x"); expect_rc 0 $? "LM Studio: a maximum context of 1e400 counts as unknown"
 
 # private runs: LM Link must clearly be off; the answer stays in the run folder
 lreset
 for link in on weird; do
-  out=$(FAKE_LINK=$link $ORCH run local --model medium --private --task t "x"); expect_rc 2 $? "private on LM Studio, LM Link $link → refused"
+  out=$(FAKE_LINK=$link $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 2 $? "private on LM Studio, LM Link $link → refused"
 done
 contains "$out" "ask the operator to run \`lms link disable\`" "…with the way out: the operator"
 lacks "$out" "Ollama" "…and no other lane is suggested"
 lcheck 'not lchats' "…and nothing is sent"
-out=$(FAKE_LINK=on $ORCH run local --model medium --task t "x"); expect_rc 0 $? "not private: goes on with LM Link on"
-out=$(FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link off (JSON)"
-out=$(FAKE_LINK=text-off $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link off in text"
-out=$(FAKE_LINK=offline $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link offline (not logged in)"
-out=$(FAKE_LINK=offline-text $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link not running, in text"
+out=$(FAKE_LINK=on $ORCH run local --input app.txt --model medium --task t "x"); expect_rc 0 $? "not private: goes on with LM Link on"
+out=$(FAKE_LINK=off $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link off (JSON)"
+out=$(FAKE_LINK=text-off $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link off in text"
+out=$(FAKE_LINK=offline $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link offline (not logged in)"
+out=$(FAKE_LINK=offline-text $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link not running, in text"
 # a private run goes only to the server lms manages: another server on another port is refused, the answer never sent
 lserve lmstudio "$L2PORT"; lreset
 $ORCH profile set local box --opt lmstudio_url="http://127.0.0.1:$L2PORT" >/dev/null
-out=$(FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 2 $? "private on LM Studio at an address lms does not manage → refused"
+out=$(FAKE_LINK=off $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 2 $? "private on LM Studio at an address lms does not manage → refused"
 contains "$out" "needs the server that \`lms\` manages" "…and says why"
 lcheck 'not lchats and not any(r["path"] == "/api/v1/models/load" for r in l)' "…nothing is loaded or sent"
-out=$(FAKE_LINK=off $ORCH run local --model medium --task t "x"); expect_rc 0 $? "…the same address is fine for a run that is not private"
+out=$(FAKE_LINK=off $ORCH run local --input app.txt --model medium --task t "x"); expect_rc 0 $? "…the same address is fine for a run that is not private"
 $ORCH profile set local box --opt lmstudio_url= >/dev/null
 lstop "$L2PORT"; lstop "$LPORT"
 # …and a server this run starts is the one lms manages
 lreset
-out=$(FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private on a server this run started"
+out=$(FAKE_LINK=off $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 0 $? "private on a server this run started"
 ! lget "$LPORT" __up && ok "…and stopped again" || { bad "…still up"; lget "$LPORT" __shutdown; }
 # text from a CLI or a server never reaches a private run's note, output or logs
 noleak() {   # noleak <marker> <orch output> <name>
@@ -641,27 +656,27 @@ noleak() {   # noleak <marker> <orch output> <name>
   else bad "$3"; grep -rF -- "$1" "$rd" "$ORCH_HOME" | cut -c1-300; fi
 }
 lreset
-out=$(FAKE_LMS_START=fail FAKE_CLI_MARKER=CLI-ERROR-MARKER-77 FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "private: lms server start fails with a message → 75"
+out=$(FAKE_LMS_START=fail FAKE_CLI_MARKER=CLI-ERROR-MARKER-77 FAKE_LINK=off $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 75 $? "private: lms server start fails with a message → 75"
 noleak CLI-ERROR-MARKER-77 "$out" "…the CLI's text is in no output, log or state"
 ! lget "$LPORT" __up && ok "…and what it started is stopped" || { bad "…still up"; lget "$LPORT" __shutdown; }
 lserve lmstudio "$LPORT"; lreset; printf '"SERVER-ERROR-MARKER-77"' > "$LD/lm-chat-error"
-out=$(FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 1 $? "private: the server answers 500 with a message → 1"
+out=$(FAKE_LINK=off $ORCH run local --input app.txt --model medium --private --task t "x"); expect_rc 1 $? "private: the server answers 500 with a message → 1"
 noleak SERVER-ERROR-MARKER-77 "$out" "…the server's text is in no output, log or state"
 lstate 'not s["vendor/small-7b"]' "…and the instance is unloaded"
 lstop "$LPORT"
 lreset; printf '"OLLAMA-ERROR-MARKER-77"' > "$LD/ollama-chat-error"
-out=$($ORCH run local --model small --private --task t "x"); expect_rc 1 $? "private on Ollama: the server answers 500 with a message → 1"
+out=$($ORCH run local --input app.txt --model small --private --task t "x"); expect_rc 1 $? "private on Ollama: the server answers 500 with a message → 1"
 noleak OLLAMA-ERROR-MARKER-77 "$out" "…the server's text is in no output, log or state"
 lreset
 # a private run never points to another lane, in orch's own messages either
 $ORCH profile use local off --default >/dev/null
-out=$($ORCH run local --model small --private --task t "x"); expect_rc 75 $? "private run with the local lane off → 75"
+out=$($ORCH run local --input app.txt --model small --private --task t "x"); expect_rc 75 $? "private run with the local lane off → 75"
 contains "$out" "private content goes to no other lane" "…says no other lane takes it"
 lacks "$out" "another provider" "…and does not suggest another provider"
-out=$($ORCH run local --model small --task t "x"); contains "$out" "another provider" "a run that is not private is told to take another provider"
+out=$($ORCH run local --input app.txt --model small --task t "x"); contains "$out" "another provider" "a run that is not private is told to take another provider"
 $ORCH profile use local box --default >/dev/null
 before=$(grep -c . "$ORCH_HOME/usage.jsonl")
-out=$($ORCH run local --model small --private --input secret.log --task "private run" "Summarize"); expect_rc 0 $? "private run"
+out=$($ORCH run local --input app.txt --model small --private --input secret.log --task "private run" "Summarize"); expect_rc 0 $? "private run"
 contains "$out" "STATUS: DONE" "private: the STATUS word"
 contains "$out" "tokens: input 123" "private: the token counts"
 contains "$out" "output.md" "private: where the answer is"
@@ -674,35 +689,35 @@ grep -q ANSWER-MARKER "${RD}output.md" && ok "private: output.md has the answer"
   || { bad "private content outside output.md"; grep -rlE 'ANSWER-MARKER|CLIENT-SECRET' "$RD" "$ORCH_HOME"; }
 [[ $(grep -c . "$ORCH_HOME/usage.jsonl") -gt $before && ! -e "${RD}response.json" && ! -e "${RD}usage_live.json" ]] \
   && ok "private: logged, with no raw response and no live state" || bad "private run files"
-out=$(ORCH_LOCAL_FREE_GB=1 $ORCH run local --model small --private --task t "x"); expect_rc 75 $? "private run without memory → 75"
+out=$(ORCH_LOCAL_FREE_GB=1 $ORCH run local --input app.txt --model small --private --task t "x"); expect_rc 75 $? "private run without memory → 75"
 contains "$out" "private content goes to no other lane" "…no fallback is suggested for private content"
 
 # refusals
 lreset
-out=$($ORCH run local --model small --mode write --task t "x"); expect_rc 2 $? "write mode → refused"
-contains "$out" "writes no files" "…and says so"
-out=$($ORCH run local --model ollama:far:cloud --task t "x"); expect_rc 2 $? "a cloud model → refused"
+out=$($ORCH run local --model small --mode write --task t "x" 2>&1); expect_rc 2 $? "write mode without --cd → refused"
+contains "$out" "needs --cd" "…and says what it needs"
+out=$($ORCH run local --input app.txt --model ollama:far:cloud --task t "x"); expect_rc 2 $? "a cloud model → refused"
 contains "$out" "cloud model" "…and says so"
 lcheck 'not chats' "…nothing is sent to it"
 $ORCH profile set local box --opt ollama_url=http://models.example.invalid:11434 >/dev/null
-out=$($ORCH run local --model small --task t "x"); expect_rc 2 $? "a profile URL off this machine → refused"
+out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 2 $? "a profile URL off this machine → refused"
 contains "$out" "not an address of this machine" "…and says so"
 $ORCH profile set local box --opt ollama_url= >/dev/null
-out=$(OLLAMA_HOST=models.example.invalid $ORCH run local --model small --task t "x"); expect_rc 2 $? "OLLAMA_HOST off this machine → refused"
+out=$(OLLAMA_HOST=models.example.invalid $ORCH run local --input app.txt --model small --task t "x"); expect_rc 2 $? "OLLAMA_HOST off this machine → refused"
 lreset; $ORCH profile set local box --opt max_ctx=8192 >/dev/null
-out=$($ORCH run local --model small --input big.txt --task t "x"); expect_rc 1 $? "input over the context limit → failed"
+out=$($ORCH run local --input app.txt --model small --input big.txt --task t "x"); expect_rc 1 $? "input over the context limit → failed"
 contains "$out" "does not fit: ≈.* tokens of prompt and files + 4096 for the answer" "…with the numbers"
 lcheck 'not o' "…before any request"
 $ORCH profile set local box --opt max_ctx= >/dev/null
-out=$($ORCH run local --model small --input no-such.txt "x" 2>&1); expect_rc 2 $? "a missing input → 2"
-out=$($ORCH run local --model small --input 'no-such-*' "x" 2>&1); expect_rc 2 $? "a glob that matches nothing → 2"
+out=$($ORCH run local --input app.txt --model small --input no-such.txt "x" 2>&1); expect_rc 2 $? "a missing input → 2"
+out=$($ORCH run local --input app.txt --model small --input 'no-such-*' "x" 2>&1); expect_rc 2 $? "a glob that matches nothing → 2"
 out=$($ORCH run codex --input app.txt "x" 2>&1); expect_rc 2 $? "--input with another provider → 2"
 out=$($ORCH run deepseek --private "x" 2>&1); expect_rc 2 $? "--private with another provider → 2"
-out=$($ORCH run local --model tiny --task t "x"); expect_rc 75 $? "an unknown alias → 75"
+out=$($ORCH run local --input app.txt --model tiny --task t "x"); expect_rc 75 $? "an unknown alias → 75"
 contains "$out" "PROFILE_OFF local — unknown local model 'tiny'" "…named"
-out=$($ORCH run local --model ollama:absent --task t "x"); expect_rc 1 $? "a model that is not installed → failed"
+out=$($ORCH run local --input app.txt --model ollama:absent --task t "x"); expect_rc 1 $? "a model that is not installed → failed"
 lreset
-out=$(ORCH_LOCAL_FREE_GB=1 $ORCH run local --model small --task t "x"); expect_rc 75 $? "not enough memory → 75"
+out=$(ORCH_LOCAL_FREE_GB=1 $ORCH run local --input app.txt --model small --task t "x"); expect_rc 75 $? "not enough memory → 75"
 contains "$out" "CAPACITY local — needs ≈5.4 GB, free: VRAM 0.0 GB + RAM 1.0 GB above the reserve" "…with the figures"
 lcheck 'not chats' "…and the model is not loaded"
 lacks "$($ORCH quota show)" "local" "…without an availability block"
@@ -718,16 +733,16 @@ with S.RunLock(Path(os.environ["ORCH_HOME"]) / ".local-run.lock"):
         time.sleep(0.1)' "$(native "$PLUGIN/adapters")" "$FAKE_LOCAL_DIR" &
 LOCK_PID=$!
 for i in $(seq 1 50); do [[ -e "$LD/locked" ]] && break; sleep 0.2; done
-out=$($ORCH run local --model small --task t "x"); expect_rc 75 $? "a second local run at once → 75"
+out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 75 $? "a second local run at once → 75"
 contains "$out" "another local run is in progress" "…and says so"
 touch "$LD/release"; wait "$LOCK_PID"
 rm -f "$LD/locked" "$LD/release"
 lstop "$OPORT"
 ! lget "$OPORT" __up || bad "the fake ollama server is still up"
 lreset
-out=$(FAKE_OLLAMA=slow $ORCH run local --model small --task t "x"); expect_rc 0 $? "ollama serve that answers 3 s after it was started → waited for"
+out=$(FAKE_OLLAMA=slow $ORCH run local --input app.txt --model small --task t "x"); expect_rc 0 $? "ollama serve that answers 3 s after it was started → waited for"
 ! lget "$OPORT" __up && ok "…and stopped again" || { bad "…still up"; lget "$OPORT" __shutdown; }
-out=$(FAKE_OLLAMA=fail $ORCH run local --model small --task t "x"); expect_rc 75 $? "a server that cannot be started → 75"
+out=$(FAKE_OLLAMA=fail $ORCH run local --input app.txt --model small --task t "x"); expect_rc 75 $? "a server that cannot be started → 75"
 contains "$out" "CAPACITY local — ollama serve did not come up" "…with the reason"
 
 # the usage reports: local runs at \$0, a kind of their own

@@ -594,6 +594,24 @@ def parse_profile_value(field, raw):
         if not raw.isdigit() or not 1 <= int(raw) <= 31:
             raise SystemExit("orch: --cycle-day takes the day of the month the plan credits arrive, 1–31")
         return int(raw)
+    if field == "agent_ctx":                # the local lane's agent runs (adapters/local)
+        if not raw.isdigit() or int(raw) < 8192:
+            raise SystemExit("orch: agent_ctx=N — the context of an agent run in tokens, 8192 or more")
+        return int(raw)
+    if field == "agent_turn_timeout":
+        if not raw.isdigit() or not 1 <= int(raw) <= 86400:
+            raise SystemExit("orch: agent_turn_timeout=N — seconds one request of an agent run may take, 1–86400")
+        return int(raw)
+    if field == "agent_full_prompt":
+        if raw.lower() not in ("yes", "no"):
+            raise SystemExit("orch: agent_full_prompt=yes|no")
+        return raw.lower()
+    if field == "agent_tools":
+        known = {t.lower(): t for t in ("Bash", "Read", "Edit", "Write", "Grep", "Glob")}
+        names = [x.strip().lower() for x in raw.split(",") if x.strip()]
+        if not names or any(n not in known for n in names):
+            raise SystemExit("orch: agent_tools=a comma list of %s" % ", ".join(known.values()))
+        return ",".join(known[n] for n in names)
     if field == "key" and not VAR_RE.fullmatch(raw):
         raise SystemExit("orch: --key takes a variable name (e.g. DEEPSEEK_API_KEY_WORK), not the key itself: %s"
                          % key_line_hint("NAME"))

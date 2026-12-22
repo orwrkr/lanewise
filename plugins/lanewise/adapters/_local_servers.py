@@ -507,12 +507,15 @@ class Ollama(Backend):
         self.binary = find_ollama()
         self.process = None
         self.models_dir = os.environ.get("ORCH_LOCAL_OLLAMA_MODELS") or None    # profile ollama_models
+        self.context_length = None          # agent runs: the default context of a server this run starts
 
     def start(self):
         if not self.binary:
             raise Unavailable("Ollama is not running at %s and the ollama program was not found" % self.url)
         env = dict(os.environ, OLLAMA_HOST=urlsplit(self.url).netloc, OLLAMA_NO_CLOUD="1")
         env.pop("OLLAMA_DEBUG", None)       # debug logs can hold prompts
+        if self.context_length:
+            env["OLLAMA_CONTEXT_LENGTH"] = str(self.context_length)
         folder = self.models_dir or (None if env.get("OLLAMA_MODELS") else ollama_app_models())
         if folder:
             env["OLLAMA_MODELS"] = folder
@@ -591,7 +594,23 @@ class Ollama(Backend):
         d = _dict(info.get("details"))
         model["params"] = model["params"] or d.get("parameter_size")
         model["family"] = model["family"] or d.get("family")
+        found = re.search(r"^\s*num_ctx\s+(\d+)", str(info.get("parameters") or ""), re.M)
+        model["num_ctx"] = int(found.group(1)) if found else None     # the Modelfile's own: every request gets it
         return model
+
+    def version(self):
+        """(major, minor, patch) of the server, or None when it does not say (a development build says 0.0.0)."""
+        found = re.match(r"v?(\d+)\.(\d+)(?:\.(\d+))?", str(call(self.url, "/api/version").get("version") or ""))
+        numbers = tuple(int(n or 0) for n in found.groups()) if found else None
+        return None if numbers == (0, 0, 0) else numbers
+
+    def load_default(self, model_id, keep_alive, timeout):
+        """Load the model with no options, so with exactly the context a request that names none gets (the
+        Anthropic-compatible endpoint cannot name one)."""
+        body = {"model": model_id, "stream": False}
+        if keep_alive:
+            body["keep_alive"] = keep_alive
+        call(self.url, "/api/generate", body, timeout=timeout)
 
     def unload(self, model_id, timeout):
         call(self.url, "/api/chat", {"model": model_id, "messages": [], "keep_alive": 0}, timeout=timeout)
@@ -759,6 +778,15 @@ class LMStudio(Backend):
                         "cloud": False, "loaded": bool(instances), "loaded_ctx": best[1], "instance": best[0],
                         "ownership_known": True})
         return out
+
+    def serves_messages(self):
+        """Whether the server has the Anthropic-compatible /v1/messages (LM Studio 0.4.1 and newer). An empty request
+        is refused by one that has it; one that does not says 404, or 200 with "Unexpected endpoint"."""
+        try:
+            out = call(self.url, "/v1/messages", {}, timeout=30)
+        except ServerError as ex:
+            return ex.status not in (404, 405)
+        return "unexpected endpoint" not in str(out.get("error") or "").lower()
 
     def find(self, model_id):
         return next((m for m in self.models() if m["id"] == model_id), None)

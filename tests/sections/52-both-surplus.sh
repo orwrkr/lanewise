@@ -183,7 +183,7 @@ def value_cache():
     ledger([run_record(H(0), 9999.0)])
     near(m.week_point_value(m.read_json(m.USAGE_SNAPSHOT, {})), 5.0)
     m.save_usage({"seven_day": {"used": 56.0, "resets_at": m.iso(RW)}}, "statusline")
-    assert m.read_json(m.USAGE_SNAPSHOT, {})["week_value"]["usd"] == 5.0, "a status line reading keeps it"
+    near(m.read_json(m.USAGE_SNAPSHOT, {})["week_value"]["usd"], 5.0)        # a status line reading keeps it
     with mock.patch.object(m, "now", return_value=H(1.01)):
         assert m.week_point_value(m.read_json(m.USAGE_SNAPSHOT, {})) > 100
 
@@ -326,7 +326,7 @@ def programs():
     rows = status.splitlines()
     assert rows[rows.index(line) - 1].startswith("Claude plan credits (Claude SDK@credits):"), status
     assert "week ≈23% would expire unused at the reset (" in status, status
-    assert m.read_json(m.USAGE_SNAPSHOT, {})["week_value"]["usd"] == 5.0
+    near(m.read_json(m.USAGE_SNAPSHOT, {})["week_value"]["usd"], 5.0)        # rate × minutes: not exactly 62 points
     assert line in m.telegram_status_text(PROJ), m.telegram_status_text(PROJ)
     expect(0, line, "hook", "session-start", data='{"session_id": "bs-1"}')
     assert "Both would expire" not in expect(0, "", "hook", "user-prompt", data='{"session_id": "bs-1"}')

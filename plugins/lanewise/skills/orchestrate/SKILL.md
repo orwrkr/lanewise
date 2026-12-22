@@ -14,7 +14,7 @@ manual lane. Talk to the operator in their language, briefly.
 PowerShell — `orch.cmd`). Exit codes: `0` report available (read STATUS) · `75` limit/balance/capacity/profile/lane unavailable → take the fallback ·
 `124` timeout · `2` manual task ended with status BLOCKED/FAILED · `3` (`handoff wait --any`) a pool check is due.
 Detailed sections of this skill: `orch guide <section>` (`manual`, `quota`, `profiles`, `usage`, `lead`, `budget`,
-`spend`, `settings`, `activity`; files `reference/*.md` next to this one) — read one when you reach its topic.
+`spend`, `settings`, `activity`, `local`; files `reference/*.md` next to this one) — read one when you reach its topic.
 
 ## 1. Before planning
 
@@ -66,6 +66,10 @@ steps wait on it), the **files** it changes, **dependencies**. With ≥ 3 subtas
 5. **Cross-review** significant code with a different family: Claude · OpenAI (Codex) · DeepSeek (`review_of_*` in
    the registry; a manual agent's result → Codex/Claude).
 6. Assign every subtask a **fallback** from a different provider up front.
+7. **Content the operator says must not leave the machine**: do not read it yourself; only
+   `orch run local --private --mode analysis --input <paths>` — no other lane and no fallback but waiting or the
+   operator. `local/*` slots (models on this machine, no tools) also take difficulty ≤ 2 text work when the paid
+   lanes are `TIGHT` or `low` (`orch guide local`).
 
 Keep for yourself: planning, level-5 decisions, integration, final verification. Don't do yourself what a cheap
 executor will do just as well.

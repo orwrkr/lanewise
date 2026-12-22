@@ -95,8 +95,19 @@ def build_parser():
     r.add_argument("--task", help="short title for the usage log (default: first line of the prompt)")
     r.add_argument("--handoff", metavar="ID", help="the reclaimed pooled task this run executes (marked finished on OK)")
     r.add_argument("--force", action="store_true", help="ignore availability block")
+    r.add_argument("--input", action="append", metavar="PATH",
+                   help="local: a file whose text goes with the prompt (repeatable; a glob; relative to --cd)")
+    r.add_argument("--private", action="store_true",
+                   help="local: print no answer text; it stays in the run's output.md")
     r.add_argument("prompt", nargs="*")
     r.set_defaults(fn=cmd_run)
+
+    x = sub.add_parser("local", help="models on this machine (Ollama, LM Studio): what is installed and what fits")
+    xs = x.add_subparsers(dest="action", required=True)
+    y = xs.add_parser("scan", help="the backends, their installed models and whether each fits in memory now")
+    y.add_argument("--json", action="store_true", help="machine-readable output")
+    y.add_argument("--start", action="store_true", help="start the servers that are down for the scan, stop them after")
+    x.set_defaults(fn=cmd_local)
 
     x = sub.add_parser("budget", help="Claude subscription budget for routing: surplus (use it) / tight (conserve)")
     x.add_argument("action", nargs="?", choices=("show", "set", "clear"), default="show")

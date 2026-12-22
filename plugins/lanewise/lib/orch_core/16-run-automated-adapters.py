@@ -362,11 +362,11 @@ def orphan_entry(run_dir, meta, last):
         usage = None
     usage = usage if isinstance(usage, dict) and usage else None
     label, billing = meta.get("label"), meta.get("billing")
-    if not label or billing not in ("api", "subscription"):         # a run of an orch that did not record them
+    if not label or billing not in ("api", "subscription", "local"):   # a run of an orch that did not record them
         try:
             prof = resolve_profile(provider, cwd, meta.get("profile") or None)
             label = label or prof.label
-            if billing not in ("api", "subscription"):
+            if billing not in ("api", "subscription", "local"):
                 billing = "api" if profile_api_scope(prof, provider, cwd) else "subscription"
         except Exception:
             label = label or provider
@@ -458,6 +458,20 @@ def cmd_run(a):
     directives = adapter_directives(head)
     command = adapter_command(adapter, head)
     cwd = Path(a.cd).resolve() if a.cd else project_dir()
+    takes_inputs = directives.get("inputs") == "yes"
+    if a.private and provider != "local":
+        print("orch: --private is for `orch run local` only: every other executor sends what it reads to its provider",
+              file=sys.stderr)
+        return 2
+    if a.input and not takes_inputs:
+        print("orch: --input is for `orch run local`; %s reads files itself: name them in the prompt" % provider,
+              file=sys.stderr)
+        return 2
+    try:
+        inputs = expand_inputs(a.input or [], cwd)
+    except ValueError as ex:
+        print("orch: %s" % ex, file=sys.stderr)
+        return 2
     # profile of the project the worker works on: off / allowed models, write, effort cap / key or account
     try:
         prof, budget_denied = session_budget_preflight(provider, cwd, a.profile)
@@ -498,7 +512,7 @@ def cmd_run(a):
         return EXIT_QUOTA
 
     scope = profile_api_scope(prof, provider, cwd)          # the spend scope, or None when not API-billed
-    billing = "api" if scope else "subscription"
+    billing = "local" if directives.get("billing") == "local" else "api" if scope else "subscription"
     spend_base = spend_kill = None
     if scope:
         allowed, line = spend_start(scope, cwd)
@@ -551,8 +565,11 @@ def cmd_run(a):
              "ORCH_HOME": str(ORCH_HOME), "ORCH_WORKER": run_id, "ORCH_PROFILE": prof.name if prof.explicit else ""}
     extra.update(profile_env(prof, directives))     # profile fields the adapter declares (CODEX_HOME, …)
     extra.update(secret_env)                         # the profile's key under the adapter's secret name
-    env = worker_env(extra, secrets=secret_names, where=cwd)
     timeout = parse_duration(a.timeout) if a.timeout else None
+    extra["ORCH_TIMEOUT"] = str(timeout or "")
+    if takes_inputs:
+        extra.update({"ORCH_INPUTS": json.dumps(inputs), "ORCH_PRIVATE": "1" if a.private else ""})
+    env = worker_env(extra, secrets=secret_names, where=cwd)
     # own process group (POSIX) / kill-on-close job (Windows, started suspended until it is in the job):
     # on timeout or stop the whole tree goes, not just the adapter
     detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x4} if IS_WINDOWS   # | CREATE_SUSPENDED
@@ -635,7 +652,10 @@ def cmd_run(a):
     log_text = log_file.read_text(encoding="utf-8", errors="replace")
 
     output = out_file.read_text(encoding="utf-8", errors="replace") if out_file.exists() else ""
-    report = re.search(r"^[ \t]*STATUS:[ \t]*(DONE|BLOCKED|PARTIAL)\b", output, re.M)
+    if a.private:           # nothing of a private answer is read beyond the STATUS word it starts with
+        report = re.match(r"\s*STATUS:[ \t]*(DONE|BLOCKED|PARTIAL)\b", output)
+    else:
+        report = re.search(r"^[ \t]*STATUS:[ \t]*(DONE|BLOCKED|PARTIAL)\b", output, re.M)
     status = (report.group(1) if report and report.group(1) != "DONE" else "OK") if rc == 0 else "FAILED"
     if spend_killed:
         status = "SPEND_LIMIT"
@@ -653,9 +673,13 @@ def cmd_run(a):
                 until = (None if manual else parse_until(qtext)) or until
             except SystemExit:
                 pass
-        if hit:
-            kind_file = run_dir / "quota_kind"
-            capacity = kind_file.exists() and kind_file.read_text(encoding="utf-8", errors="replace").strip() == "capacity"
+        kind_file = run_dir / "quota_kind"
+        kind = kind_file.read_text(encoding="utf-8", errors="replace").strip() if hit and kind_file.exists() else ""
+        if hit and kind == "config":      # the executor is not set up: nothing ran out, so nothing is blocked
+            status = "PROFILE_OFF"
+            rc = EXIT_QUOTA
+        elif hit:
+            capacity = kind == "capacity"
             status = "CAPACITY" if capacity else "QUOTA_EXHAUSTED"
             # An adapter may narrow an availability failure to the selected model (never widen its scope).
             scoped_model = read_json(run_dir / "quota_model.json", None)
@@ -710,10 +734,12 @@ def cmd_run(a):
     elif handoff and status in ("PARTIAL", "BLOCKED"):
         print("The reclaimed task slot stays busy until orch handoff done %s." % handoff)
 
-    if not output.strip() and rc == 0:
+    if not output.strip() and rc == 0 and not a.private:
         output = log_text[-a.max_chars:]
     shown = display_name(model) or ("(default: %s)" % display_name(usage["model"])
                                     if usage and usage.get("model") else "(default)")
+    if billing == "local" and usage and usage.get("model"):
+        shown = usage["model"]                  # the model on this machine, not the profile's alias for it
     usage_note = (" · " + usage_brief(usage) + cost_note) if usage else cost_note
     print("[%s] %s · %s %s effort=%s mode=%s · %ds%s" % (status, run_id, scope_name(prof.label), shown,
                                                        effort or "(default)", a.mode, elapsed, usage_note))
@@ -722,8 +748,15 @@ def cmd_run(a):
     if status == "QUOTA_EXHAUSTED":
         print("Limit exhausted (subscription or balance), recorded in orch quota%s. Reassign the task to a fallback."
               % quota_note)
-    if status == "CAPACITY":
-        scope_note = ("no availability block was recorded because the model id is unknown" if scoped_model == "" else
+    if status in ("CAPACITY", "PROFILE_OFF") and billing == "local":
+        note_file = run_dir / "note.txt"
+        note = note_file.read_text(encoding="utf-8", errors="replace").strip() if note_file.exists() else ""
+        print("%s local — %s" % (status, note or "the local lane is not available now"))
+        print("No availability block was recorded. %s" % (
+            "Wait and retry, or ask the operator: private content goes to no other lane." if a.private
+            else "Take a fallback, or retry later."))
+    elif status == "CAPACITY":
+        scope_note =("no availability block was recorded because the model id is unknown" if scoped_model == "" else
                       "only this model is blocked until %s" % until.astimezone().strftime("%H:%M"))
         print("Model at capacity at the provider, not your limit; %s. Take a fallback or another model of the provider. "
               "Whatever the run already changed stays in its folder: check it before running the task again." % scope_note)
@@ -731,11 +764,21 @@ def cmd_run(a):
         config = load_spend_limits()[0]
         print("Spend limit reached (%s; %s) — %s." % (scope_name(scope), counter_cover(config, scope, cwd),
                                                       _way_out(config, scope, cwd)))
-    body = output if output.strip() else log_text
-    if len(body) > a.max_chars:
-        body = body[:a.max_chars] + "\n…[truncated, full text: %s]" % (out_file if output.strip() else log_file)
-    print(body.rstrip())
-    print("\n-- files: %s (output) · %s (log)" % (out_file, log_file))
+    if a.private:
+        # no answer text and no log: only the STATUS word it starts with, and why it failed in the adapter's own words
+        if report:
+            print("STATUS: %s" % report.group(1))
+        note_file = run_dir / "note.txt"
+        if rc and status not in ("CAPACITY", "PROFILE_OFF") and note_file.exists():
+            print(note_file.read_text(encoding="utf-8", errors="replace").strip())
+        print("Private run: the answer is not shown; do not read it into this session.")
+        print("\n-- files: %s (output)" % out_file)
+    else:
+        body = output if output.strip() else log_text
+        if len(body) > a.max_chars:
+            body = body[:a.max_chars] + "\n…[truncated, full text: %s]" % (out_file if output.strip() else log_file)
+        print(body.rstrip())
+        print("\n-- files: %s (output) · %s (log)" % (out_file, log_file))
     if provider == "codex" and not key_var:
         try:
             refresh_codex(cwd, force=True, prof=prof)   # the run just spent the Codex limits: read the freshest numbers

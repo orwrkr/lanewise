@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.54.0
+
+- **A `local` executor lane: models in Ollama or LM Studio on this machine**, at $0. One request with the prompt and
+  the text of the given files, one answer: no tools, no writes. For content that must not leave the machine, and for
+  simple text processing. Loopback addresses only; cloud models are refused; a model is loaded only if it fits in
+  memory. A server that is down is started for the run and stopped after it. Set the models in a profile:
+  `orch profile set local <name> --opt small=ollama:<id> --opt medium=lmstudio:<id>`; details: `orch guide local`.
+- **`orch local scan`** lists the backends, their installed models and whether each fits now.
+- **`orch run local --input PATH`** sends files with the prompt, and **`--private`** keeps the answer in the run's
+  folder: `orch` prints only the outcome, the STATUS word, token counts and the path of `output.md`.
+- Local runs show in `orch usage` as a kind of their own at $0, never added to paid totals.
+
 ## 0.53.0
 
 - **The Claude week that would expire is named.** When 20% of the week or more would be unused at its reset beyond the

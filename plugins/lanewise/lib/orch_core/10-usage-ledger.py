@@ -103,6 +103,9 @@ def read_usage(run_dir):
         clean["model"] = str(u["model"])
     if isinstance(u.get("models"), dict):
         clean["models"] = u["models"]
+    for k in ("reasoning_tokens", "duration_s", "tokens_per_second", "load_time_s"):     # a local run's extras
+        if isinstance(u.get(k), (int, float)):
+            clean[k] = u[k]
     return clean or None
 
 
@@ -285,7 +288,7 @@ def daily_run_row(rec):
         return None
     model = str(rec.get("model") or u.get("model") or "(mixed)")
     account = str(rec.get("label") or provider).lower()
-    paid_via = "api" if _api_billed_record(rec) else "subscription"
+    paid_via = "local" if rec.get("billing") == "local" else "api" if _api_billed_record(rec) else "subscription"
     counts = ledger_counts(u)
     counts["runs"] = 1
     cost = rec.get("cost_usd")

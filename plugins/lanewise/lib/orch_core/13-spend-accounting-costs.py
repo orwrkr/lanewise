@@ -348,7 +348,7 @@ def save_spend_limits(data):
 def _api_billed_record(rec):
     """True when a run record bills to an API key: its `billing` field, else the old-entry heuristic (deepseek)."""
     billing = rec.get("billing")
-    if billing in ("api", "subscription"):
+    if billing in ("api", "subscription", "local"):
         return billing == "api"
     return str(rec.get("provider") or "").lower() == "deepseek"
 
@@ -561,7 +561,7 @@ def first_spend_at(scope, where, since, records=None):
 def profile_api_scope(prof, provider, where=None):
     """The spend scope label for a run/launch on this profile, or None when it does not bill to an API key."""
     provider = (provider or "").lower()
-    if prof.name == "off":
+    if prof.name == "off" or provider == "local":
         return None
     if provider == "deepseek":
         return prof.label

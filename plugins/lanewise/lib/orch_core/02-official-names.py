@@ -4,7 +4,7 @@
 
 PROVIDER_NAMES = {
     "claude": "Claude", "claude-sdk": "Claude SDK", "codex": "Codex", "deepseek": "DeepSeek", "gemini": "Gemini",
-    "antigravity": "Antigravity",
+    "antigravity": "Antigravity", "local": "Local",
 }
 MODEL_NAMES = {
     "claude-fable-5-2": "Claude Fable 5.2", "claude-opus-5-6": "Claude Opus 5.6",

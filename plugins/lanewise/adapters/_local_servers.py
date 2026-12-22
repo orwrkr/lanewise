@@ -1,0 +1,683 @@
+# The model servers on this machine (Ollama, LM Studio), for Lanewise's `local` adapter.
+#
+# Not an adapter itself: orch ignores adapter names that start with "_". `local` imports it from its own directory, so
+# if you override `local` in the personal folder's adapters/, copy this file next to it.
+#
+# Everything here talks to loopback addresses only, through no proxy and following no redirect. A server is started
+# only when it is down, and only what was started here is stopped.
+import http.client
+import ipaddress
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlsplit
+
+OLLAMA_PORT = 11434
+LMSTUDIO_PORT = 1234
+START_WAIT = 60                     # seconds a server gets to answer after it was started
+CLI_TIMEOUT = 60                    # seconds an `lms` command gets
+GIB = 1024.0 ** 3
+BACKENDS = ("ollama", "lmstudio")
+BACKEND_NAMES = {"ollama": "Ollama", "lmstudio": "LM Studio"}
+
+
+class Unavailable(Exception):
+    """The lane cannot run now (no server, not enough memory, busy): exit 75, CAPACITY, no availability block."""
+
+
+class NotConfigured(Exception):
+    """No model is set for what was asked: exit 75, PROFILE_OFF, no availability block."""
+
+
+class Refused(Exception):
+    """What was asked is not allowed (a remote address, a cloud model, writing): exit 2."""
+
+
+class Failed(Exception):
+    """An ordinary error: exit 1."""
+
+
+class TimedOut(Exception):
+    """The run's time is up: exit 124."""
+
+
+class Down(Exception):
+    """Nothing answers at the address."""
+
+
+class ServerError(Exception):
+    """A server answered with an error. `detail` is its own text, which may repeat parts of the request."""
+
+    def __init__(self, status, path, detail=""):
+        Exception.__init__(self, "%s answered %s" % (path, status))
+        self.status, self.path, self.detail = status, path, detail
+
+
+# ───────── addresses and HTTP ─────────
+
+def is_loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback if ip.version == 4 else ip == ipaddress.ip_address("::1")
+
+
+def loopback_url(url, source, port, bind_all=False):
+    """`url` rebuilt as scheme://host:port from its checked parts, so nothing but those reaches urllib. Refused unless
+    the host is this machine. `bind_all`: the value is a server's bind address (OLLAMA_HOST), where 0.0.0.0, :: or no
+    host mean "every interface" and are reached through 127.0.0.1."""
+    text = str(url).strip()
+    if "://" not in text:
+        text = "http://" + text
+    try:
+        parts = urlsplit(text)
+        host, given_port = parts.hostname or "", parts.port
+    except ValueError:
+        raise Refused("%s is not a usable address: %s" % (source, url))
+    if bind_all and host in ("", "0.0.0.0", "::"):
+        host = "127.0.0.1"
+    if parts.scheme not in ("http", "https") or "@" in parts.netloc or "\\" in text or not is_loopback(host):
+        raise Refused("%s (%s) is not an address of this machine: the local lane talks to 127.x, ::1 or localhost only"
+                      % (source, url))
+    if host == "localhost":
+        host = "127.0.0.1"          # not through the hosts file
+    return "%s://%s:%d" % (parts.scheme, "[%s]" % host if ":" in host else host, given_port or port)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None                 # a 3xx stays an error: a redirect could lead to another host
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())     # never through a proxy
+
+
+def call(base, path, body=None, timeout=10):
+    """GET (no body) or POST JSON → the answer object."""
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"})
+    try:
+        with _OPENER.open(request, timeout=timeout) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as ex:
+        try:
+            detail = ex.read(2000).decode("utf-8", "replace")
+        except Exception:
+            detail = ""
+        raise ServerError(ex.code, path, detail)
+    except urllib.error.URLError as ex:
+        if isinstance(ex.reason, socket.timeout):
+            raise TimedOut("no answer from %s in %d s" % (path, timeout))
+        raise Down("nothing answers at %s" % base)
+    except socket.timeout:
+        raise TimedOut("no answer from %s in %d s" % (path, timeout))
+    except (OSError, http.client.HTTPException):
+        raise Down("the connection to %s broke" % base)
+    try:
+        out = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        out = None
+    if not isinstance(out, dict):
+        raise ServerError(200, path, "not a JSON object")
+    return out
+
+
+def _dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+def _dicts(v):
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def number(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+# ───────── programs ─────────
+
+def argv(binary):
+    return [sys.executable, binary] if binary.endswith(".py") else [binary]
+
+
+def _first_file(paths):
+    for path in paths:
+        if path and path.is_file():
+            return str(path)
+    return None
+
+
+def find_ollama():
+    """ORCH_OLLAMA_BIN, else `ollama` on PATH, else the standard install locations."""
+    found = os.environ.get("ORCH_OLLAMA_BIN") or shutil.which("ollama")
+    if found:
+        return found
+    if os.name == "nt":
+        places = [Path(os.environ[var]).joinpath(*rest) for var, rest in
+                  (("LOCALAPPDATA", ("Programs", "Ollama", "ollama.exe")), ("ProgramFiles", ("Ollama", "ollama.exe")))
+                  if os.environ.get(var)]
+    else:
+        places = [Path("/usr/local/bin/ollama"), Path("/usr/bin/ollama"), Path("/opt/homebrew/bin/ollama"),
+                  Path("/Applications/Ollama.app/Contents/Resources/ollama")]
+    return _first_file(places)
+
+
+def ollama_app_models():
+    """The model folder the Ollama desktop app gives its own server (its settings, "Model location"), or None. A server
+    started with `ollama serve` does not read the app's settings and would see the default folder, often empty. Read
+    only, best effort: the app's SQLite settings on Windows and macOS."""
+    import sqlite3
+    if os.name == "nt":
+        places = [Path(os.environ["LOCALAPPDATA"]) / "Ollama" / "db.sqlite"] if os.environ.get("LOCALAPPDATA") else []
+    else:
+        places = [Path.home() / "Library" / "Application Support" / "Ollama" / "db.sqlite"]
+    for db in places:
+        if not db.is_file():
+            continue
+        try:
+            con = sqlite3.connect("file:%s?mode=ro" % db.as_posix(), uri=True, timeout=1)
+            try:
+                row = con.execute("SELECT models FROM settings LIMIT 1").fetchone()
+            finally:
+                con.close()
+        except (sqlite3.Error, OSError):
+            continue
+        folder = str(row[0]).strip() if row and row[0] else ""
+        if folder and Path(folder).is_dir():
+            return folder
+    return None
+
+
+def find_lms():
+    """ORCH_LMS_BIN, else `lms` on PATH, else ~/.lmstudio/bin."""
+    return (os.environ.get("ORCH_LMS_BIN") or shutil.which("lms")
+            or _first_file([Path.home() / ".lmstudio" / "bin" / ("lms.exe" if os.name == "nt" else "lms")]))
+
+
+def run_cli(binary, args, timeout=CLI_TIMEOUT):
+    """(exit code or None, stdout, stderr). Through files, not pipes: a daemon the command leaves running would hold a
+    pipe open long after the command itself ended."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            rc = subprocess.run(argv(binary) + args, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                timeout=timeout).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            rc = None
+        texts = []
+        for f in (out, err):
+            f.seek(0)
+            texts.append(f.read().decode("utf-8", "replace"))
+    return rc, texts[0], texts[1]
+
+
+def cli_json(text):
+    """The JSON object in a command's output, or {}."""
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        return _dict(json.loads(text[start:end + 1])) if 0 <= start < end else {}
+    except ValueError:
+        return {}
+
+
+def _win_job(proc):
+    """Put a suspended process into a kill-on-close job object and resume it: its children go with it, and it goes
+    with this process (as orch does for adapters, lib/orch_core)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("Basic", Basic), ("Io", ctypes.c_ulonglong * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    handle = int(proc._handle)
+    job = None
+    try:
+        job = k32.CreateJobObjectW(None, None)
+        info = Extended()
+        info.Basic.LimitFlags = 0x2000                       # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not (job and k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info))
+                and k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(handle))):
+            job = None
+    except Exception:
+        job = None
+    finally:
+        ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(handle))
+    return job
+
+
+class ServerProcess(object):
+    """A server this run starts, with its process tree: a job object on Windows, a process group on POSIX. Its output
+    is dropped: a server's log may hold request content."""
+
+    def __init__(self, command, env):
+        nt = os.name == "nt"
+        detach = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x4} if nt else {"start_new_session": True}
+        self.proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, **detach)
+        self.job = _win_job(self.proc) if nt else None
+
+    def poll(self):
+        return self.proc.poll()
+
+    def stop(self):
+        try:
+            if os.name == "nt":
+                import ctypes
+                if not (self.job and ctypes.WinDLL("kernel32").TerminateJobObject(ctypes.c_void_p(self.job), 1)):
+                    subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=30)
+            else:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                try:
+                    self.proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
+                os.killpg(self.proc.pid, signal.SIGKILL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            self.proc.kill()
+            self.proc.wait(timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def wait_up(check, process=None, seconds=START_WAIT):
+    end = time.time() + seconds
+    while True:
+        if check():
+            return True
+        if time.time() >= end or (process is not None and process.poll() is not None):
+            return False
+        time.sleep(0.25)
+
+
+# ───────── the two backends ─────────
+
+class Backend(object):
+    name = ""
+    probe_path = ""
+
+    def __init__(self, url):
+        self.url = url
+        self.started = False
+
+    def up(self):
+        try:
+            call(self.url, self.probe_path, timeout=3)
+        except (Down, TimedOut):
+            return False
+        except ServerError:
+            return True             # something listens there; the next request says what is wrong
+        return True
+
+
+class Ollama(Backend):
+    name = "ollama"
+    probe_path = "/api/version"
+
+    def __init__(self, url=None):
+        if url:
+            url = loopback_url(url, "ollama_url", OLLAMA_PORT)
+        elif os.environ.get("OLLAMA_HOST"):
+            url = loopback_url(os.environ["OLLAMA_HOST"], "OLLAMA_HOST", OLLAMA_PORT, bind_all=True)
+        else:
+            url = "http://127.0.0.1:%d" % OLLAMA_PORT
+        Backend.__init__(self, url)
+        self.binary = find_ollama()
+        self.process = None
+        self.models_dir = os.environ.get("ORCH_LOCAL_OLLAMA_MODELS") or None    # profile ollama_models
+
+    def start(self):
+        if not self.binary:
+            raise Unavailable("Ollama is not running at %s and the ollama program was not found" % self.url)
+        env = dict(os.environ, OLLAMA_HOST=urlsplit(self.url).netloc, OLLAMA_NO_CLOUD="1")
+        env.pop("OLLAMA_DEBUG", None)       # debug logs can hold prompts
+        folder = self.models_dir or (None if env.get("OLLAMA_MODELS") else ollama_app_models())
+        if folder:
+            env["OLLAMA_MODELS"] = folder
+        try:
+            self.process = ServerProcess(argv(self.binary) + ["serve"], env)
+        except OSError as ex:
+            raise Unavailable("cannot start %s serve: %s" % (self.binary, ex))
+        self.started = True
+        if not wait_up(self.up, self.process):
+            code = self.process.poll()
+            self.stop()
+            raise Unavailable("ollama serve did not come up at %s (%s)" % (
+                self.url, "it ended with code %s" % code if code is not None else "no answer in %d s" % START_WAIT))
+
+    def stop(self):
+        if self.process is not None:
+            self.process.stop()
+            self.process = None
+
+    def loaded(self):
+        """{model name: context length, 0 when not reported}."""
+        out = {}
+        for m in _dicts(call(self.url, "/api/ps").get("models")):
+            for key in ("model", "name"):
+                if m.get(key):
+                    out[str(m[key])] = int(number(m.get("context_length")) or 0)
+        return out
+
+    def models(self):
+        loaded = self.loaded()
+        out = []
+        for m in _dicts(call(self.url, "/api/tags").get("models")):
+            name = str(m.get("model") or m.get("name") or "")
+            if not name:
+                continue
+            d = _dict(m.get("details"))
+            names = {name, str(m.get("name") or name)}
+            hit = [loaded[n] for n in names if n in loaded]
+            out.append({"id": name, "names": names, "size": number(m.get("size")),
+                        "params": d.get("parameter_size"), "quant": d.get("quantization_level"),
+                        "max_ctx": number(d.get("context_length")), "family": d.get("family"),
+                        "caps": m.get("capabilities") if isinstance(m.get("capabilities"), list) else None,
+                        "cloud": bool(m.get("remote_model") or m.get("remote_host")
+                                      or re.search(r"[:-]cloud$", name)),
+                        "loaded": bool(hit), "loaded_ctx": max(hit) if hit else 0, "instance": None})
+        return out
+
+    def find(self, model_id):
+        models = self.models()
+        for wanted in (model_id, model_id + ":latest"):
+            for m in models:
+                if wanted in m["names"]:
+                    return m
+        return None
+
+    def describe(self, model):
+        """Fill in what only /api/show says: capabilities, the maximum context, whether it is a cloud model."""
+        info = call(self.url, "/api/show", {"model": model["id"]}, timeout=30)
+        if info.get("remote_model") or info.get("remote_host"):
+            model["cloud"] = True
+        if isinstance(info.get("capabilities"), list):
+            model["caps"] = info["capabilities"]
+        for key, value in _dict(info.get("model_info")).items():
+            if str(key).endswith(".context_length") and number(value):
+                model["max_ctx"] = int(value)
+        d = _dict(info.get("details"))
+        model["params"] = model["params"] or d.get("parameter_size")
+        model["family"] = model["family"] or d.get("family")
+        return model
+
+    def unload(self, model_id, timeout):
+        call(self.url, "/api/chat", {"model": model_id, "messages": [], "keep_alive": 0}, timeout=timeout)
+
+
+class LMStudio(Backend):
+    name = "lmstudio"
+    probe_path = "/api/v1/models"
+
+    def __init__(self, url=None):
+        self.binary = find_lms()
+        self.daemon_was = self.daemon_status()     # before any other command, which might bring the daemon up
+        self.daemon_started = False
+        self.started_any = False
+        self.running_port = None
+        status = {}
+        if self.binary:
+            status = cli_json(run_cli(self.binary, ["server", "status", "--json", "--quiet"])[1])
+        port = status.get("port")
+        port = port if isinstance(port, int) and 0 < port < 65536 else None
+        if status.get("running") is True:
+            self.running_port = port or LMSTUDIO_PORT
+        url = loopback_url(url, "lmstudio_url", LMSTUDIO_PORT) if url else \
+            "http://127.0.0.1:%d" % (port or LMSTUDIO_PORT)
+        Backend.__init__(self, url)
+
+    def daemon_status(self):
+        """'running' | 'not-running' | None when unknown (no lms, or one without daemon commands)."""
+        if not self.binary:
+            return None
+        rc, out, _ = run_cli(self.binary, ["daemon", "status", "--json"])
+        status = cli_json(out).get("status")
+        return status if status in ("running", "not-running") else None
+
+    def start(self):
+        if not self.binary:
+            raise Unavailable("LM Studio's server is not running at %s and the lms program was not found" % self.url)
+        if self.running_port:       # it runs, but not where this run looks: not ours to start or stop
+            raise Unavailable("LM Studio's server runs on port %d and does not answer at %s (profile lmstudio_url)"
+                              % (self.running_port, self.url))
+        if self.daemon_was == "not-running":
+            self.daemon_started = run_cli(self.binary, ["daemon", "up"])[0] == 0
+        self.started_any = True        # even a failed start may have opened the app
+        rc, out, err = run_cli(self.binary, ["server", "start", "--port", str(urlsplit(self.url).port)])
+        self.started = rc == 0
+        if rc != 0 or not wait_up(self.up):
+            detail = " ".join((err or out).split())[:200]
+            self.stop()
+            raise Unavailable("`lms server start` did not bring up a server at %s%s" % (
+                self.url, " (%s)" % detail if detail else ""))
+
+    def stop(self):
+        if self.started:
+            run_cli(self.binary, ["server", "stop"], timeout=30)
+            self.started = False
+        if self.daemon_started or (self.started_any and self.daemon_was == "not-running"):
+            run_cli(self.binary, ["daemon", "down"], timeout=30)
+            self.daemon_started = False
+            self.close_app()
+        self.started_any = False
+
+    def close_app(self):
+        """Without a headless daemon `lms server start` opens LM Studio itself ({"status": "running", "pid": …,
+        "isDaemon": false}), and `lms daemon down` then refuses ("exit LM Studio to stop it"). It was not running
+        before this run started the server, so this run ends it, with its process tree."""
+        rc, out, _ = run_cli(self.binary, ["daemon", "status", "--json"])
+        state = cli_json(out)
+        pid = state.get("pid")
+        if state.get("status") != "running" or not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+            return
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=30)
+            else:
+                os.kill(pid, signal.SIGTERM)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def link_state(self):
+        """LM Link, which may serve a localhost request on another device: 'off' only when lms clearly says so, else
+        'on' or 'unknown'."""
+        if not self.binary:
+            return "unknown"
+        for args in (["link", "status", "--json"], ["link", "status"]):
+            rc, out, err = run_cli(self.binary, args)
+            if rc != 0:
+                continue
+            data = cli_json(out)
+            if data:
+                if isinstance(data.get("enabled"), bool):
+                    return "on" if data["enabled"] else "off"
+                word = str(data.get("status") or data.get("state") or "").lower().replace("_", " ").replace("-", " ")
+                if word in ("disabled", "off", "not enabled", "offline", "not running", "stopped"):
+                    return "off"        # LM Studio 0.4: {"status": "offline", "issues": ["notLoggedIn"], "peers": []}
+                return "on" if word in ("enabled", "on", "connected", "online") else "unknown"
+            text = (out + "\n" + err).lower()
+            if re.search(r"\blm ?link (?:is )?not running\b", text):
+                return "off"            # "LM Link not running because you are not logged in."
+            if re.search(r"(?<!not )(?<!not-)\b(enabled|connected)\b", text):
+                return "on"
+            off = re.search(r"^\s*(?:(?:lm ?link(?: status)?|status|state)\s*)?(?::|is)?\s*(disabled|off|not[ -]enabled)\b",
+                            text, re.M)
+            if off:
+                return "off"
+        return "unknown"
+
+    def models(self):
+        out = []
+        for m in _dicts(call(self.url, "/api/v1/models", timeout=30).get("models")):
+            key = str(m.get("key") or "")
+            if not key:
+                continue
+            caps = _dict(m.get("capabilities"))
+            instances = [(str(i["id"]), int(number(_dict(i.get("config")).get("context_length")) or 0))
+                         for i in _dicts(m.get("loaded_instances")) if i.get("id")]
+            best = max(instances, key=lambda i: i[1]) if instances else (None, 0)
+            reasoning = _dict(caps.get("reasoning"))
+            options = reasoning.get("allowed_options")
+            names = [n for n, on in (("tools", caps.get("trained_for_tool_use")), ("vision", caps.get("vision")),
+                                     ("thinking", reasoning)) if on]
+            out.append({"id": key, "names": {key}, "size": number(m.get("size_bytes")),
+                        "params": m.get("params_string"), "quant": _dict(m.get("quantization")).get("name"),
+                        "max_ctx": number(m.get("max_context_length")), "family": m.get("architecture"),
+                        "type": m.get("type"), "caps": names,
+                        "reasoning": [str(o) for o in options] if isinstance(options, list) else [],
+                        "cloud": False, "loaded": bool(instances), "loaded_ctx": best[1], "instance": best[0]})
+        return out
+
+    def find(self, model_id):
+        return next((m for m in self.models() if m["id"] == model_id), None)
+
+    def load(self, model_id, ctx, timeout):
+        return call(self.url, "/api/v1/models/load",
+                    {"model": model_id, "context_length": ctx, "echo_load_config": True}, timeout=timeout)
+
+    def unload(self, instance_id, timeout):
+        call(self.url, "/api/v1/models/unload", {"instance_id": instance_id}, timeout=timeout)
+
+
+def backend(name, url=None):
+    return Ollama(url) if name == "ollama" else LMStudio(url)
+
+
+# ───────── memory ─────────
+
+def params_billions(text):
+    """'8.0B' → 8.0, '567M' → 0.567, '8x7B' → 56.0; None when it cannot be read."""
+    m = re.match(r"\s*(?:(\d+)\s*x\s*)?(\d+(?:\.\d+)?)\s*([kmbt])", str(text or ""), re.I)
+    if not m:
+        return None
+    scale = {"k": 1e-6, "m": 1e-3, "b": 1.0, "t": 1e3}[m.group(3).lower()]
+    return int(m.group(1) or 1) * float(m.group(2)) * scale
+
+
+def need_gb(size_bytes, ctx, params):
+    """The memory a model takes: its weights and some overhead, plus the KV cache of the context."""
+    billions = params_billions(params)
+    per_1024 = 0.15 if billions is None else 0.1 if billions <= 14 else 0.2
+    return size_bytes * 1.15 / GIB + per_1024 * ctx / 1024.0
+
+
+def apple_silicon():
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def free_vram_gb():
+    tool = shutil.which("nvidia-smi")
+    if not tool or apple_silicon():
+        return 0.0
+    rc, out, _ = run_cli(tool, ["--query-gpu=memory.free", "--format=csv,noheader,nounits"], timeout=20)
+    if rc != 0:
+        return 0.0
+    return sum(int(line) for line in out.split() if line.isdigit()) / 1024.0
+
+
+def free_ram_bytes():
+    """Memory available to a new program, or None when it cannot be measured."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
+                    (n, ctypes.c_ulonglong) for n in (
+                        "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile", "ullTotalVirtual",
+                        "ullAvailVirtual", "ullAvailExtendedVirtual")]
+
+            status = Status()
+            status.dwLength = ctypes.sizeof(status)
+            ok = ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status))
+            return status.ullAvailPhys if ok else None
+        if sys.platform == "darwin":
+            rc, out, _ = run_cli("vm_stat", [], timeout=20)
+            page = re.search(r"page size of (\d+) bytes", out)
+            pages = [int(n) for n in re.findall(r"Pages (?:free|inactive|speculative|purgeable):\s+(\d+)", out)]
+            return int(page.group(1)) * sum(pages) if rc == 0 and page and pages else None
+        with open("/proc/meminfo", encoding="ascii", errors="replace") as f:
+            found = re.search(r"^MemAvailable:\s+(\d+) kB", f.read(), re.M)
+        return int(found.group(1)) * 1024 if found else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def free_memory(reserve_gb):
+    """(free VRAM, free RAM above the reserve) in GB; the second is None when RAM cannot be measured. In the self-test
+    (ORCH_TESTING) ORCH_LOCAL_FREE_GB stands for the measurement: 'RAM' or 'VRAM+RAM', the reserve already off."""
+    fake = os.environ.get("ORCH_LOCAL_FREE_GB") if os.environ.get("ORCH_TESTING") else None
+    if fake:
+        parts = [float(x) for x in fake.split("+")]
+        return (parts[0], parts[1]) if len(parts) > 1 else (0.0, parts[0])
+    ram = free_ram_bytes()
+    return free_vram_gb(), None if ram is None else max(0.0, ram / GIB - reserve_gb)
+
+
+def fit(need, vram, ram):
+    """'GPU' | 'GPU+RAM' | 'no'. On Apple silicon the GPU uses the RAM."""
+    ram = ram or 0.0
+    if need <= (ram if apple_silicon() else vram):
+        return "GPU"
+    return "GPU+RAM" if need <= vram + ram else "no"
+
+
+# ───────── one local run at a time ─────────
+
+class RunLock(object):
+    """An interprocess lock the OS releases when the process ends; taking it never waits."""
+
+    def __init__(self, path):
+        self.path, self.file = path, None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        f = self.path.open("a+b")
+        try:
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                f.write(b"\0")
+                f.flush()
+            f.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            raise Unavailable("another local run is in progress")
+        self.file = f
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()
+        return False

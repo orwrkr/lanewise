@@ -486,6 +486,8 @@ def describe_profile(prof, profs=None):
         if profs is not None and fallback_target(prof, profs) is None:
             part += " (no such profile: ignored)"
         parts.append(part)
+    if prof.provider == "local" and not (d.get("small") or d.get("medium")):
+        parts.append("no models set: unavailable (orch local scan)")
     if len(parts) == 1:
         parts.append("no limits")
     return " · ".join(parts)
@@ -517,7 +519,10 @@ def profile_lines(where, data=None, budget=True):
         if isinstance(configured, dict) and configured.get("rules"):
             lines.append("  %-12s rules of %s are not in force while it is exhausted" % ("", prof.fallback_from))
         if prof.data.get("rules"):
-            lines.append("  %-12s rules: %s" % ("", prof.data["rules"]))
+            # for the local lane, rules=yes is a switch of the adapter, not a requirement for the orchestrator
+            switch = provider == "local" and str(prof.data["rules"]).lower() in ("yes", "no")
+            lines.append("  %-12s %s: %s" % ("", "project rules sent to the model" if switch else "rules",
+                                             prof.data["rules"]))
     return lines
 
 

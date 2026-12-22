@@ -39,6 +39,8 @@ NETWORK_IMPORTERS = {
         "reads the provider's own account balance: GET https://api.deepseek.com/user/balance",
     "plugins/lanewise/lib/orch_core/23-telegram.py":
         "sends the user's own Telegram messages when they turned it on: POST https://api.telegram.org/bot<token>/…",
+    "plugins/lanewise/adapters/_local_servers.py":
+        "talks to the model servers on this machine (Ollama, LM Studio), loopback only, for the local lane",
 }
 
 # A URL literal in those files is a request unless it is listed here with a reason. Every other host must be named
@@ -112,6 +114,7 @@ INTERNAL_HOME_FILES = {
     ".session_budget.lock": "the lock around the per-session budget baselines",
     ".watch-spend.lock": "the lock around the watcher's spend figures",
     ".promotions.lock": "the lock around the recorded limit promotions",
+    ".local-run.lock": "held by the one local run at a time (and by orch local scan --start)",
     ".pycache": "compiled bytecode of lib/orch_core, as Python's own __pycache__",
     ".hook-python-<platform>": "the interpreter a hook or the launcher found, cached per platform",
     "session_tokens.json": "the old single-file session token cache, read only to migrate one session",

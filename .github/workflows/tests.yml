@@ -46,3 +46,5 @@ jobs:
           plugins/lanewise/adapters/claude
           plugins/lanewise/adapters/claude-sdk
           plugins/lanewise/adapters/_claude_headless.py
+          plugins/lanewise/adapters/local
+          plugins/lanewise/adapters/_local_servers.py

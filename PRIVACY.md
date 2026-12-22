@@ -62,6 +62,24 @@ and `orch migrate` moves it to the new name.
 - **Manual agents** (Antigravity and similar) receive nothing from the plugin. It writes task files into your
   project, and you hand them over yourself.
 
+## Local models
+
+`orch run local` and `orch local scan` talk to Ollama or LM Studio on your computer, through loopback addresses only
+(`127.0.0.1`, `::1`, `localhost`), and the plugin sends those runs to no one else. A run may start the server
+(`ollama serve` with cloud models turned off, `lms server start`) and stops what it started.
+
+- **What reaches your session.** The prompt, the file names and the label of a run are written by the session, so its
+  model provider has them. Without `--private` the answer is printed into the session too, and so reaches that
+  provider. With `--private` the session gets only the outcome, the STATUS word, token counts and the path of
+  `output.md`; the answer stays in the run's folder, and is in no usage log, status, digest or Telegram message.
+- **What the servers do themselves** is theirs, under their own terms, and the plugin does not control it:
+  - Ollama checks for updates, and serves cloud models through the same local address. The plugin refuses a cloud
+    model, and a server it starts has `OLLAMA_NO_CLOUD=1`. For a server you run yourself, set it there.
+  - LM Studio checks for updates, and **LM Link** can serve a request to `localhost` on another device of yours. A
+    private run goes on only when `lms link status` clearly says it is off; `lms link disable` turns it off.
+  - Turn update checks off in each program's settings where it offers that, or block it at your firewall.
+  - A server that was already running keeps whatever logs you set it to keep.
+
 What those providers do with the data is governed by their own privacy policies:
 
 - Anthropic (Claude, and Claude Code itself): [anthropic.com/legal/privacy](https://www.anthropic.com/legal/privacy)

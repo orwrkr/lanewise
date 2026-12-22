@@ -11,6 +11,7 @@ task down and decides who does each subtask, and at what effort:
 - **DeepSeek** — on an API key, as a full agent (headless Claude Code on DeepSeek's Anthropic-compatible API);
 - **Claude on your plan's API credits** — the Claude Agent SDK on the credits key, spent when the Claude week runs
   tight or the credits would expire unused;
+- **local models** (Ollama, LM Studio) — text processing at $0, and content that must not leave your machine;
 - **a pool of manual tasks** for Antigravity, Cursor and similar agents: you pick a task and paste one line.
 
 Routing follows a model registry (difficulty, cost, strengths, cross-review between model families), subscription

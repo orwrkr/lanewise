@@ -129,8 +129,10 @@ def price_entry(model, provider):
     default = prices.get("default")
     m = str(model or "").lower().split("[")[0].strip()
     provider = price_source(provider)
+    if provider == "local":                       # this machine's own models cost nothing, not the default rate
+        return None
     entry = None
-    if provider == "claude":                      # the adapter reports aliases or ids like claude-sonnet-5-6-…
+    if provider == "claude":                     # the adapter reports aliases or ids like claude-sonnet-5-6-…
         # an entry of this very model (claude-fable-5-1, also with a suffix) wins over its family's current price
         own = [k for k in rates if k.startswith("claude-") and m.startswith(k) and (m == k or m[len(k)] in "-_.")]
         if own:

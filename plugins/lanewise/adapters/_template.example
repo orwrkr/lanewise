@@ -14,6 +14,9 @@
 #                          not read itself; empty — no rules. Pass it along with the role
 #         The orchestrator's session id is not passed on: orch itself links the run to the session in the usage log
 #         ORCH_ALLOW     — extra permissions from the orchestrator, one rule per line (if the channel understands them)
+#         ORCH_TIMEOUT   — seconds after which orch kills the run (empty: none), for the adapter's own deadlines
+#         ORCH_INPUTS, ORCH_PRIVATE — only with `# orch-inputs: yes`: the files of `orch run --input` as a JSON list
+#                          of absolute paths; "1" for a private run (keep the answer and the inputs out of the log)
 #         ORCH_WORKER    — run id; while it is set, orch will not let the executor delegate further
 #         ORCH_PROFILE   — name of the active profile (orch profile …); empty — the built-in profile, no limits.
 #                          orch has already fitted model, effort and mode to the profile's limits; an adapter
@@ -39,6 +42,9 @@
 #                                      for an adapter whose default is a login (codex, claude), a stray NAME1= line in
 #                                      secrets.env must not switch it to API billing
 #   # orch-limit-detect: exit-code   — do not scan the log for limits, trust only the exit code
+#   # orch-inputs: yes               — the adapter takes input files (ORCH_INPUTS above; example: adapters/local)
+#   # orch-billing: local            — its runs cost nothing and are summed with no paid kind
+#   quota_kind "config" with exit 75: the executor is not set up (PROFILE_OFF, no availability block)
 #   # orch-context-native: AGENTS.md — rule files the agent reads itself: they are left out of ORCH_CONTEXT_FILE
 #   # orch-profile-env: home=SOME_HOME region=SOME_REGION
 #                                    — profile fields the adapter receives as environment variables

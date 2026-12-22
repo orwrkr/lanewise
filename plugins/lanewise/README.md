@@ -5,6 +5,7 @@ Claude Code stays in charge: it breaks the task down and decides on its own who 
 - **Claude subagents** — Haiku, Sonnet, Opus, Fable at different effort levels;
 - **Codex CLI** — on a ChatGPT subscription or an API key, automatically, in the background;
 - **DeepSeek** — with an API key (paid from your balance), automatically, in the background, with the same tools Claude has;
+- **local models** — Ollama or LM Studio on this machine, at $0: simple text processing, and content that must not leave the machine; no tools, no writes (see [Local models](#local-models-ollama-lm-studio));
 - **the manual task pool** — you pick a task yourself and hand it to Antigravity (or Cursor, etc.) with a single pasted line.
 
 It takes into account subscription limits and balance (which you report in plain words or which executors report themselves), your availability and the project's executor profiles, and it caps API-billed spend with a **spend limit** (`orch spend`, default $10 — a manual counter for prepaid keys, a monthly budget otherwise) so DeepSeek or a key profile cannot run up the bill. It keeps the manual channel off the critical path so you don't become the bottleneck, and for every session it keeps a log: which model did what and how many tokens it spent.
@@ -96,6 +97,16 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
   - Claude: headless Claude Code on your own Claude login or API key → Anthropic;
   - Claude SDK: the official Claude Agent SDK on the API key of a `claude-sdk` profile → Anthropic (`https://api.anthropic.com`), with no Claude login;
   - `orch launch deepseek`: an interactive Claude Code session whose every model request goes to DeepSeek.
+- **The local lane** (`orch run local`, `orch local scan`) talks only to model servers on this machine: Ollama
+  (`http://127.0.0.1:11434`, or `OLLAMA_HOST`) and LM Studio (`http://127.0.0.1:1234`, or the port `lms server status`
+  reports). Only loopback addresses are accepted (127.x, `::1`, `localhost`), through no proxy and following no
+  redirect. It sends the prompt and the text of the `--input` files; the project rules only with `rules=yes`.
+  - A run may start a server that is down (`ollama serve` with `OLLAMA_NO_CLOUD=1`; `lms server start`, with
+    `lms daemon up` if the daemon is down) and stops what it started. `orch local scan` does so only with `--start`.
+  - `orch status` and hooks start nothing and ask no server; `orch doctor` only looks for the `ollama` and `lms`
+    programs.
+  - What the two programs do on the network themselves (update checks, LM Link) is theirs: see
+    [PRIVACY.md](../../PRIVACY.md#local-models).
 - **Claude subagents** (`orch-*`) run inside your session, like any Claude Code subagent.
 - **Manual agents** (Antigravity and similar) are never started or driven: Lanewise writes task files and reads the results.
 - **Keys** live in `~/.lanewise/secrets.env`, a project's own `<project>/.lanewise/secrets.env`, or the environment. Each reaches only the adapter that declares it (`# orch-secrets: …`), and `orch key` hands a Claude API-key profile's key to Claude Code as its `apiKeyHelper`. They are not plugin options (`userConfig`), which Claude Code keeps in secure storage. Claude Code passes those values to hooks and MCP servers but not to commands run through the Bash tool, and that is how `orch run` starts. Exporting a key into the session instead would hand it to every command the session runs.
@@ -198,6 +209,31 @@ limit check of `orch run` still uses `orch`'s own counter).
 
 The SDK needs Python 3.10 or newer and packages of its own, so it lives in its own virtual environment; `orch` and the
 adapter stay standard-library Python 3.8, and only `adapters/_agent_sdk_runner.py` runs in that environment.
+
+### Local models (Ollama, LM Studio)
+
+`adapters/local` runs a model installed in Ollama or LM Studio on this machine. It is for two kinds of work: content
+that must not leave the machine, and simple text processing (difficulty 2 or lower) that should cost nothing. It is not
+an agent: one request with the prompt and the text of the given files, one answer. It has no tools and writes no files.
+
+```bash
+orch local scan                 # backends, installed models, whether each fits in memory now (--start, --json)
+orch profile set local box --opt small=ollama:<id> --opt medium=lmstudio:<id>
+orch profile use local box --default
+orch run local --model small --effort low --mode analysis --input notes.log --task "summary" "Summarize the errors."
+```
+
+- Without `small` or `medium` in the profile the lane is unavailable.
+- `--input PATH` (repeatable, globs allowed) names the files sent with the prompt. An input that does not fit the
+  context ends the run with the numbers; nothing is truncated.
+- `--private`: `orch` prints only the outcome, the STATUS word, the token counts and the path of `output.md`, and the
+  answer goes into no log, message or summary. Cloud models are refused, and on LM Studio the run goes on only when
+  `lms link status` clearly says LM Link is off. Without `--private` the answer is printed into your session, like
+  any executor's, and so reaches the session's model provider.
+- A model is loaded only if it fits in free VRAM and RAM above a reserve; one local run at a time. A run that cannot
+  happen now exits 75 (`CAPACITY` or `PROFILE_OFF`) without blocking the lane.
+
+Profile fields, the memory rule and the servers: `orch guide local`.
 
 ## Usage
 
@@ -439,6 +475,7 @@ Project rules are private requirements for the orchestrator, independent of prof
 | `key` | name of the variable holding the API key (from the environment or `secrets.env`); the adapter receives its value as `DEEPSEEK_API_KEY` (`ANTHROPIC_API_KEY` for `claude`, `CODEX_API_KEY` for `codex`) | `orch` |
 | `home`, `codex_profile` | Codex account (`CODEX_HOME`) and the `codex --profile` settings layer; for `claude`, its config directory (`CLAUDE_CONFIG_DIR`) | `orch` |
 | `fast_model`, `base_url` | DeepSeek: model for light background calls, endpoint | `orch` |
+| `small`, `medium`, `max_ctx`, `max_output`, `ram_reserve_gb`, `ollama_url`, `lmstudio_url`, `ollama_models`, `rules` | `local` only, set with `--opt`: the two models (`ollama:<id>` or `lmstudio:<id>`), context and answer limits, RAM left free, loopback server addresses, the Ollama model folder, whether the project rules are sent. See `orch guide local` | `orch` |
 | `credits`, `cycle_day` | `claude-sdk`: a Claude plan's monthly API credits in USD and the day of the month they renew (at 00:00 UTC); the spend counter follows that period, and the key is refused for Claude Code | `orch` |
 | `off` (instead of a profile) | the executor is not started: `orch run` / `orch handoff new` → `PROFILE_OFF`, exit 75 (`--force` doesn't help) | `orch` |
 | `models` | allowed models, the first one is the default; for Antigravity, model keys (`gemini-4-argon`) | `orch` |
@@ -512,6 +549,7 @@ Session 3f9a1c2e · “Config parser” · 29.10 12:01–16:40
 - **Claude: main thread and subagents** — taken straight from the Claude Code session transcript: the model, effort and tokens of every response. For a subagent, its type and the task `description` are shown.
 - **Codex, DeepSeek and the Claude executor** — every `orch run` writes to `~/.lanewise/usage.jsonl` the model, the task (`--task` or the first line of the prompt), the status, the time and the tokens reported by the adapter. A run killed together with `orch run` is logged as `KILLED` with the usage it had reached.
 - **A DeepSeek-led session** shows `lead: deepseek…` in its header and DeepSeek model ids for the main thread and subagents.
+- **Local runs** are a kind of their own at $0, never added to subscription or API-billed totals.
 - **Manual agents** don't report tokens. For them you see who did the work (the `AGENT:` line from RESULT.md), with which model and how long it took.
 
 There are other modes too: `orch usage --list` shows the project's recent sessions, `--session <id>` a specific one, `--json` gives output for your own reports. Usage is collected per Claude Code session, so from a terminal pick one with `--list` and `--session <id>`; `--session none` shows the records made outside a session (a manual task closed from a terminal, an `orch run` outside one). The project is the main working tree of a git repository: the sessions and runs in its linked worktrees (`git worktree add`, `orch worktree`, `orch run --cd <worktree>`) count toward it, in `--list` and `--daily` alike, so a report from the repository or any of its worktrees covers them all; a folder outside any repository (even one that holds the repository) and a separate clone are projects of their own, which `--all-projects` lists; `--daily --under <folder>` sums every project in one folder. Claude Code deletes old transcripts over time, so the SessionEnd hook saves the session's numbers to the log when the session ends. To disable the log and the daily totals below, set `ORCH_USAGE_LOG=0`.
@@ -649,7 +687,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 
 ## New executors (CLI / API / MCP)
 
-- **CLI or API:** copy `adapters/_template.example` to `~/.lanewise/adapters/<name>` and add the provider with its slots to the registry. An adapter can be bash or Python: `orch` runs a Python adapter with its own interpreter, which is simpler on Windows. Invocation: `orch run <name> --model … --effort … --mode analysis|write [--allow …]`. The adapter contract is described in the template: environment variables, exit codes, `usage.json` with tokens, and the `orch-secrets`, `orch-limit-detect`, `orch-context-native` and `orch-profile-env` directives. Examples: `adapters/codex` is a CLI with its own agent loop, `adapters/deepseek` is an API without one (any Anthropic-compatible endpoint will do), `adapters/claude` is headless Claude Code on your own login; the last two share `adapters/_claude_headless.py`. An adapter that declares `# orch-launch: env` can also lead a session (`orch launch <name>`).
+- **CLI or API:** copy `adapters/_template.example` to `~/.lanewise/adapters/<name>` and add the provider with its slots to the registry. An adapter can be bash or Python: `orch` runs a Python adapter with its own interpreter, which is simpler on Windows. Invocation: `orch run <name> --model … --effort … --mode analysis|write [--allow …]`. The adapter contract is described in the template: environment variables, exit codes, `usage.json` with tokens, and the `orch-secrets`, `orch-limit-detect`, `orch-context-native`, `orch-profile-env`, `orch-inputs` and `orch-billing` directives. Examples: `adapters/codex` is a CLI with its own agent loop, `adapters/deepseek` is an API without one (any Anthropic-compatible endpoint will do), `adapters/claude` is headless Claude Code on your own login; the last two share `adapters/_claude_headless.py`. An adapter that declares `# orch-launch: env` can also lead a session (`orch launch <name>`).
 - **A manual agent** (Cursor, Windsurf, Jules…) needs no adapter: the same pool, `orch handoff take <id> --agent cursor`. Its profile and quota are tracked under its own name.
 - **MCP:** add the server to Claude Code and describe the provider in the registry with `lane: mcp`. You keep track of such a provider's quota with `orch quota`.
 

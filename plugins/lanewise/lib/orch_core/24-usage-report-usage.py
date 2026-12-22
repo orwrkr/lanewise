@@ -346,6 +346,8 @@ def print_session(info, ext):
         print("  Claude Code estimates the session at $%.2f at API prices (notional on a subscription)." % info["cost_usd"])
     if any(r["who"].endswith("(manual)") for r in rows):
         print("  Manual executors do not report tokens: for them the agent, model and time are shown.")
+    if any(r.get("billing") == "local" for r in ext):
+        print("  Local runs are on this machine: $0, no part of any subscription or balance.")
 
 
 def usage_json_item(info, ext):
@@ -427,15 +429,23 @@ def daily_group_row(label, totals):
                         daily_usd(totals["cost_usd"]))
 
 
+def daily_paid(leaves):
+    """The leaves that sum into one total: all but the local runs, which are a kind of their own at $0 and are never
+    summed with paid ones (alone, they are their own total)."""
+    return [r for r in leaves if r["paid_via"] != "local"] or list(leaves)
+
+
 def daily_table(groups, totals=None):
     lines = [DAILY_ROW % ("what", "runs", "input", "cache read", "cache write", "output", "est. cost")]
-    for g in groups:
+    local = [g for g in groups if all(c["paid_via"] == "local" for c in g["rows"])]
+    paid = [g for g in groups if g not in local]
+    for g in paid + local:
         lines.append(daily_group_row(g["name"], g["totals"]))
         for c in g["rows"]:
             lines.append(daily_group_row("  %s · %s" % (display_name(c["model"]) or c["model"],
                                                         scope_name(c["account"])), c["totals"]))
-    if totals and len(groups) > 1:
-        lines.append(daily_group_row("total", totals))
+    if totals and len(paid) > 1:
+        lines.append(daily_group_row("total (local runs apart)" if local else "total", totals))
     return lines
 
 
@@ -882,13 +892,13 @@ def daily_groups_json(groups):
 def daily_projects(leaves):
     groups = {}
     for r in leaves:
-        groups.setdefault(r["project"], []).append(r)
+        groups.setdefault((r["project"], r["paid_via"] == "local"), []).append(r)
     out = []
-    for project, items in groups.items():
+    for (project, local), items in groups.items():
         t = daily_totals(items)
-        out.append({"project": project, "runs": t["runs"], "sessions": t["sessions"], "input": t["input"],
-                    "cache_read": t["cache_read"], "cache_write": t["cache_write"], "output": t["output"],
-                    "cost_usd": t["cost_usd"]})
+        out.append(dict({"project": project, "runs": t["runs"], "sessions": t["sessions"], "input": t["input"],
+                         "cache_read": t["cache_read"], "cache_write": t["cache_write"], "output": t["output"],
+                         "cost_usd": t["cost_usd"]}, **({"local": True} if local else {})))
     out.sort(key=lambda p: (-(p["input"] + p["cache_read"] + p["output"]), p["project"]))
     return out
 
@@ -1021,9 +1031,9 @@ def cmd_usage_daily(a):
     providers = getattr(a, "provider", None) or []
     models = getattr(a, "model", None) or []
     chosen = [r for r in leaves if daily_match(r, providers, models, accounts)]
-    totals = daily_totals(chosen)
+    totals = daily_totals(daily_paid(chosen))
     groups = daily_groups(chosen)
-    projects = daily_projects(chosen)
+    projects = daily_projects(chosen)          # local runs as rows of their own
     balances = daily_balances(store, days)
     subs = daily_subscriptions(store, days, every, project, all_projects)
     filters = {"provider": list(providers), "model": list(models), "key": list(getattr(a, "key", None) or []),
@@ -1078,7 +1088,8 @@ def cmd_usage_daily(a):
         for p in projects:
             t = {"runs": p["runs"], "sessions": p["sessions"], "input": p["input"], "cache_read": p["cache_read"],
                  "cache_write": p["cache_write"], "output": p["output"], "cost_usd": p["cost_usd"]}
-            print(daily_group_row(daily_project_label(p["project"], folder, 48), t))
+            label = daily_project_label(p["project"], folder, 40 if p.get("local") else 48)
+            print(daily_group_row(label + (" (local)" if p.get("local") else ""), t))
     if act is not None:
         print()
         for line in daily_activity_lines(act, folder, all_projects):

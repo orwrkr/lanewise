@@ -32,6 +32,9 @@ def cmd_status(a):
     if spend:
         lines.append(spend)
     lines += balance_status_lines(project_dir())
+    local = quietly(local_status_line, project_dir())
+    if local:
+        lines.append(local)
     if data["entries"]:
         lines.append("Availability restrictions:")
         lines += ["  " + describe_entry(k, e) for k, e in sorted(data["entries"].items())]
@@ -149,6 +152,10 @@ def cmd_doctor(a):
         ("claude-agent-sdk %s · Python %s" % (sdk[1], sdk[0])) if sdk else
         ("%s does not load claude-agent-sdk: orch agent-sdk install" % AGENT_SDK_VENV) if made else
         "optional, for a Claude plan's API credits: orch agent-sdk install", optional=not made)
+    found = local_binaries()                         # the local lane's servers: found or not, never started or asked
+    for key, name, info in (("ollama", "Ollama (local lane)", "optional: a model on this machine (orch guide local)"),
+                            ("lmstudio", "LM Studio lms (local)", "optional: LM Studio's command (orch guide local)")):
+        row(name, bool(found.get(key)), found.get(key) or info, optional=True)
     if os.environ.get("ORCH_LEAD"):
         row("lead", True, "%s · %s %s" % (scope_name(os.environ["ORCH_LEAD"]),
                                           display_name(os.environ.get("ORCH_LEAD_MODEL")) or "?", lead_via_text()))

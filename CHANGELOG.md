@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.53.0
+
+- **The Claude week that would expire is named.** When 20% of the week or more would be unused at its reset beyond the
+  week reserve, the subscription line says `week ≈35% would expire unused at the reset (Wed 06:00)` (`claude` profile:
+  `--opt week_surplus=N|off`). The 5-hour window still decides the mode.
+- **A week and plan credits that would both expire are weighed against each other.** `orch status`, the session start and
+  the Telegram status add which to spend first: the unused share of the week at the API-rate value of one of its points
+  (this machine's Claude use over the last 7 days, per week point consumed) against the credits' dollars that would
+  expire; without that value, the unused shares of the two. A `💡` event says so when it appears or changes side.
+
 ## 0.52.0
 
 - **`orch registry update` keeps a personal or project registry copy current.** It merges what the built-in registry

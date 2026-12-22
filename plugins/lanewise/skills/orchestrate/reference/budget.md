@@ -60,6 +60,35 @@ the last 15 minutes, running `orch run claude` executors; sessions led by anothe
 thresholds. A Claude-led session that is waiting for an `orch run` it started (any provider) stays in that count while
 the run lasts, although it sends no hook events meanwhile; a run from a session orch has not seen creates no entry.
 
+## The week that would expire
+
+The week has a surplus signal of its own. At the week's projection above, `100 − week reserve − projected` is the
+share that would be unused at its reset; from the `claude` profile's `week_surplus` up (default 20, `off` disables it)
+the subscription line adds `week ≈35% would expire unused at the reset (Wed 06:00)`. It needs a projection (not the
+thin first day) and a weekly measurement no older than 20 minutes. It changes no mode: the 5-hour window still decides
+SURPLUS and TIGHT, and its cap still binds.
+
+**Against plan credits.** When the week would expire and the plan credits say `SURPLUS` (below), both are about to be
+lost, and `orch status` (so the session start and the Telegram status too) adds one line naming the bigger loss:
+
+`Both would expire unused: the Claude week ≈$120 (35% of the week), the plan credits ≈$40 — spend the Claude week
+first: give Claude work to Claude subagents before orch run claude-sdk.`
+
+or `… — spend the plan credits first: give Claude work to orch run claude-sdk (it does not use the week).` Follow it.
+A `💡` event says the same when it appears or changes side.
+
+- **The week's loss** is its unused share × the **value of a week point**: the Claude subscription's use at API rates,
+  as `orch usage --daily` estimates it (API-key use left out), divided by the week points consumed over the same days,
+  counted as work (a promotion's factor taken out). The days are the last 7 (from the first whole day of the samples,
+  when they begin later), else the current week; under 10 points or with no estimate there is no value. It is estimated
+  at most once an hour, and never by the status line. It sees only this machine's use, while the points are the whole
+  account's: with other devices it comes out low.
+- **The credits' loss** is the dollars that would expire.
+- **Without a value per point** the shares are compared: the week's unused share against the expiring credits as a
+  share of the credits left, and the line says so.
+
+The dollars of the week are an API-rate equivalent and those of the credits are credits: compared, never added.
+
 ## The orchestrator's own limits
 
 The budget mode decides where work goes; this watcher decides whether the orchestrator is about to lose its own
@@ -199,7 +228,8 @@ it doesn't.
 
 ## Settings (profile `claude`)
 
-`orch profile set claude <name> --opt reserve=25 --opt week_reserve=15 --opt surplus=40` (or `surplus=off`), then
+`orch profile set claude <name> --opt reserve=25 --opt week_reserve=15 --opt surplus=40 --opt week_surplus=30` (or
+`surplus=off`, `week_surplus=off`), then
 `orch profile use claude <name>` for a project or `--default`. "Keep more for my other sessions" → raise `reserve`.
 With the `claude` profile `off` there is no surplus mode (Claude is not used at all).
 
@@ -216,7 +246,8 @@ types in the Console's figure, and the line then reads `$91.02 of $100 left (Con
 since)`. The states:
 
 - `SURPLUS` — within the period's last 7 days, at least $1 would expire: spend them now, Claude work first
-  (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions and other keys.
+  (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions and other keys — unless the Claude week
+  would expire too and is the bigger loss (The week that would expire).
 - `TIGHT` — at this pace they run out before the period ends: use them only while Claude is `TIGHT`.
 - neither (`keep them for a TIGHT Claude week`) — use them only while Claude is `TIGHT`; then they come before Codex
   and DeepSeek, and the Claude `TIGHT` advice names them.

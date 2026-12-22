@@ -58,8 +58,9 @@ steps wait on it), the **files** it changes, **dependencies**. With ≥ 3 subtas
    with a key): what stays unused at a reset is lost, a balance is money. A subscription that is `TIGHT` or `low` goes
    after them. **Plan credits** (`Claude plan credits:` in `orch status`; slots `claude-sdk/*`) are used only while
    Claude is `TIGHT` — then first for Claude work — or while they say `SURPLUS` (they would expire unused); else skip
-   them. `prefer for:` and required cross-review outrank this order. Then the **cheapest slot that can handle
-   the difficulty**; on a tie — the pool less loaded in this session.
+   them; `Both would expire unused` in `orch status` — spend the side it names first. `prefer for:` and required
+   cross-review outrank this order. Then the **cheapest slot that can handle the difficulty**; on a tie — the pool
+   less loaded in this session.
 4. Effort — the minimum sufficient: 1 → low, 2 → low/medium, 3 → medium/high, 4 → high, 5 → xhigh/max or the main
    thread. Go higher only after a failure or when a mistake is costly (security, data, migrations).
 5. **Cross-review** significant code with a different family: Claude · OpenAI (Codex) · DeepSeek (`review_of_*` in

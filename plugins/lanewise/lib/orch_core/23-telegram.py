@@ -521,7 +521,8 @@ def telegram_claude_line(where):
 
 def telegram_status_text(where, sid=None, transcript=None):
     """The Claude line, the pause, the Codex line, this session's tokens and the spend, as the status line shows them,
-    and under a subscription's line its limit promotions in words, as `orch status` gives them."""
+    and under a subscription's line its limit promotions in words, as `orch status` gives them; last, which to spend
+    first when both the Claude week and the plan credits would expire."""
     def offers(provider, line):
         text = quietly(promo_text, provider) if line else None
         return "%s offer: %s" % (display_name(provider), text) if text else None
@@ -530,6 +531,7 @@ def telegram_status_text(where, sid=None, transcript=None):
     claude, codex = quietly(telegram_claude_line, where), quietly(codex_status_part, where)
     parts = [claude, offers("claude", claude), quietly(watch_pause_line, sid), codex, offers("codex", codex),
              quietly(session_status_part, sid, transcript, where, spend)]
+    parts += quietly(both_surplus_lines, where) or []
     return "\n".join(p for p in parts if p) or "no status data yet"
 
 

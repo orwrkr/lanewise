@@ -254,6 +254,56 @@ def credits_status_lines(where):
     return out
 
 
+def both_surplus(where):
+    """(side, line) when the Claude week and a plan's API credits would both expire unused: `week` or `credits`, the
+    one with more to lose and so to spend first; else None. The week's loss is its unused share at the API-rate value
+    of a point (week_point_value), the credits' is dollars; without a value per point the unused share of the week is
+    compared with the expiring share of the credits left. The two are only compared, never added."""
+    if profile_key("claude", where, follow=False):
+        return None
+    snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
+    week = week_unused(snap, budget_settings(where))
+    if not week:
+        return None
+    records, expire, left = None, 0.0, 0.0
+    for scope in credit_scopes(where):
+        try:
+            if records is None:
+                records, _ = spend_cache_update()
+            f = credits_forecast(scope, where, records)
+        except Exception:
+            continue
+        if f["state"] == "surplus":
+            expire += cents_down(f["expire"])
+            left += f["left"]
+    if expire <= 0 or left <= 0:
+        return None
+    unused, value = week[0], week_point_value(snap)
+    if value:
+        worth = unused * value
+        side = "week" if worth >= expire else "credits"
+        figures = "the Claude week ≈$%.0f (%d%% of the week), the plan credits ≈$%.0f" % (worth, pct(unused), expire)
+    else:
+        share = 100.0 * expire / left
+        side = "week" if unused >= share else "credits"
+        figures = ("the Claude week ≈%d%% of the week, the plan credits ≈$%.0f (%d%% of the credits left; no value "
+                   "per week point, so the shares are compared)" % (pct(unused), expire, pct(share)))
+    if side == "week":
+        claude = "orch run claude" if os.environ.get("ORCH_LEAD") else "Claude subagents"
+        advice = "spend the Claude week first: give Claude work to %s before orch run claude-sdk" % claude
+        if claude_budget(where)[0] == "tight":       # the week has room, so it is the 5-hour window: its cap binds
+            advice += " (once the 5-hour window is no longer TIGHT)"
+    else:
+        advice = "spend the plan credits first: give Claude work to orch run claude-sdk (it does not use the week)"
+    return side, "Both would expire unused: %s — %s." % (figures, advice)
+
+
+def both_surplus_lines(where):
+    """The comparison of both_surplus for orch status and the Telegram status: one line, or none."""
+    both = both_surplus(where)
+    return [both[1]] if both else []
+
+
 def credits_available(where):
     """True when a plan-credit scope active in the directory still has credits and is not blocked."""
     try:

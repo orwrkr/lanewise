@@ -9,6 +9,8 @@
 # SURPLUS — the window would expire with a lot left beyond the reserve (shared between the active sessions);
 # TIGHT — it would reach the reserve before the reset. A five-hour projection (either mode) needs at least
 # PROJECTION_MIN_ELAPSED minutes of the window behind it; a used share that has reached the reserve needs none.
+# The week has no mode of its own for a surplus: the line only says that week_surplus % or more of it would expire
+# unused (week_unused). When a plan's API credits would expire too, the two are compared (both_surplus).
 # A session that wakes up after a quiet spell reports its own old figures. The windows of one reading come from one
 # response, and the 5-hour window says how old it is (reading_order): a reading whose 5-hour window is older than the
 # stored one (an earlier window not yet passed, or a lower share of the same one) is dropped whole. One whose 5-hour
@@ -24,7 +26,9 @@
 
 USAGE_SNAPSHOT = ORCH_HOME / "claude_usage.json"
 SESSIONS_FILE = ORCH_HOME / "sessions.json"
-BUDGET_DEFAULTS = {"surplus": 30, "reserve": 10, "week_reserve": 10}    # % — profile claude: --opt surplus=N|off, …
+BUDGET_DEFAULTS = {"surplus": 30, "week_surplus": 20, "reserve": 10, "week_reserve": 10}  # % — claude: --opt …=N|off
+WEEK_VALUE_MIN_POINTS = 10       # week points a span needs before the value of a point says anything
+WEEK_VALUE_CACHE_SECONDS = 3600  # the value per point is estimated at most this often
 PACE_MIN_ELAPSED = 30      # minutes into a week before its average pace is trusted
 PROJECTION_MIN_ELAPSED = 60    # minutes of a five-hour window that must have passed before a projection counts
 RECENT_PACE = (30, 60)     # the recent pace: the oldest sample 30–60 minutes back
@@ -313,7 +317,7 @@ def window_projection(snap, name, hours):
     return max(used, projected_at_reset(used, reset, rate, measured, "claude"))
 
 
-def week_recent_pace(history, used, reset, measured, provider=None):
+def week_recent_pace(history, used, reset, measured, provider=None, since=None):
     """(%/min, minutes back, minutes counted) over the last 168 hours up to the measurement, across resets, or None
     while under 6 hours can be counted. What was spent before a reset says as much about the days ahead as what came
     after it, so the first days of a week are projected from the week before. Each window counts its rise: from the
@@ -322,10 +326,11 @@ def week_recent_pace(history, used, reset, measured, provider=None):
     is not idle time). A lower share within one window is a limit reset: it adds nothing, and the rise counts on from
     it. The hours a window stood at 100% until its reset, or until a limit reset, are left out: nothing could be
     spent, which says nothing about the pace. Each rise counts as work (promo_work) over the time since the sample
-    before it, or since the window's start. Malformed entries are skipped, never fatal."""
+    before it, or since the window's start. Malformed entries are skipped, never fatal. `since` counts from that time
+    instead of 168 hours back."""
     if reset is None or measured is None:
         return None
-    lo = measured - dt.timedelta(hours=WEEK_PACE_MAX_AGE)
+    lo = since if since is not None else measured - dt.timedelta(hours=WEEK_PACE_MAX_AGE)
     older, samples = None, []
     for h in history or []:
         if not (isinstance(h, list) and len(h) == 3):
@@ -476,6 +481,98 @@ def week_reserve_text(reserve, effective):
     return "%d%% (%d%% at the start of the week)" % (pct(effective), pct(reserve))
 
 
+def week_unused(snap, cfg):
+    """(share %, reset) of the week that would expire unused beyond the week reserve at its reset, when that is
+    week_surplus or more; else None, as with week_surplus off, a thin estimate or a stale measurement."""
+    week, threshold = usage_window(snap, "seven_day"), cfg.get("week_surplus", 0)
+    if threshold <= 0 or not week or week[1] is None:
+        return None
+    used, reset = week
+    measured = measured_at(snap, "seven_day")
+    if measured is None or is_stale(measured):
+        return None
+    rate, _ = week_rate(snap.get("week_history"), used, reset, measured, provider="claude")
+    if rate is None:
+        return None
+    projected = max(used, projected_at_reset(used, reset, rate, measured, "claude"))
+    unused = 100 - week_reserve(cfg["week_reserve"], reset, measured) - projected
+    return (unused, reset) if unused >= threshold else None
+
+
+def claude_subscription_cost(store, first, last):
+    """The API-rate USD of the Claude subscription's use on the local days first…last, as `orch usage --daily`
+    estimates it: this machine's sessions and runs, API-key use left out."""
+    leaves = daily_leaves(store, set(day_list(first, last)))
+    return sum(r["cost"] for r in leaves if r["provider"] == "claude" and r["paid_via"] == "subscription")
+
+
+def daily_peek():
+    """The daily totals with what a report folds into them first, in memory only: nothing is written."""
+    store = daily_read()
+    daily_fold_runs(store)
+    daily_merge_items(store, daily_session_items(daily_session_paths(include_all=True)))
+    return store
+
+
+def week_value_estimate(snap):
+    """USD at API rates of one point of the week: the subscription's estimated use over a span, divided by the week
+    points (as work at the promotion's factor) the span consumed. The span is the last 7 local days (from the first
+    whole day of the samples when they begin later), else the current week. None without WEEK_VALUE_MIN_POINTS points
+    or without an estimate."""
+    week = usage_window(snap, "seven_day")
+    measured = measured_at(snap, "seven_day")
+    if not week or week[1] is None or measured is None or os.environ.get("ORCH_USAGE_LOG", "1") == "0":
+        return None
+    (used, reset), history = week, snap.get("week_history")
+    today = measured.astimezone().date()
+
+    def consumed_since(day):
+        lo = day_start(day.isoformat())
+        return week_recent_pace(history, used, reset, measured, "claude", since=lo) if lo < measured else None
+
+    spans = []                                                          # [(points, first day)]
+    first = today - dt.timedelta(days=6)
+    recent = consumed_since(first)
+    if recent and recent[1] < (measured - day_start(first.isoformat())).total_seconds() / 60 - 1:
+        first = (measured - dt.timedelta(minutes=recent[1])).astimezone().date() + dt.timedelta(days=1)
+        recent = consumed_since(first)
+    if recent:
+        spans.append((recent[0] * recent[2], first))
+    start = reset - dt.timedelta(days=7)
+    points = week_consumption(history, used, reset, measured, start, "claude")
+    if points is None:
+        points = promo_work(used, start, measured, "claude")
+    spans.append((points, start.astimezone().date()))
+    store = None
+    for points, first in spans:
+        if points < WEEK_VALUE_MIN_POINTS - 1e-9:
+            continue
+        store = daily_peek() if store is None else store
+        cost = claude_subscription_cost(store, first, today)
+        if cost > 0:
+            return cost / points
+    return None
+
+
+def week_point_value(snap):
+    """week_value_estimate, computed at most once per WEEK_VALUE_CACHE_SECONDS and kept in the snapshot (a missing
+    estimate too). Reads session counters and the usage log: never for the status line."""
+    kept = snap.get("week_value") if isinstance(snap.get("week_value"), dict) else {}
+    at = parse_iso(str(kept.get("at") or ""))
+    if at is not None and 0 <= (now() - at).total_seconds() < WEEK_VALUE_CACHE_SECONDS:
+        return kept["usd"] if isinstance(kept.get("usd"), (int, float)) else None
+    usd = quietly(week_value_estimate, snap)
+    try:
+        with state_lock(ORCH_HOME / ".state.lock", wait=QUIET_LOCK_WAIT):
+            stored = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
+            if stored:
+                stored["week_value"] = {"at": iso(now()), "usd": usd}
+                write_json(USAGE_SNAPSHOT, stored)
+    except (StateError, OSError):
+        pass
+    return usd
+
+
 def week_history_update(hist, week, t):
     """Retained week_history ([ts, used, resets_at]), plus a sample when `week` is a new measurement (used or
     reset changed) and at least WEEK_HISTORY_MIN_GAP minutes have passed. Malformed entries are dropped; the
@@ -497,7 +594,7 @@ def week_history_update(hist, week, t):
 
 
 def budget_settings(where=None):
-    """surplus / reserve / week_reserve (%) from the claude profile, else BUDGET_DEFAULTS; Claude off → no surplus."""
+    """The BUDGET_DEFAULTS settings (%) from the claude profile, else their defaults; Claude off → no surplus."""
     out = dict(BUDGET_DEFAULTS)
     try:
         prof = resolve_profile("claude", where or project_dir())
@@ -506,7 +603,7 @@ def budget_settings(where=None):
             warn_state(PROFILES_FILE, str(ex))
         return out
     if prof.name == "off":
-        out["surplus"] = 0
+        out["surplus"] = out["week_surplus"] = 0
         return out
     for k in out:
         v = str(prof.data.get(k, out[k])).lower()
@@ -626,6 +723,9 @@ def _claude_budget(where=None):
     weekly_line = (" TIGHT: weekly limit is tight (%s, %d%% used, reserve %s) — %s"
                    % (projection, pct(week[0]), week_reserve_txt, tight_instruction())) if week_tight else ""
     week_note = (" (≈%d%% by the reset)" % pct(week_projection)) if week_projection is not None else ""
+    spare_week = week_unused(snap, cfg)
+    expiring = ("; week ≈%d%% would expire unused at the reset (%s)" % (
+        pct(spare_week[0]), spare_week[1].astimezone().strftime("%a %H:%M"))) if spare_week else ""
     if not five or five[1] is None:
         if not week:
             return "unknown", None
@@ -636,8 +736,8 @@ def _claude_budget(where=None):
         if week_tight:
             return "tight", "Claude subscription: 5-hour window: %s%s;" % (opened, aged) + weekly_line
         # no mode without a 5-hour window, but the week's numbers and their age are still worth showing
-        return "unknown", "Claude subscription: 5-hour window: %s, week %d%%%s%s." % (
-            opened, pct(week[0]), week_note, aged)
+        return "unknown", "Claude subscription: 5-hour window: %s, week %d%%%s%s%s." % (
+            opened, pct(week[0]), week_note, expiring, aged)
     used, reset = five
     measured = measured_at(snap, "five_hour")
     stale = is_stale(measured)          # the 5-hour measurement: SURPLUS needs it fresh
@@ -654,6 +754,7 @@ def _claude_budget(where=None):
         pct(used), five_note, at, human_delta(reset),
         (", week %d%%%s" % (pct(week[0]), week_note)) if week else "",
         " — reported by the operator" if snap.get("source") == "operator" else "", cfg["reserve"], active)
+    line += expiring
     if is_stale(shown):                 # the age of the older window shown, which may be the week's
         line += claude_stale_note(snap, shown)
     if week_tight:
@@ -680,23 +781,47 @@ def _claude_budget(where=None):
                                   basis, pct(spare), each, at, except_text))
 
 
-@locked("home")
 def budget_event(session, announce=True):
-    """A hook event when this session's budget mode changes (surplus / tight / normal), once per change.
-    announce=False only records the mode (SessionStart already prints it in the status)."""
+    """The hook events of the budget, each once per change: this session's mode changed (surplus / tight / normal),
+    and the side to spend first, when both the Claude week and the plan credits would expire, appeared or changed
+    (both_surplus). announce=False only records them (SessionStart already prints both in the status)."""
+    both = quietly(both_surplus, project_dir())      # before the home lock: it may estimate the value per point
+    return _budget_event(session, announce, both)
+
+
+def budget_changed(snap, field, session, value):
+    """Record `value` as what this session was last told under `field`; False when it already was."""
+    seen = snap.get(field) if isinstance(snap.get(field), dict) else {}
+    key = session or "-"
+    if seen.get(key) == value:
+        return False
+    seen.pop(key, None)
+    seen[key] = value
+    snap[field] = dict(list(seen.items())[-30:])
+    return True
+
+
+@locked("home")
+def _budget_event(session, announce, both):
     mode, line = claude_budget()
-    if mode in ("unknown", "api"):
+    if mode == "api":
         return None
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
-    seen = snap.get("announced") if isinstance(snap.get("announced"), dict) else {}
-    key = session or "-"
-    if seen.get(key) == mode:
+    events, changed = [], False
+    if mode != "unknown" and budget_changed(snap, "announced", session, mode):
+        events.append(line)
+        changed = True
+    if both:
+        if budget_changed(snap, "announced_both", session, both[0]):
+            events.append(both[1])
+            changed = True
+    elif (snap.get("announced_both") or {}).get(session or "-") and not is_stale(measured_at(snap, "seven_day")):
+        # gone on current numbers, so its return is news again; an old measurement says nothing either way
+        changed = budget_changed(snap, "announced_both", session, None) or changed
+    if not changed:
         return None
-    seen.pop(key, None)
-    seen[key] = mode
-    snap["announced"] = dict(list(seen.items())[-30:])
     write_json(USAGE_SNAPSHOT, snap)
-    return ("💡 " + line) if announce else None
+    return "\n".join("💡 " + e for e in events) if announce and events else None
 
 
 @locked("home")
@@ -733,9 +858,9 @@ def cmd_budget(a):
                 k[:14], "run" if v.get("kind") == "executor" else "session", v.get("project") or "?",
                 short_time(v.get("since")), human_delta(parse_iso(v["seen"])), " (this session)" if k == session_id() else ""))
     cfg = budget_settings()
-    print("Thresholds: surplus ≥ %d%% beyond a reserve of %d%% of the window, week reserve %d%% "
-          "(profile claude: --opt surplus=N|off, reserve=N, week_reserve=N)." % (
-              cfg["surplus"], cfg["reserve"], cfg["week_reserve"]))
+    print("Thresholds: surplus ≥ %d%% beyond a reserve of %d%% of the window, week reserve %d%%, week surplus ≥ %d%% "
+          "(profile claude: --opt surplus=N|off, week_surplus=N|off, reserve=N, week_reserve=N)." % (
+              cfg["surplus"], cfg["reserve"], cfg["week_reserve"], cfg["week_surplus"]))
     return 0
 
 

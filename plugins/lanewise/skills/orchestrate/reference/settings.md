@@ -46,8 +46,8 @@ tasks to use it for, free-form rules.
 - Fields (`orch profile set --help`): `--key NAME`, `--home` / `--codex-profile` (a second Codex account),
   `--models`, `--max-effort`, `--write yes|no`, `--use-for`, `--prefer-for`, `--rules`, `--max-open` (manual lane),
   `--fallback <profile>` (another profile of the provider that takes over while this one is exhausted; `none` clears
-  it), and adapter extras via `--opt FIELD=VALUE` (the Claude budget's `surplus`, `reserve`, `week_reserve`; Codex's
-  `reserve`, `week_reserve`).
+  it), and adapter extras via `--opt FIELD=VALUE` (the Claude budget's `surplus`, `week_surplus`, `reserve`,
+  `week_reserve`; Codex's `reserve`, `week_reserve`).
 - Scope: no qualifier = this project; `--default` = every project; `--path /path/to/dir` = a directory above this
   project; `inherit` removes the binding; `off` disables the provider.
 - Precedence: `--profile` on a run → session choice (`ORCH_PROFILES`, `orch launch --no-claude` / `--use`) →
@@ -128,7 +128,7 @@ Among slots that suit a task, subscriptions go before API-billed executors unles
 rule in `SKILL.md`, with `prefer for` as the per-profile way to rank a provider first for a task type.
 
 - Thresholds live in the profile: `orch profile set claude <name> --opt reserve=25 --opt week_reserve=15
-  --opt surplus=40` (Codex: `reserve`, `week_reserve` only, no surplus), then
+  --opt surplus=40 --opt week_surplus=25` (Codex: `reserve`, `week_reserve` only, no surplus), then
   `orch profile use claude <name>` for a project or `--default` (the budget reads only the bound profile).
 - `orch budget` shows the numbers, the active consumers and the thresholds; without the status line, report them with
   `orch budget set --used 40 --resets 18:00`.

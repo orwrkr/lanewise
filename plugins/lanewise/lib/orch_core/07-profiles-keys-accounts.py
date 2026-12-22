@@ -553,11 +553,12 @@ def parse_profile_value(field, raw):
         if not raw.isdigit():
             raise SystemExit("orch: --max-open must be an integer ≥ 0")
         return int(raw)
-    if field == "surplus":
+    if field in ("surplus", "week_surplus"):
         if raw.lower() == "off":
             return "off"
         if not raw.isdigit() or not 1 <= int(raw) <= 100:
-            raise SystemExit("orch: surplus=N (projected unused percent of the 5-hour window, 1–100) or surplus=off")
+            raise SystemExit("orch: %s=N (projected unused percent of the %s, 1–100) or %s=off"
+                             % (field, "5-hour window" if field == "surplus" else "week", field))
         return int(raw)
     if field in ("reserve", "week_reserve"):
         if not raw.isdigit() or not 0 <= int(raw) <= 90:

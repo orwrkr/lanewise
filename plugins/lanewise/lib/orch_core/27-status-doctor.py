@@ -22,6 +22,7 @@ def cmd_status(a):
     if budget:
         lines.append(budget)
     lines += quietly(credits_status_lines, project_dir()) or []     # informational: never costs the rest
+    lines += quietly(both_surplus_lines, project_dir()) or []
     _, codex = codex_budget()
     if codex or codex_reserve() is not None:     # None: Codex is off here or bills to a key
         codex = promo_line("codex", codex)

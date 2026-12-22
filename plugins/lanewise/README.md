@@ -263,7 +263,9 @@ sessions with this plugin active in the last 15 minutes and running `orch run cl
 DeepSeek doesn't count. A Claude-led session waiting for an `orch run` it started (any provider) stays in that
 count while the run lasts; a run from a session Lanewise has not seen creates no entry. The thresholds live in the
 `claude` profile: `--opt reserve=25` (keep more for other
-sessions), `week_reserve=15`, `surplus=50`, or `surplus=off` to switch the mode off.
+sessions), `week_reserve=15`, `surplus=50`, or `surplus=off` to switch the mode off; `week_surplus=20` (default) — the
+status line of the Claude subscription says when that much of the week would expire unused at its reset, and when the
+plan credits would expire too, `orch status` names the one with more to lose, to spend first (`orch guide budget`).
 Lanewise also watches the orchestrator's own limits: before a five-hour window would run out at its reset, or a
 week, spend limit or balance would run out within two hours or with under 5% left, the hooks ask one question in
 each session — pause this session until the reset, continue and ask again later (after an hour or ten points of

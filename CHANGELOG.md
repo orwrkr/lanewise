@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.52.0
+
+- **`orch registry update` keeps a personal or project registry copy current.** It merges what the built-in registry
+  changed since the copy was made into the copy, three-way with `git merge-file`, and keeps your edits. `--dry-run`
+  shows the diff first. Lines changed both ways are shown and nothing is written, until `--prefer mine` or `--prefer
+  builtin`. A merge that does not parse is not written. The copy as it was is kept as `providers.yaml.bak-<version>`.
+- **The built-in registry a copy was made from is kept beside it** (`providers.base.yaml`), written by `orch registry
+  init`, `update` and `diff --accept`. A copy from before 0.52.0 has none: in a git checkout the file at its version's
+  tag serves; otherwise merge once by hand with `orch registry diff`, then `diff --accept`.
+- **The notice of a stale copy points to `orch registry update`.**
+
 ## 0.51.0
 
 - **Limit promotions: the forecast knows when usage counts at a fraction.** `orch promo add claude --factor 0.5 --from

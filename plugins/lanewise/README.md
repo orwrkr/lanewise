@@ -54,7 +54,7 @@ The script registers the marketplace, installs the plugin, puts `orch` into `~/.
 
 `install.sh` is safe to re-run, including after moving the folder: it re-registers the marketplace at the current location. Personal data lives in `~/.lanewise/`, not in the repository: limits, your model registry, API keys. WSL and Windows use separate folders. If you want limits, registry and keys to be shared, set `export ORCH_HOME=/mnt/c/Users/<you>/.lanewise` in WSL (in `~/.bashrc`).
 
-If you already have a personal registry `~/.lanewise/providers.yaml`, it overrides the built-in one. Copy new entries into it from `registry/providers.yaml`, or recreate it: `orch registry init --force`. When the built-in registry changes later, SessionStart and `orch doctor` warn that the copy is stale: `orch registry diff` shows the difference and `orch registry diff --accept` records the built-in one as current. Up to version 0.4 the marketplace was called `orchestra-local`; `install.sh` removes that installation before adding the current one.
+If you already have a personal registry `~/.lanewise/providers.yaml`, it overrides the built-in one. Copy new entries into it from `registry/providers.yaml`, or recreate it: `orch registry init --force`. When the built-in registry changes later, SessionStart and `orch doctor` warn that the copy is stale: `orch registry update` merges the changes into your copy (see [Model registry](#model-registry)). Up to version 0.4 the marketplace was called `orchestra-local`; `install.sh` removes that installation before adding the current one.
 
 ### What the plugin changes and how to remove it
 
@@ -625,7 +625,17 @@ This way the rules don't drift apart, and each agent sees them exactly once.
 
 ## Model registry
 
-`orch registry path` shows which file is currently in effect. Precedence: `<project>/.lanewise/providers.yaml`, then `~/.lanewise/providers.yaml`, then the built-in one. A copy records the version it was made from; when the built-in registry changes later, SessionStart and `orch doctor` warn that the copy is stale, and `orch registry diff` / `orch registry diff --accept` show the difference and record the built-in one as current.
+`orch registry path` shows which file is currently in effect. Precedence: `<project>/.lanewise/providers.yaml`, then `~/.lanewise/providers.yaml`, then the built-in one. A copy records the version it was made from; when the built-in registry changes later, `orch status`, SessionStart and `orch doctor` warn that the copy is stale.
+
+| Command | What it does |
+|---|---|
+| `orch registry path` | prints the file in effect |
+| `orch registry show [<provider>] [--full] [--json]` | the registry in brief, one provider with its notes, the whole file, or the parsed data |
+| `orch registry init [--project] [--force]` | copies the built-in registry to edit, personal or for this project |
+| `orch registry update [--dry-run] [--prefer mine\|builtin]` | merges what the built-in registry changed since the copy was made into the copy in effect, keeping your edits |
+| `orch registry diff [--accept]` | shows how the copy differs from the built-in registry; `--accept` records the built-in one as current after a merge by hand |
+
+`update` is a three-way merge (`git merge-file`, so it needs git). Its base is the built-in registry the copy was made from: `providers.base.yaml`, which `init`, `update` and `diff --accept` store beside the copy, or else, when the plugin is a git checkout, the file at that version's tag. With neither, it refuses, and you merge by hand with `diff` and `diff --accept`. Where you and the built-in registry changed the same or adjacent lines, it shows the conflicting hunks and writes nothing: rerun with `--prefer mine` or `--prefer builtin`, or edit the copy and `diff --accept`. A merged file that does not parse is not written either. Before writing, it saves the copy as `providers.yaml.bak-<old version>` (then `-2`, `-3`, …).
 
 What it contains:
 - **slots** — provider × model × effort, each with a cost (`cost`: the load on the subscription limit; for DeepSeek, the relative token price), a difficulty ceiling (`max_difficulty`) and strengths (`good_for`);
@@ -647,6 +657,8 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 |---|---|
 | `~/.lanewise/availability.json` | limits and availability, shared by all projects |
 | `~/.lanewise/providers.yaml` | your registry |
+| `~/.lanewise/providers.base.yaml` | the built-in registry your copy was made from, the base of `orch registry update`; a project copy has its own beside it in `<project>/.lanewise/`. Never read as a registry |
+| `~/.lanewise/providers.yaml.bak-<version>` | your registry as it was before an `orch registry update` |
 | `~/.lanewise/adapters/` | your own adapters; one here overrides the built-in adapter of the same name |
 | `~/.lanewise/secrets.env` | API keys (`DEEPSEEK_API_KEY=…`, `DEEPSEEK_API_KEY_WORK=…`), only for the adapters that declare them |
 | `~/.lanewise/profiles.json` | executor profiles, defaults and project bindings (`orch profile …`) |

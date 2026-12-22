@@ -3,6 +3,7 @@
 REGISTRY_BUILTIN = PLUGIN_ROOT / "registry" / "providers.yaml"
 REGISTRY_MARKER_PREFIX = "# orchestra-registry-base:"      # kept from the plugin's old name: personal copies carry it
 REGISTRY_MARKER_RE = re.compile(r"^# orchestra-registry-base:\s*(\S+)\s+sha256:([0-9a-f]{16})\s*$")
+REGISTRY_BASE_NAME = "providers.base.yaml"    # beside a copy: the built-in it records; never read as a registry
 PLUGIN_NAME = "lanewise"
 LEGACY_PLUGIN_NAMES = ("partitura", "orchestra")            # before 0.36.0 and 0.34.0, newest first
 LEGACY_AGENT_RE = re.compile(r"^(\s*agent:\s*[\"']?)(?:partitura|orchestra):".encode(), re.M)
@@ -48,11 +49,16 @@ def plugin_version():
         return "?"
 
 
-def registry_builtin():
-    """(text, first 16 hex of the SHA-256) of the built-in registry."""
+def registry_hash(data):
+    """The first 16 hex of the SHA-256, as a copy's marker records the built-in registry."""
     import hashlib
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def registry_builtin():
+    """(text, hash) of the built-in registry."""
     data = REGISTRY_BUILTIN.read_bytes()
-    return data.decode("utf-8"), hashlib.sha256(data).hexdigest()[:16]
+    return data.decode("utf-8"), registry_hash(data)
 
 
 def registry_body(text):
@@ -93,8 +99,11 @@ def registry_stale_note():
     _, stale, version = registry_copy_state()
     if not stale:
         return None
-    return ("the built-in registry has changed since this copy was made (%s): orch registry diff"
-            % (version or "an older version"))
+    if version is None:                  # no marker: no base to merge from (registry_update_copy)
+        return ("the built-in registry differs from this copy, which does not say what it was made from: "
+                "orch registry diff, then orch registry diff --accept")
+    return ("the built-in registry has changed since this copy was made (%s): orch registry update "
+            "(what it changes: orch registry update --dry-run)" % version)
 
 
 def registry_marker_line():
@@ -103,9 +112,201 @@ def registry_marker_line():
 
 
 def registry_write(path, text):
-    """Write LF-only (the repository and its registry are LF, also on Windows)."""
-    with open(str(path), "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+    """Write atomically and LF-only (the repository and its registry are LF, also on Windows). A symlinked copy stays
+    a symlink: the file it points to is replaced."""
+    path = Path(os.path.realpath(str(path)))
+    tmp = path.parent / ("%s.%d.%x.tmp" % (path.name, os.getpid(), time.time_ns()))
+    try:
+        with open(str(tmp), "x", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        if not IS_WINDOWS and path.exists():
+            os.chmod(str(tmp), path.stat().st_mode & 0o7777)
+        for attempt in range(8):
+            try:
+                os.replace(str(tmp), str(path))
+                break
+            except PermissionError:          # a reader has the file open (Windows)
+                if attempt == 7:
+                    raise
+                time.sleep(0.01 * (2 ** attempt))
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def registry_save(path, body):
+    """Write a copy that records the built-in registry of now: the marker line and `body` into `path`, the built-in
+    itself into providers.base.yaml beside it, which `orch registry update` merges from."""
+    registry_write(path, registry_marker_line() + "\n" + body)
+    registry_write(path.parent / REGISTRY_BASE_NAME, registry_builtin()[0])
+
+
+def registry_at_tag(version):
+    """The built-in registry's bytes at tag v<version> of the git checkout the plugin is in, or None."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}    # set inside a git hook
+    try:
+        r = subprocess.run(["git", "show", "v%s:./%s" % (version, REGISTRY_BUILTIN.name)],
+                           cwd=str(REGISTRY_BUILTIN.parent), capture_output=True, env=env)
+    except OSError:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def registry_base(cur, version, digest):
+    """The text of the built-in registry a copy records, checked against its marker's hash: the stored base beside
+    the copy, else the built-in at the version's git tag. None when neither matches."""
+    try:
+        data = (cur.parent / REGISTRY_BASE_NAME).read_bytes()
+    except OSError:
+        data = None
+    if data is None or registry_hash(data) != digest:
+        data = registry_at_tag(version)
+    if data is None or registry_hash(data) != digest:
+        return None
+    return data.decode("utf-8")
+
+
+class RegistryMergeError(Exception):
+    pass
+
+
+def registry_merge(ours, base, theirs, labels, prefer=None):
+    """(number of conflicts, merged text) of `git merge-file` on three lists of lines. `prefer` (mine, builtin)
+    resolves the conflicting hunks that way; the count is then 0."""
+    import subprocess
+    import tempfile
+    args = ["git", "merge-file", "-p", "--diff3"]
+    if prefer:
+        args.append("--ours" if prefer == "mine" else "--theirs")
+    for label in labels:
+        args += ["-L", label]
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, lines in (("ours", ours), ("base", base), ("theirs", theirs)):
+            Path(tmp, name).write_bytes("".join(line + "\n" for line in lines).encode("utf-8"))
+        try:
+            r = subprocess.run(args + ["ours", "base", "theirs"], cwd=tmp, capture_output=True)
+        except OSError as e:
+            raise RegistryMergeError("cannot run git (%s): orch registry update merges with `git merge-file`" % e)
+    if not 0 <= r.returncode <= 127:         # the number of conflicts; an error is negative, seen as a large number
+        raise RegistryMergeError("git merge-file failed (exit %d): %s"
+                                 % (r.returncode, r.stderr.decode("utf-8", "replace").strip()))
+    return r.returncode, r.stdout.decode("utf-8")
+
+
+def registry_conflicts(merged, context=3):
+    """Each conflicting hunk of a merge with a few lines around it, as [(line number of its start, lines)]."""
+    lines, hunks, start = merged.split("\n"), [], None
+    for i, line in enumerate(lines):
+        if line.startswith("<<<<<<< your copy"):
+            start = i
+        elif start is not None and line.startswith(">>>>>>> built-in "):
+            hunks.append((start + 1, lines[max(start - context, 0):i + 1 + context]))
+            start = None
+    return hunks
+
+
+def registry_backup_path(cur, version):
+    """The first free <copy>.bak-<version>, then -2, -3, …"""
+    stem = "%s.bak-%s" % (cur.name, re.sub(r"[^A-Za-z0-9._+-]", "_", version))
+    path, n = cur.parent / stem, 2
+    while os.path.lexists(str(path)):
+        path, n = cur.parent / ("%s-%d" % (stem, n)), n + 1
+    return path
+
+
+def registry_update_copy(cur, dry_run, prefer):
+    """Merge what the built-in registry changed since the copy's base into the copy (three-way)."""
+    import difflib
+    builtin_text, digest = registry_builtin()
+    try:
+        raw = cur.read_bytes()
+        text = raw.decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
+        print("cannot read %s: %s" % (cur, e), file=sys.stderr)
+        return 1
+    marker = registry_marker(text)
+    if marker is not None and marker[1] == digest:
+        base = cur.parent / REGISTRY_BASE_NAME
+        try:
+            stored = registry_hash(base.read_bytes()) == digest
+        except OSError:
+            stored = False
+        if not stored and not dry_run:     # a copy made before 0.52.0: keep its base for the next update
+            registry_write(base, builtin_text)
+        print("%s is current: it records the built-in registry in use (%s, sha256:%s)%s." % (
+            cur, marker[0], digest, "" if stored or dry_run else "; its base is stored beside it now"))
+        return 0
+    base = registry_base(cur, *marker) if marker else None
+    if base is None:
+        why = ("there is no base for version %s (neither %s beside the copy nor the tag v%s matches its marker)"
+               % (marker[0], REGISTRY_BASE_NAME, marker[0]) if marker else
+               "it has no marker line naming the built-in registry it was made from")
+        print("cannot update %s: %s, so a three-way merge is not possible.\nMerge by hand with `orch registry diff`, "
+              "then `orch registry diff --accept`, which stores the base for next time." % (cur, why), file=sys.stderr)
+        return 1
+    old, version = marker[0], plugin_version()
+    ours = registry_body(text)
+    sides = (ours, registry_body(base), registry_body(builtin_text),
+             ("your copy", "base " + old, "built-in " + version))
+    try:
+        conflicts, merged = registry_merge(*sides)
+        if conflicts and prefer:
+            merged = registry_merge(*sides, prefer=prefer)[1]
+    except RegistryMergeError as e:
+        print("nothing written: %s" % e, file=sys.stderr)
+        return 1
+    counted = "%d conflict%s" % (conflicts, "" if conflicts == 1 else "s")
+    if conflicts and not prefer:
+        print("nothing written: %s between your edits in %s and the built-in registry's changes." % (counted, cur))
+        for n, (line, hunk) in enumerate(registry_conflicts(merged), 1):
+            print("\n--- conflict %d, at line %d of the merge ---" % (n, line))
+            print("\n".join(hunk))
+        print("\nGo on with one of:\n"
+              "  orch registry update --prefer mine      keep your lines in the conflicting hunks\n"
+              "  orch registry update --prefer builtin   take the built-in ones there\n"
+              "  edit %s by hand, then: orch registry diff --accept" % cur)
+        return 1
+    new_text = registry_marker_line() + "\n" + merged
+    try:
+        registry_parse(new_text)
+    except Exception as e:
+        print("nothing written: the merged registry does not parse (%s). Merge by hand with `orch registry diff`, "
+              "then `orch registry diff --accept`." % (str(e) or e.__class__.__name__), file=sys.stderr)
+        return 1
+    matcher = difflib.SequenceMatcher(None, ours, registry_body(new_text), autojunk=False)
+    changed = sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal")
+    summary = "%d line%s changed besides the marker" % (changed, "" if changed == 1 else "s")
+    backup = registry_backup_path(cur, old)
+    if dry_run:
+        print("\n".join(difflib.unified_diff(text.splitlines(), new_text.splitlines(), fromfile=str(cur),
+                                             tofile="%s (merged)" % cur, lineterm="")))
+        if conflicts:
+            print("%s would be resolved with --prefer %s" % (counted, prefer))
+        print("dry run, nothing written. It would write %s (%s), the backup %s and the base %s"
+              % (cur, summary, backup, cur.parent / REGISTRY_BASE_NAME))
+        return 0
+    with open(str(backup), "xb") as f:
+        f.write(raw)
+    registry_save(cur, merged)
+    print("updated: %s (built-in %s → %s)" % (cur, old, version))
+    print("backup: %s" % backup)
+    print(summary)
+    if conflicts:
+        print("%s resolved with --prefer %s" % (counted, prefer))
+    print("check it: orch registry show")
+    return 0
+
+
+def registry_update(a):
+    cur = registry_path()
+    if cur == REGISTRY_BUILTIN:
+        print("No personal or project copy: the built-in registry is in effect.")
+        return 0
+    if a.dry_run:
+        return registry_update_copy(cur, True, a.prefer)
+    with state_lock(cur.parent / ".state.lock"):
+        return registry_update_copy(cur, False, a.prefer)
 
 
 def registry_diff(a):
@@ -115,18 +316,19 @@ def registry_diff(a):
     import difflib
     cur = registry_path()
     builtin_text, digest = registry_builtin()
-    copy_text = cur.read_text(encoding="utf-8")
     if a.accept:
-        body = registry_body(copy_text)
-        registry_write(cur, registry_marker_line() + "\n" + ("\n".join(body) + "\n" if body else ""))
+        with state_lock(cur.parent / ".state.lock"):
+            body = registry_body(cur.read_text(encoding="utf-8"))
+            registry_save(cur, "\n".join(body) + "\n" if body else "")
         print("accepted: %s now records %s sha256:%s" % (cur, plugin_version(), digest))
         return 0
+    copy_text = cur.read_text(encoding="utf-8")
     lines = list(difflib.unified_diff(registry_body(builtin_text), registry_body(copy_text),
                                       fromfile=str(REGISTRY_BUILTIN), tofile=str(cur), lineterm=""))
     if lines:
         print("\n".join(lines))
-    print("This copy overrides the whole built-in registry. Take over what you need from the built-in one, "
-          "then record it as current: orch registry diff --accept")
+    print("This copy overrides the whole built-in registry. Merge the built-in one's changes into it: orch registry "
+          "update; or take over what you need by hand, then record it as current: orch registry diff --accept")
     return 0
 
 
@@ -499,6 +701,14 @@ def cmd_registry(a):
     if a.action != "show" and (getattr(a, "provider", None) or getattr(a, "full", False) or getattr(a, "json", False)):
         print("a provider, --full and --json belong to `orch registry show`", file=sys.stderr)
         return 2
+    dry_run, prefer = getattr(a, "dry_run", False), getattr(a, "prefer", None)
+    if a.action != "update" and (dry_run or prefer):
+        print("--dry-run and --prefer belong to `orch registry update`", file=sys.stderr)
+        return 2
+    if a.action == "update" and (a.project or a.force or a.accept):
+        print("`orch registry update` works on the copy in effect: it takes only --dry-run and --prefer",
+              file=sys.stderr)
+        return 2
     if a.action == "path":
         print(registry_path())
     elif a.action == "show":
@@ -514,10 +724,12 @@ def cmd_registry(a):
         if a.project:
             state_dir(create=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        registry_write(dest, registry_marker_line() + "\n" + registry_builtin()[0])
+        registry_save(dest, registry_builtin()[0])
         print("created: %s (edit it; it overrides the built-in registry)" % dest)
     elif a.action == "diff":
         return registry_diff(a)
+    elif a.action == "update":
+        return registry_update(a)
     return 0
 
 

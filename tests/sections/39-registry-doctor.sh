@@ -106,7 +106,7 @@ EOF
 out=$($ORCH registry show); rc=$?
 expect_rc 0 $rc "registry show of a personal copy"
 contains "$out" "Registry in effect: personal copy (.*providers.yaml)" "a personal copy: the first line says so"
-contains "$out" "orch registry diff" "a personal copy that lags the built-in registry: the first line says so"
+contains "$out" "the built-in registry differs from this copy.*orch registry diff --accept" "a personal copy that lags the built-in registry (no marker): the first line says so"
 contains "$out" "zz_extra=sentinel-field" "a personal copy: an unknown slot field is shown as key=value"
 contains "$out" "other sections: zz_extra_section" "a personal copy: an unknown top-level section is named"
 printf 'providers:\n\tclaude: x\n' > "$ORCH_HOME/providers.yaml"

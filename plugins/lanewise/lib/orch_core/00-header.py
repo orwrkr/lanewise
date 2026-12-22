@@ -25,9 +25,10 @@ Subcommands
   migrate [PATH] [--all] [--home] [--yes]
                              move the old .partitura and .orchestra folders to .lanewise (dry run by default)
   worktree add NAME          isolated git worktree for a write task
-  registry path|show|init|diff
+  registry path|show|init|diff|update
                              model registry (providers.yaml); show is brief, [PROVIDER|--full|--json] for more;
-                             diff [--accept] compares a copy with the built-in one
+                             diff [--accept] compares a copy with the built-in one; update [--dry-run]
+                             [--prefer mine|builtin] merges the built-in one's later changes into a copy
   doctor                     environment check
 
 Runs in WSL/Linux/macOS and natively on Windows (shell adapters via Git Bash).

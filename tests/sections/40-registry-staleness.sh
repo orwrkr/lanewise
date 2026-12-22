@@ -12,7 +12,7 @@ EOF
 reg_edit 'lines = open(p, encoding="utf-8").read().splitlines()
 lines[0] = "# orchestra-registry-base: 9.9.9 sha256:0000000000000000"
 open(p, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")'
-out=$($ORCH status --brief); contains "$out" "the built-in registry has changed since this copy was made (9.9.9): orch registry diff" "a stale marker: status warns with the copy's version"
+out=$($ORCH status --brief); contains "$out" "the built-in registry has changed since this copy was made (9.9.9): orch registry update (what it changes: orch registry update --dry-run)" "a stale marker: status warns with the copy's version"
 out=$($ORCH doctor); contains "$out" "the built-in registry has changed since this copy was made (9.9.9)" "a stale marker: doctor warns"
 reg_pat=$(sed -n "s/.*grep -q '\([^']*\)' <<<\"\$DOCTOR\"; then.*/\1/p" "$PLUGIN/../../install.sh" | head -1)
 [[ -n "$reg_pat" ]] && ok "install.sh: the stale-registry pattern is found ($reg_pat)" || bad "install.sh: no stale-registry pattern"
@@ -35,8 +35,8 @@ cp "$PLUGIN/registry/providers.yaml" "$ORCH_HOME/providers.yaml"
 out=$($ORCH status --brief); lacks "$out" "the built-in registry has changed" "an unmarked copy equal to the built-in: no warning in status"
 out=$($ORCH doctor); lacks "$out" "the built-in registry has changed" "an unmarked copy equal to the built-in: no warning in doctor"
 printf '\n# local change\n' >> "$ORCH_HOME/providers.yaml"
-out=$($ORCH status --brief); contains "$out" "the built-in registry has changed since this copy was made (an older version)" "an unmarked copy that differs: status warns"
-out=$($ORCH doctor); contains "$out" "the built-in registry has changed since this copy was made (an older version)" "an unmarked copy that differs: doctor warns"
+out=$($ORCH status --brief); contains "$out" "the built-in registry differs from this copy, which does not say what it was made from: orch registry diff, then orch registry diff --accept" "an unmarked copy that differs: status warns"
+out=$($ORCH doctor); contains "$out" "the built-in registry differs from this copy, which does not say what it was made from: orch registry diff, then orch registry diff --accept" "an unmarked copy that differs: doctor warns"
 # a project copy takes precedence over the personal one, and over the built-in one
 $ORCH registry init --project >/dev/null
 out=$($ORCH registry path); contains "$out" "\.lanewise/providers.yaml" "project registry copy takes precedence"

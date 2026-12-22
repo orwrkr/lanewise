@@ -24,7 +24,7 @@ project** (files under `~/.lanewise/`). Personal data never goes into a reposito
 | Setting | Command / file |
 |---|---|
 | API key values | `~/.lanewise/secrets.env` or a project's `<project>/.lanewise/secrets.env` (edited by hand) |
-| Personal registry | `orch registry init` → `~/.lanewise/providers.yaml` |
+| Personal registry | `orch registry init` → `~/.lanewise/providers.yaml`; `orch registry update` brings it up to date |
 | Profile definitions and provider defaults | `orch profile set …`, `orch profile use … --default` → `profiles.json` |
 | Spend limits, modes, price table | `orch spend …` → `spend_limits.json`; `prices.json` |
 | Account balances (the provider's figure, shared by all keys of an account) | `orch balance` → `balances.json` |
@@ -156,8 +156,13 @@ parsed registry). `orch registry path` prints the file's path. A copy that canno
 line saying so. Precedence: `<project>/.lanewise/providers.yaml`, then
 `~/.lanewise/providers.yaml`, then the built-in one. Make a copy to edit: `orch registry init` (personal) or
 `--project` (this project). A copy overrides the whole built-in registry, so when the built-in one has changed since
-the copy was made, SessionStart and `orch doctor` say so; `orch registry diff` shows what the copy changes and
-`orch registry diff --accept` records the built-in registry as current once you have taken over what you need.
+the copy was made, `orch status`, SessionStart and `orch doctor` say so. `orch registry update` (`--dry-run` first to
+see it) merges the built-in's changes into the copy in effect and keeps your edits. Lines changed both ways are
+conflicts: they are shown and nothing is written; `--prefer mine` or `--prefer builtin` resolves them. It keeps a
+backup `providers.yaml.bak-<old version>`. The merge starts from `providers.base.yaml`, the built-in that `init`,
+`update` and `diff --accept` store beside the copy (else, in a git checkout, the one at the version's tag). Without
+either, merge by hand: `orch registry diff` shows what the copy changes and `orch registry diff --accept` records the
+built-in registry as current once you have taken over what you need.
 
 It holds the **slots** (provider × model × effort, with cost, `max_difficulty`, `good_for`), the **routes**
 (`routing`), `policy.never_auto` (slots that need explicit permission), and the **`operator`** manual-lane parameters

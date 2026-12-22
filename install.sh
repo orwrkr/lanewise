@@ -107,7 +107,7 @@ echo
 say "Done. In open Claude Code sessions run /reload-plugins (or start a new session)."
 if [[ $had_registry == 1 ]] && grep -q 'registry copy' <<<"$DOCTOR"; then    # doctor names a stale copy
   warn "Your personal registry $(wpath "$HOME_DIR/providers.yaml") overrides the built-in one, which has changed since:"
-  warn "  orch registry diff shows the difference; take over what you need, then: orch registry diff --accept"
+  warn "  orch registry update merges its changes into your copy (orch registry update --dry-run shows them first)"
 fi
 grep -q '✔ Codex CLI' <<<"$DOCTOR" || warn "Codex CLI not found: npm i -g @openai/codex && codex login"
 grep -q '✔ DEEPSEEK_API_KEY\|✔ DeepSeek@' <<<"$DOCTOR" || \

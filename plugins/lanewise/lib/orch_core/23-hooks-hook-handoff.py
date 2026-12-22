@@ -25,7 +25,9 @@ def hook_input():
 
 
 def cmd_hook(a):
-    """Claude Code hook entry point. Never fails: any error -> silent exit 0."""
+    """Claude Code hook entry point. Never fails: any error -> silent exit 0 (the private-path guard alone fails closed)."""
+    if a.event == "private-guard":
+        return private_guard_main()      # also inside a worker: a Claude-based executor is guarded like the session
     if os.environ.get("ORCH_WORKER"):
         return 0      # inside a worker the plugin (if loaded at all) must stay silent: events belong to the orchestrator
     try:

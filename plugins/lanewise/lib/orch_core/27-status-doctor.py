@@ -35,6 +35,9 @@ def cmd_status(a):
     local = quietly(local_status_line, project_dir())
     if local:
         lines.append(local)
+    private = quietly(private_status_line, project_dir())
+    if private:
+        lines.append(private)
     if data["entries"]:
         lines.append("Availability restrictions:")
         lines += ["  " + describe_entry(k, e) for k, e in sorted(data["entries"].items())]

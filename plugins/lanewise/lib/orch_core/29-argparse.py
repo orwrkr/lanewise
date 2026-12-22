@@ -21,7 +21,7 @@ def statusline_args(argv):
     return SimpleNamespace(cmd="statusline", then=then, fn=cmd_statusline)
 
 
-HOOK_EVENTS = ("session-start", "user-prompt", "post-tool", "stop", "session-end") + ACTIVITY_ONLY_EVENTS + \
+HOOK_EVENTS = ("session-start", "user-prompt", "post-tool", "stop", "session-end", "private-guard") + ACTIVITY_ONLY_EVENTS + \
     ACTIVITY_RETIRED_EVENTS + TELEGRAM_ONLY_EVENTS
 
 
@@ -108,6 +108,24 @@ def build_parser():
     y.add_argument("--json", action="store_true", help="machine-readable output")
     y.add_argument("--start", action="store_true", help="start the servers that are down for the scan, stop them after")
     x.set_defaults(fn=cmd_local)
+
+    x = sub.add_parser("private", help="private paths: files Claude and cloud executors cannot read; only "
+                                       "orch run local --private takes them")
+    xs = x.add_subparsers(dest="action", required=True)
+    y = xs.add_parser("add", help="make globs private (relative to the directory; ** for any depth)")
+    y.add_argument("globs", nargs="+", metavar="GLOB")
+    y.add_argument("--path", help="the directory the globs are relative to (default: this project)")
+    y.add_argument("--force", action="store_true", help="allow a glob that covers the whole directory")
+    y = xs.add_parser("remove", help="drop globs from the list")
+    y.add_argument("globs", nargs="+", metavar="GLOB")
+    y.add_argument("--path", help="the directory the globs are relative to (default: this project)")
+    y = xs.add_parser("list", help="the private globs that apply here, with how many files match")
+    y.add_argument("--path", help="a directory instead of this project")
+    y.add_argument("--all", action="store_true", help="every directory in the list")
+    y.add_argument("--json", action="store_true", help="machine-readable output")
+    y = xs.add_parser("check", help="is each path private, and by which rule (exit 1 when any is)")
+    y.add_argument("paths", nargs="+", metavar="PATH")
+    x.set_defaults(fn=cmd_private)
 
     x = sub.add_parser("budget", help="Claude subscription budget for routing: surplus (use it) / tight (conserve)")
     x.add_argument("action", nargs="?", choices=("show", "set", "clear"), default="show")

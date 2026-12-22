@@ -66,10 +66,12 @@ steps wait on it), the **files** it changes, **dependencies**. With ≥ 3 subtas
 5. **Cross-review** significant code with a different family: Claude · OpenAI (Codex) · DeepSeek (`review_of_*` in
    the registry; a manual agent's result → Codex/Claude).
 6. Assign every subtask a **fallback** from a different provider up front.
-7. **Content the operator says must not leave the machine**: do not read it yourself; only
-   `orch run local --private --mode analysis --input <paths>` — no other lane and no fallback but waiting or the
-   operator. `local/*` slots (models on this machine, no tools) also take difficulty ≤ 2 text work when the paid
-   lanes are `TIGHT` or `low` (`orch guide local`).
+7. **Content the operator says must not leave the machine**: `orch private add <glob>`; then only
+   `orch run local --private --mode analysis --input <paths>` works on it — no other lane and no fallback but waiting
+   or the operator. A hook denies you and your subagents those paths and cloud executors do not start where they are;
+   Bash is checked best effort, so on a denial do not look for another way (`orch guide local`, Private paths).
+   `local/*` slots (models on this machine, no tools) also take difficulty ≤ 2 text work when the paid lanes are
+   `TIGHT` or `low`.
 
 Keep for yourself: planning, level-5 decisions, integration, final verification. Don't do yourself what a cheap
 executor will do just as well.

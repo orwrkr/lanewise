@@ -58,6 +58,33 @@ name the files with `--input` and add `--private`.
   request) reaches the note, the log or the output, and no message points to another lane.
 - The inputs' paths and the prompt are yours and are not secret to this session: keep the content out of both.
 
+## Private paths
+
+`orch private add <glob>…` lists what must not reach Claude or a cloud executor: `~/.lanewise/private_paths.json`, per
+directory, globs relative to it (`secret/**`, `**/*.key`, `clients/acme`; a glob that names a directory covers all in
+it; `*` stays inside one folder, `**` crosses folders). `--path DIR` names another directory; `orch private list
+[--all]`, `remove`, `check <path>…` (exit 1 when one is private). A glob that would cover the whole directory needs
+`--force`. Only `orch run local --private --input …` takes these files; without `--private` such an input is refused.
+
+What is enforced, and where:
+
+- **You and your subagents** (a PreToolUse hook, which also runs for subagents' calls): `Read`, `Edit`, `Write`,
+  `MultiEdit`, `NotebookEdit` of a private path are denied; so is `Grep` over a private path or a tree that holds one
+  (narrow `path`, or `glob` / `type` so that none can match). `Glob` and `LS` give file names only and are allowed:
+  names are not protected. The denial names the rule, never the content. Do not look for another route to the file.
+- **Bash and PowerShell** are checked best effort, on the text of the command: a word that is a private path (after
+  `~`, `..`, quotes, `=`, `$(…)`, a `cd`), a wildcard that expands to one, or a program that reads whole trees
+  (`grep -r`, `rg`, `git grep`, `find`, `tar`, `zip`, `cp -r`, `rsync`, `xargs`) over a folder that holds one. Even
+  naming a private file in `echo` is denied; the `--input` values of `orch run local --private` are not read as paths.
+  A script, a variable or `git diff` can still print what the check cannot see. The list file itself is not edited by
+  hand (denied): `orch private add|remove`.
+- **Cloud executors** (`codex`, `deepseek`, `claude`, `claude-sdk`) and **manual agents** read their working folder
+  themselves: `orch run` and `orch handoff new|offer|take` refuse (exit 2) where it holds private paths. Run them in a
+  worktree (`orch worktree add`): untracked and ignored files are not copied, but a private path that git tracks is, and
+  then only the local lane can work on it. The `claude`, `claude-sdk` and `deepseek` executors load no plugin hooks;
+  this refusal is what protects them.
+- A list that cannot be read, or a guard that fails, denies these tools for every path until fixed.
+
 ## Memory and servers
 
 - Before loading, the model must fit: its size × 1.15 plus 0.1 GB per 1024 tokens of context (0.2 above 14B

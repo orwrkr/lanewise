@@ -80,6 +80,24 @@ and `orch migrate` moves it to the new name.
   - Turn update checks off in each program's settings where it offers that, or block it at your firewall.
   - A server that was already running keeps whatever logs you set it to keep.
 
+## Private paths
+
+`orch private add` lists files that must not reach Claude or a cloud executor, in `~/.lanewise/private_paths.json` (only
+directories and globs, never content), and Lanewise enforces it on your machine:
+
+- **Enforced.** A hook denies Claude and its subagents `Read`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit` of a private
+  path and `Grep` over one, naming the rule and never the content. `orch run` refuses to start Codex, DeepSeek,
+  `claude` or `claude-sdk`, and `orch handoff` refuses to hand a manual agent a task, in a folder that holds private
+  paths; `orch run local --private --input …` is the one way to process them, with a model on this machine. An
+  unreadable list denies instead of allowing.
+- **Best effort.** Bash and PowerShell commands are checked as text: a command can still read a private file in a way
+  that check does not see (a script, a variable, `git diff`, another program), and tools of other MCP servers are not
+  checked. The hook does not reach into the headless Claude Code of the `claude`, `claude-sdk` and `deepseek`
+  executors; the refusal to start them in a folder with private paths is what protects them.
+- **Not protected.** **The names** of private files and folders: `Glob` and `LS`, `ls` and the like are allowed, and the
+  rules and a count of matching files are shown in the session (`orch status`, `orch private list`), so your model
+  provider sees them. A file you already showed the session earlier is not recalled.
+
 What those providers do with the data is governed by their own privacy policies:
 
 - Anthropic (Claude, and Claude Code itself): [anthropic.com/legal/privacy](https://www.anthropic.com/legal/privacy)

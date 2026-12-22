@@ -13,12 +13,6 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Next
 
-- **Private paths that Claude cannot read.** *product* The `local` lane keeps a private answer out of the session, but
-  only a SKILL.md rule keeps the orchestrator from reading the private files themselves. A project's list of private
-  paths (globs, in its profile or a `.lanewise` file), enforced: a PreToolUse hook denies Read, Grep, Glob, Edit,
-  Write and Bash commands naming them, for the session and its Claude subagents; `orch run` refuses a cloud executor
-  (Codex, DeepSeek, claude-sdk, claude) whose working directory holds them unless they are left out of its worktree;
-  `orch run local --input` takes them. Hook errors stay silent and never block other paths.
 - **Agentic local runs: a feasibility trial, then the lane.** *product* Claude Code headless on a local model through
   the servers' Anthropic-compatible `/v1/messages` (as `adapters/deepseek` does for DeepSeek), for private work that
   needs tools. First a trial on this hardware class (8 GB VRAM): one toy task on gpt-oss-20b in LM Studio, measuring

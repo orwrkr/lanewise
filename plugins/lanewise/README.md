@@ -76,8 +76,9 @@ Line endings are pinned to LF (`.gitattributes`), except for `*.cmd`, which use 
 
 Lanewise has no telemetry: it reports nothing to its author or to anyone else.
 
-- **Hooks** (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd, and for the activity record only PostToolUseFailure, Notification, StopFailure, Interrupt) run `orch hook <event>` on your machine. They read and write `~/.lanewise/` and the project's `.lanewise/`, and print short events into the session. The status line (`orch statusline`, if you set it) only reads local files.
+- **Hooks** (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd, and for the activity record only PostToolUseFailure, Notification, StopFailure, Interrupt) run `orch hook <event>` on your machine. They read and write `~/.lanewise/` and the project's `.lanewise/`, and print short events into the session. The status line (`orch statusline`, if you set it) only reads local files.
   - Each hook is one line in `hooks/hooks.json`, `sh "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" <event>`. `run.sh` only finds a Python 3.8+ interpreter and runs the plugin's own `bin/orch hook <event>`; it remembers the interpreter in `~/.lanewise/.hook-python-<platform>`.
+  - The PreToolUse hook `private-guard` can **deny** a tool call, the only hook that does: it keeps Claude and its subagents from reading or changing the files you listed with `orch private add` (see [Private paths](#private-paths)). With no `~/.lanewise/private_paths.json` it exits before Python starts. With a list it checks the call's path or command against it, prints nothing but a denial, and fails closed: an unreadable list or an error denies the file and shell tools rather than opening them (`onFailure: block`, Claude Code 2.1.295 or later; on an older one a crash or a timeout of the hook lets the call through). Its timeout is 30 s: a guard that runs out of time also denies, and with a list present each guarded tool call costs a Python start (about half a second).
   - A hook is written as one line, not as a program plus a list of arguments, because of native Windows: Claude Code runs a one-line hook in Git Bash, while a hook with arguments starts only where Windows itself finds `sh`.
 - **The `orch` launcher** (`bin/orch`; Claude Code puts the plugin's `bin/` on the Bash tool's PATH) runs the plugin's own Python source, `lib/orch_core/*.py`, as one program.
   - The status line and every hook start it, so it keeps the compiled bytecode in `~/.lanewise/.pycache/` and runs it from there, as Python's own `__pycache__` does.
@@ -153,7 +154,7 @@ when the adapter exits 0; the orchestrator reads and handles the report.
 |---|---|
 | The executor latches onto your session (message-channel socket and token, session id, effort) | `orch` strips every `CLAUDECODE` / `CLAUDE_*` variable from the executor's environment (except the Git Bash path) |
 | It uses your Claude subscription, your settings or your `ANTHROPIC_*` variables | a config directory of its own, `~/.lanewise/workers/deepseek-<platform>` (no OAuth, plugins or sessions); all `ANTHROPIC_*` are replaced with DeepSeek values; the variables are set only for the child process, your terminal is unchanged |
-| Hooks fire — yours, the plugin's or the project's | no plugins are installed in its config; `--setting-sources user` doesn't load the project's `.claude/settings*.json`; `ORCH_WORKER` silences Lanewise's hooks if the plugin loads anyway |
+| Hooks fire — yours, the plugin's or the project's | no plugins are installed in its config; `--setting-sources user` doesn't load the project's `.claude/settings*.json`; `ORCH_WORKER` silences Lanewise's hooks if the plugin loads anyway (all but the private-path guard, which stays on). The `claude` executor runs with `disableAllHooks` and the `claude-sdk` one with no settings at all, so none of the three loads the plugin's hooks, the guard included: what keeps them out of private files is `orch run` refusing to start where [private paths](#private-paths) are |
 | MCP servers, auto-memory | `--strict-mcp-config`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` |
 | The executor starts delegating on its own | with `ORCH_WORKER` set, `orch run` / `orch handoff` refuse to run; it is not given the Agent tool |
 | It goes beyond the task | `--permission-mode dontAsk`: only what is explicitly allowed runs. Reading and search only inside `--cd`; writing via `Edit(./**)`, `Write(./**)`; Bash: read-only git plus whatever the orchestrator granted with `--allow 'Bash(npm test:*)'`. Everything else is denied without prompting, and the list of denials comes at the end of the report |
@@ -234,6 +235,47 @@ orch run local --model small --effort low --mode analysis --input notes.log --ta
   happen now exits 75 (`CAPACITY` or `PROFILE_OFF`) without blocking the lane.
 
 Profile fields, the memory rule and the servers: `orch guide local`.
+
+### Private paths
+
+Files that must not reach Claude or a cloud executor are listed once and then enforced, not left to the model's good
+behaviour:
+
+```bash
+orch private add 'clients/**' '**/*.key'      # globs relative to this project; --path DIR for another directory
+orch private list [--all] [--json]             # what applies here, and how many files match now
+orch private check some/file.txt               # private or not, and by which rule (exit 1 when private)
+orch private remove '**/*.key'
+orch run local --private --input clients/a.txt "Summarize it."   # the only lane that reads them
+```
+
+- **The list** is `~/.lanewise/private_paths.json`: per directory, globs that apply to it and everything below. `**`
+  crosses folders, `*` and `?` stay in one, `[…]` is a character class, and a glob that names a directory covers all in
+  it. Paths are compared after resolving symlinks and `..`, ignoring case on Windows and macOS. A glob that would
+  cover the whole directory needs `--force`. A project's linked worktrees (`orch worktree`) have the same relative
+  paths private.
+- **Claude and its subagents** (a PreToolUse hook; Claude Code runs it for a subagent's calls too): `Read`, `Edit`,
+  `Write`, `MultiEdit` and `NotebookEdit` of a private path are denied, and so is `Grep` over a private path or over a
+  tree that holds one, unless its `path`, `glob` or `type` leaves them all out. The reason names the rule, never the
+  content. `Glob` and `LS` show file names only and are allowed: **names are not protected.**
+- **Bash and PowerShell are best effort.** The command is only read, never run or expanded: it is denied when a word is
+  a private path (after `~`, `..`, quotes, `=`, `$(…)` and `cd`), when a wildcard in it expands to one, or when a
+  program that reads whole trees (`grep -r`, `rg`, `git grep`, `find`, `tar`, `zip`, `cp -r`, `rsync`, `xargs`) runs
+  over a folder that holds one. A mere mention is denied too (`echo secret.txt`); the values of `--input` in an
+  `orch run local --private` command are the one thing not read as paths. A script, a variable, another tool or
+  `git diff` can still print what this cannot see; other MCP servers' tools are not checked at all. Editing
+  `private_paths.json` by hand (Edit, Write, a shell command naming it) is denied too: the list changes with
+  `orch private add|remove`, which an executor cannot run.
+- **Executors and the manual lane** read their working folder themselves. `orch run` refuses (exit 2) to start any
+  executor except `local` in a folder that holds private paths, and `orch handoff new|offer|take` refuses for the
+  folder the manual agent would work in. Run in a worktree (`orch worktree add`), which holds tracked files only; a
+  private path that git tracks is in it too, and then only the local lane can work on it. `orch run local` takes
+  private files as `--input`, and without `--private` refuses them.
+- **`codex`** is guarded by that refusal alone. **`claude`, `claude-sdk` and `deepseek`** run a headless Claude Code
+  with hooks off or no plugin installed, so they never load the guard either; the same refusal is their protection.
+- **If the list cannot be read** (broken JSON, an unknown version, an invalid glob), the guard denies the file and
+  shell tools for every path and `orch run` starts no executor until it is fixed (`orch private list` says what is
+  wrong). `orch status` and the session start show `Private paths: 3 rules, 12 files (…)` when the project has any.
 
 ## Usage
 
@@ -702,6 +744,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/adapters/` | your own adapters; one here overrides the built-in adapter of the same name |
 | `~/.lanewise/secrets.env` | API keys (`DEEPSEEK_API_KEY=…`, `DEEPSEEK_API_KEY_WORK=…`), only for the adapters that declare them |
 | `~/.lanewise/profiles.json` | executor profiles, defaults and project bindings (`orch profile …`) |
+| `~/.lanewise/private_paths.json` | the private paths: per directory, globs of files Claude and cloud executors cannot read (`orch private …`); only paths and globs, never file contents |
 | `~/.lanewise/usage.jsonl` | usage log: runs, manual tasks, session snapshots (`orch usage`) |
 | `~/.lanewise/daily_usage.json` | daily token totals per project, provider, model and account, the subscription limit points used and each day's first and last account balance, kept for 60 days (`orch usage --daily`) |
 | `~/.lanewise/claude_usage.json` | the Claude subscription's last known window usage and its recent history, for the budget mode (`orch budget`) |

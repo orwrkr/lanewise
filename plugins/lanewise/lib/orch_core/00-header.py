@@ -15,6 +15,8 @@ Subcommands
   statusline [--then CMD]    Claude Code statusLine command: records the subscription usage for `budget`
   profile show|list|use|set|rm
                              executor profiles (API key / account, models, rules): default and per project
+  private add|remove|list|check
+                             private paths: files Claude, its subagents and cloud executors cannot read
   telegram setup|set|on|off|remove|status|test|send|flush
                              Telegram messages per project (off by default): digest, waits, changes, pinned status
   handoff offer|take|new|list|check|wait|show|done|cancel|reclaim|close

@@ -192,6 +192,10 @@ def cmd_handoff_new(a):
     """Assign right away: the claim reserves capacity and ownership under the lock, the files are written outside it."""
     check_write_flags(a)
     body = read_body(a)
+    problem = private_manual_refusal(a.write, a.base)
+    if problem:
+        print("orch: %s" % problem, file=sys.stderr)
+        return 2
     with state_lock(state_dir(create=True) / ".state.lock"):
         gate, rc = manual_gate(a.provider, a.model_key, a.profile, a.max_open, a.force)
         if rc is not None:
@@ -209,6 +213,10 @@ def cmd_handoff_new(a):
 def cmd_handoff_offer(a):
     check_write_flags(a)
     body = read_body(a)
+    problem = private_manual_refusal(a.write, a.base)
+    if problem:
+        print("orch: %s" % problem, file=sys.stderr)
+        return 2
     with state_lock(state_dir(create=True) / ".state.lock"):
         return offer_handoff(a, body)
 
@@ -325,6 +333,12 @@ def materialize_handoff(claim, prof):
 
 def cmd_handoff_take(a):
     """Claim under the project lock, then write the task files without holding it."""
+    peek = load_meta(a.id.upper())       # unlocked: only to refuse before taking the lock for a walk of the folder
+    if result_status(peek) == "OFFERED" and not peek.get("archived"):
+        problem = private_manual_refusal(task_writes(peek), peek.get("base"))
+        if problem:
+            print("orch: %s" % problem, file=sys.stderr)
+            return 2
     with state_lock(state_dir(create=True) / ".state.lock"):
         m = load_meta(a.id.upper())
         st = result_status(m)

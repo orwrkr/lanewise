@@ -24,8 +24,8 @@ be in the user's language; whatever goes into the repository is English.
 - `plugins/lanewise/registry/providers.yaml` — built-in model registry; the personal one — `~/.lanewise/providers.yaml`
 - `plugins/lanewise/agents/orch-*.md` — executor subagents (model + effort)
 - `plugins/lanewise/commands/*.md` — `/lanewise:*`
-- `plugins/lanewise/hooks/hooks.json` — SessionStart / UserPromptSubmit / PostToolUse / Stop / SessionEnd →
-  `hooks/run.sh` → `orch hook <event>`
+- `plugins/lanewise/hooks/hooks.json` — SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / Stop /
+  SessionEnd → `hooks/run.sh` → `orch hook <event>`
 - `plugins/lanewise/adapters/` — adapters for automated executors (Python: `codex` — `codex exec --json`;
   `deepseek` — headless Claude Code on the DeepSeek API, also the `orch launch deepseek` lead; `claude` — headless
   Claude Code on the user's own login; `claude-sdk` — the Claude Agent SDK on a key (a plan's API credits), through
@@ -88,6 +88,7 @@ PRIVACY.md, the README's storage table or network section, or the CHANGELOG says
 - Read-modify-write of shared state must hold its interprocess lock, re-read and validate under the lock, and
   release it before slow external work; hooks and the status line use a short wait and skip busy updates silently.
 - Hooks (`orch hook …`) never crash and never make noise: any error → a silent `exit 0`; output — only on an event.
+  The one exception is the private-path guard (`private-guard`): it fails closed, so an error denies the tool call.
 - The status line runs on every update and may be killed by the next one, so it starts no subprocess and rewrites no
   large file.
 - Adapters follow the contract from `adapters/_template.example` (env `ORCH_*`, exit 75 = limit, `usage.json`).

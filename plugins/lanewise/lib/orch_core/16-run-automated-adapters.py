@@ -486,6 +486,15 @@ def cmd_run(a):
     except ValueError as ex:
         print("orch: %s" % ex, file=sys.stderr)
         return 2
+    # private paths: only the local lane may read them, and only on request (--private); any other executor reads its
+    # working directory itself, so it does not start where one is
+    if provider == "local":
+        problem = private_input_refusal(inputs, cwd) if inputs and not a.private else None
+    else:
+        problem = private_run_refusal(cwd)
+    if problem:
+        print("orch: %s" % problem, file=sys.stderr)
+        return 2
     retry = "Wait and retry, or ask the operator: private content goes to no other lane."   # for a --private run
     # profile of the project the worker works on: off / allowed models, write, effort cap / key or account
     try:

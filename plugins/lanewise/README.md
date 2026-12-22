@@ -249,28 +249,43 @@ orch private remove '**/*.key'
 orch run local --private --input clients/a.txt "Summarize it."   # the only lane that reads them
 ```
 
-- **The list** is `~/.lanewise/private_paths.json`: per directory, globs that apply to it and everything below. `**`
-  crosses folders, `*` and `?` stay in one, `[…]` is a character class, and a glob that names a directory covers all in
-  it. Paths are compared after resolving symlinks and `..`, ignoring case on Windows and macOS. A glob that would
-  cover the whole directory needs `--force`. A project's linked worktrees (`orch worktree`) have the same relative
-  paths private.
+- **The list** is `~/.lanewise/private_paths.json`: per directory (an absolute path), globs that apply to it and
+  everything below. `**` crosses folders **only as a whole path segment** (`secret/**/*.key`; in `secret/**.key` it is
+  no more than `*`, and `add` warns), `*` and `?` stay in one folder, `[…]` is a character class, `{a,b}` is an
+  alternative, and a glob that names a directory covers all in it. Paths are compared after resolving symlinks and
+  `..`, ignoring case on Windows and macOS (there also the forms `\\?\C:\…`, `\\?\UNC\…`, a trailing dot or space and
+  `::$DATA`). A glob that would cover the whole directory needs `--force`. A project's linked worktrees
+  (`orch worktree`) have every rule of the main tree at the same relative place, wherever the rule's directory lies.
 - **Claude and its subagents** (a PreToolUse hook; Claude Code runs it for a subagent's calls too): `Read`, `Edit`,
-  `Write`, `MultiEdit` and `NotebookEdit` of a private path are denied, and so is `Grep` over a private path or over a
-  tree that holds one, unless its `path`, `glob` or `type` leaves them all out. The reason names the rule, never the
-  content. `Glob` and `LS` show file names only and are allowed: **names are not protected.**
+  `Write`, `MultiEdit`, `NotebookEdit` and `NotebookRead` of a private path are denied, and so is `Grep` over a private
+  path or over a tree that holds one, unless its `path` or `glob` leaves them all out (its `type` is never trusted to).
+  The reason names the rule, never the content. `Glob` and `LS` show file names only and are allowed: **names are not
+  protected.**
 - **Bash and PowerShell are best effort.** The command is only read, never run or expanded: it is denied when a word is
   a private path (after `~`, `..`, quotes, `=`, `$(…)` and `cd`), when a wildcard in it expands to one, or when a
-  program that reads whole trees (`grep -r`, `rg`, `git grep`, `find`, `tar`, `zip`, `cp -r`, `rsync`, `xargs`) runs
-  over a folder that holds one. A mere mention is denied too (`echo secret.txt`); the values of `--input` in an
-  `orch run local --private` command are the one thing not read as paths. A script, a variable, another tool or
-  `git diff` can still print what this cannot see; other MCP servers' tools are not checked at all. Editing
-  `private_paths.json` by hand (Edit, Write, a shell command naming it) is denied too: the list changes with
-  `orch private add|remove`, which an executor cannot run.
+  program that reads whole trees or folders (`grep -r`, `rg`, `git grep`, `find`, `tar`, `zip`, `cp -r`, `rsync`,
+  `diff -r`, `cat`, `Get-Content`, `sed`, …) runs over a folder that holds one, also through a pipe from a tree lister
+  (`Get-ChildItem -Recurse | Get-Content`, `git ls-files | xargs cat`). A mere mention is denied too
+  (`echo secret.txt`); the `--input` values of an `orch run local --private` command, and the operands of
+  `orch private add|check`, are the one thing not read as paths, and only when `orch` itself is the program of the
+  command. **Left open on purpose:** a script, a variable, `git diff` / `git log -p` of a tracked private file, a
+  bare name for a file that does not exist yet (`echo x > secret.key`: writing, not reading), links that a recursive
+  reader follows, and other MCP servers' tools.
+- **The list and its surroundings are guarded.** `Edit`/`Write` of `private_paths.json` or of the hook's interpreter
+  cache is denied; so is a shell command with a word that resolves (quotes, wildcards and `..` undone) to the list,
+  to a `.hook-python-*` file, to the folder `~/.lanewise` itself (`mv`, `rm -r`, `chmod`, `chown`; looking with `ls`
+  is fine) or, as the operand of a program that changes files, to the cached interpreter. `orch private remove` from
+  a guarded shell is denied: only the operator removes a rule, in their own terminal or with `!` (`orch private add`
+  stays open to the orchestrator). The launcher runs the cached interpreter only if it is an absolute path to a file
+  named `python*` or `py*`. Anyone who can already run arbitrary code as you is not stopped: this is a guard against
+  accidents, not a sandbox.
 - **Executors and the manual lane** read their working folder themselves. `orch run` refuses (exit 2) to start any
-  executor except `local` in a folder that holds private paths, and `orch handoff new|offer|take` refuses for the
-  folder the manual agent would work in. Run in a worktree (`orch worktree add`), which holds tracked files only; a
-  private path that git tracks is in it too, and then only the local lane can work on it. `orch run local` takes
-  private files as `--input`, and without `--private` refuses them.
+  executor except `local` in a folder that holds private paths, or whose parent rule directory does (it scans the rule
+  directory as a whole, so a subfolder is no way around), or that holds a link to one; `orch handoff new|offer|take`
+  refuses whenever the project folder holds any (the manual worktree sits inside it). Run an executor in a worktree
+  (`orch worktree add`), which holds tracked files only; a private path that git tracks is in it too, and then only
+  the local lane can work on it. `orch run local` takes private files as `--input` or `--prompt-file`, and without
+  `--private` refuses them; every other executor refuses a private `--prompt-file`.
 - **`codex`** is guarded by that refusal alone. **`claude`, `claude-sdk` and `deepseek`** run a headless Claude Code
   with hooks off or no plugin installed, so they never load the guard either; the same refusal is their protection.
 - **If the list cannot be read** (broken JSON, an unknown version, an invalid glob), the guard denies the file and

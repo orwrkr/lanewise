@@ -73,11 +73,13 @@ What is enforced, and where:
   (narrow `path`, or `glob` / `type` so that none can match). `Glob` and `LS` give file names only and are allowed:
   names are not protected. The denial names the rule, never the content. Do not look for another route to the file.
 - **Bash and PowerShell** are checked best effort, on the text of the command: a word that is a private path (after
-  `~`, `..`, quotes, `=`, `$(…)`, a `cd`), a wildcard that expands to one, or a program that reads whole trees
-  (`grep -r`, `rg`, `git grep`, `find`, `tar`, `zip`, `cp -r`, `rsync`, `xargs`) over a folder that holds one. Even
-  naming a private file in `echo` is denied; the `--input` values of `orch run local --private` are not read as paths.
-  A script, a variable or `git diff` can still print what the check cannot see. The list file itself is not edited by
-  hand (denied): `orch private add|remove`.
+  `~`, `..`, quotes, `=`, `$(…)`, a `cd`), a wildcard that expands to one, or a program that reads trees or folders
+  (`grep -r`, `rg`, `git grep`, `find`, `tar`, `zip`, `cp -r`, `rsync`, `diff -r`, `cat`, `Get-Content`, `xargs`, …) over
+  a folder that holds one, also fed by a pipe from a tree lister (`Get-ChildItem -Recurse | Get-Content`). Even naming
+  a private file in `echo` is denied; the `--input` values of `orch run local --private` are not read as paths. Left
+  open: a script, a variable, `git diff` / `git log -p` of a tracked private file, a bare name for a file that does not
+  exist yet, other MCP tools. The list, its folder and the hook's interpreter cache are not changed from a shell
+  (denied), and only the operator runs `orch private remove`; you may `orch private add` at their word.
 - **Cloud executors** (`codex`, `deepseek`, `claude`, `claude-sdk`) and **manual agents** read their working folder
   themselves: `orch run` and `orch handoff new|offer|take` refuse (exit 2) where it holds private paths. Run them in a
   worktree (`orch worktree add`): untracked and ignored files are not copied, but a private path that git tracks is, and

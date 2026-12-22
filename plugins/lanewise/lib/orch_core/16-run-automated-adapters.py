@@ -492,6 +492,8 @@ def cmd_run(a):
         problem = private_input_refusal(inputs, cwd) if inputs and not a.private else None
     else:
         problem = private_run_refusal(cwd)
+    if not problem and a.prompt_file:       # read below: a private prompt file is an input like --input
+        problem = private_prompt_refusal(a.prompt_file, provider, a.private)
     if problem:
         print("orch: %s" % problem, file=sys.stderr)
         return 2

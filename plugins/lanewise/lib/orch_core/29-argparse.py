@@ -112,7 +112,12 @@ def build_parser():
     x = sub.add_parser("private", help="private paths: files Claude and cloud executors cannot read; only "
                                        "orch run local --private takes them")
     xs = x.add_subparsers(dest="action", required=True)
-    y = xs.add_parser("add", help="make globs private (relative to the directory; ** for any depth)")
+    y = xs.add_parser("add", help="make globs private (relative to the directory; ** crosses folders as a whole path "
+                                  "segment; {a,b} alternatives)",
+                      description="Make globs private, relative to the directory. `*` and `?` stay inside one folder; "
+                                  "`**` crosses folders only as a whole path segment (secret/**/*.key, not "
+                                  "secret/**.key); {a,b} lists alternatives; a glob that names a directory covers "
+                                  "everything in it.")
     y.add_argument("globs", nargs="+", metavar="GLOB")
     y.add_argument("--path", help="the directory the globs are relative to (default: this project)")
     y.add_argument("--force", action="store_true", help="allow a glob that covers the whole directory")

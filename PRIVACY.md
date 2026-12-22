@@ -85,14 +85,16 @@ and `orch migrate` moves it to the new name.
 `orch private add` lists files that must not reach Claude or a cloud executor, in `~/.lanewise/private_paths.json` (only
 directories and globs, never content), and Lanewise enforces it on your machine:
 
-- **Enforced.** A hook denies Claude and its subagents `Read`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit` of a private
-  path and `Grep` over one, naming the rule and never the content. `orch run` refuses to start Codex, DeepSeek,
+- **Enforced.** A hook denies Claude and its subagents `Read`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`,
+  `NotebookRead` of a private path and `Grep` over one, naming the rule and never the content. `orch run` refuses to start Codex, DeepSeek,
   `claude` or `claude-sdk`, and `orch handoff` refuses to hand a manual agent a task, in a folder that holds private
   paths; `orch run local --private --input …` is the one way to process them, with a model on this machine. An
   unreadable list denies instead of allowing.
 - **Best effort.** Bash and PowerShell commands are checked as text: a command can still read a private file in a way
-  that check does not see (a script, a variable, `git diff`, another program), and tools of other MCP servers are not
-  checked. The hook does not reach into the headless Claude Code of the `claude`, `claude-sdk` and `deepseek`
+  that check does not see (a script, a variable, `git diff` or `git log -p` of a tracked private file, a bare name for
+  a file that does not exist yet, another program), and tools of other MCP servers are not checked. The list, its
+  folder and the hook's interpreter cache are guarded against edits from a shell, and `orch private remove` is denied
+  there, but this is a guard against accidents, not a sandbox against an agent that sets out to get around it. The hook does not reach into the headless Claude Code of the `claude`, `claude-sdk` and `deepseek`
   executors; the refusal to start them in a folder with private paths is what protects them.
 - **Not protected.** **The names** of private files and folders: `Glob` and `LS`, `ls` and the like are allowed, and the
   rules and a count of matching files are shown in the session (`orch status`, `orch private list`), so your model

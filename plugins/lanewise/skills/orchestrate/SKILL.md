@@ -69,7 +69,7 @@ steps wait on it), the **files** it changes, **dependencies**. With ≥ 3 subtas
 7. **Content the operator says must not leave the machine**: `orch private add <glob>`; then only
    `orch run local --private --mode analysis --input <paths>` works on it — no other lane and no fallback but waiting
    or the operator. A hook denies you and your subagents those paths and cloud executors do not start where they are;
-   Bash is checked best effort, so on a denial do not look for another way (`orch guide local`, Private paths).
+   Bash is checked best effort, so on a denial do not look for another way; only the operator runs `orch private remove` (`orch guide local`, Private paths).
    `local/*` slots (models on this machine, no tools) also take difficulty ≤ 2 text work when the paid lanes are
    `TIGHT` or `low`.
 

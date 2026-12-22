@@ -70,6 +70,15 @@ if command -v cygpath >/dev/null 2>&1; then
 elif [[ "$(uname -s)" == Linux && "$T" != /mnt/* ]]; then
   $ORCH private check SECRET/A.TXT >/dev/null; expect_rc 0 $? "check: case-sensitive on Linux"
 fi
+# the other spellings of a Windows path: a trailing dot or space, a data stream, the namespace prefixes
+if command -v cygpath >/dev/null 2>&1; then
+  UNCP=$(printf '%s' "$PPN" | tr / '\\')
+  for form in "notes.private." "notes.private " 'notes.private::$DATA' 'notes.private:stream' "$PPN/secret/a.txt." \
+              "\\\\?\\$UNCP\\secret\\a.txt" "\\\\.\\$UNCP\\secret\\a.txt" "$UNCP\\SECRET\\a.txt"; do
+    $ORCH private check "$form" >/dev/null; expect_rc 1 $? "check: the Windows form '$form' is private"
+  done
+  unset UNCP form
+fi
 # a symlink to a private file is private, and so is a path through a link to a private directory
 if ln -s secret/a.txt "$PP/link.txt" 2>/dev/null && [[ -L "$PP/link.txt" ]]; then
   ln -s secret "$PP/sec-link"
@@ -89,6 +98,18 @@ $ORCH private check log1.dat >/dev/null; expect_rc 1 $? "check: ? and [0-9]"
 $ORCH private check logs.dat log12.dat >/dev/null; expect_rc 0 $? "check: ? and [0-9] match one character each"
 $ORCH private remove '**/*.key' 'lo?[0-9].dat' >/dev/null; rm -f deep.key pub/x/y.key pub/keys.txt log1.dat logs.dat log12.dat; rmdir pub/x
 
+# {a,b} alternatives (nested too), and `**` that is not a whole path segment
+$ORCH private add '*.{key,pem}' 'cfg/{a,{b,c}}.ini' >/dev/null; expect_rc 0 $? "add a glob with braces"
+$ORCH private check x.key >/dev/null; expect_rc 1 $? "check: {key,pem} → key"
+$ORCH private check y.pem >/dev/null; expect_rc 1 $? "check: {key,pem} → pem"
+$ORCH private check cfg/a.ini cfg/c.ini >/dev/null; expect_rc 1 $? "check: nested braces"
+$ORCH private check x.txt cfg/d.ini cfg/ab.ini >/dev/null; expect_rc 0 $? "check: what no alternative names is not private"
+$ORCH private remove '*.{key,pem}' 'cfg/{a,{b,c}}.ini' >/dev/null
+out=$($ORCH private add 'zz/**.key' 2>&1); contains "$out" "crosses folders only as a whole path segment" "add warns about ** glued to other characters"
+$ORCH private check zz/a/b.key >/dev/null; expect_rc 0 $? "check: zz/**.key does not cross folders"
+$ORCH private check zz/b.key >/dev/null; expect_rc 1 $? "…it is *.key inside zz"
+$ORCH private remove 'zz/**.key' >/dev/null
+out=$($ORCH private add --help | tr '\n' ' ' | tr -s ' '); contains "$out" "whole path segment" "add --help says how ** works"
 # a glob that would cover the whole directory
 for g in '**' '*' '.' '**/*'; do
   $ORCH private add "$g" >/dev/null 2>&1; expect_rc 2 $? "add '$g' (the whole directory) is refused"
@@ -165,9 +186,13 @@ gdeny "Grep over the project with a glob that could reach them" Grep pattern=x "
 gdeny "Grep over the project with a name glob that reaches a private name" Grep pattern=x "glob=*.private"
 gdeny "Grep with a brace glob that includes one" Grep pattern=x "glob=*.{md,txt}"
 gallow "Grep with a glob that excludes every private file" Grep pattern=x "glob=*.md"
-gallow "Grep with a type that excludes every private file" Grep pattern=x type=md
-gdeny "Grep with a type that includes one" Grep pattern=x type=txt
+gdeny "Grep with a type: a type never leaves a private file out (ripgrep's type table is not copied)" Grep pattern=x type=md
+gdeny "…whatever the type" Grep pattern=x type=txt
 gdeny "Grep with a type it does not know" Grep pattern=x type=zzz
+gdeny "Grep with a type and a glob that leaves the private files in" Grep pattern=x type=md "glob=*.private"
+gallow "Grep: a comma-split glob that excludes the private files (the tool splits on commas)" Grep pattern=x "glob=!secret/**,*.md"
+gallow "Grep: a space-split glob that excludes them" Grep pattern=x "glob=!secret/** *.md"
+gdeny "Grep: a glob with an exclusion that leaves a private file in" Grep pattern=x "glob=!secret/**,*.private"
 gallow "Grep over a directory with nothing private in it" Grep pattern=x "path=$PPN/pub"
 gallow "Grep over an unrelated directory" Grep pattern=x "path=$OTHERN"
 GCWD="$OTHERN" gallow "Grep with no path from an unrelated directory" Grep pattern=x
@@ -222,7 +247,10 @@ ballow "orch.cmd run local --private --input secret/a.txt \"x\""
 ballow "orch private check secret/a.txt notes.private"
 bdeny "orch run local --input secret/a.txt \"x\""                  # without --private the run is refused anyway
 bdeny "orch run local --private --input pub/c.txt secret/a.txt"     # only the values of --input
-bdeny "orch run local --private --prompt-file secret/a.txt"
+ballow "orch run local --private --prompt-file secret/a.txt"     # a private prompt file: local --private only
+ballow "orch run local --private --prompt-file=secret/a.txt"
+bdeny "orch run local --prompt-file secret/a.txt"                  # without --private
+bdeny "orch run codex --prompt-file secret/a.txt"
 bdeny "orch run codex --input secret/a.txt \"x\""
 bdeny "orch run local --private --input pub/c.txt && cat secret/a.txt"
 # the list itself is changed by the operator's commands, not by editing the file
@@ -230,8 +258,60 @@ gdeny "Write to the list file" Write "file_path=$ORCH_HOME/private_paths.json" c
 gdeny "Edit of the list file" Edit "file_path=$ORCH_HOME/private_paths.json" old_string=a new_string=b
 gallow "Read of the list file (it holds globs, not content)" Read "file_path=$ORCH_HOME/private_paths.json"
 bdeny "echo '{}' > $ORCH_HOME/private_paths.json"
-bdeny "rm private_paths.json"
+bdeny "cd $ORCH_HOME && rm private_paths.json"
 ballow "orch private list"
+# the list, the guard's interpreter cache and the personal folder: judged as resolved paths, not by a word of the text
+bdeny "printf x > $ORCH_HOME/private_p'ath's.json"           # quotes spliced into the name
+bdeny "rm $ORCH_HOME/private_paths.js[o]n"
+bdeny "rm $ORCH_HOME/private_p*"
+bdeny "cat $ORCH_HOME/private_paths.json"
+bdeny "cd $ORCH_HOME && mv *.json /tmp"
+bdeny "mv $ORCH_HOME $ORCH_HOME.bak"
+bdeny "chmod 000 $ORCH_HOME"
+bdeny "chown nobody $ORCH_HOME/"
+bdeny "rm -rf $ORCH_HOME"
+ballow "ls $ORCH_HOME"
+ballow "cd $ORCH_HOME && ls"
+ballow "cat $ORCH_HOME/usage.jsonl"
+FAKEPY=/opt/fake/bin/python3; PPCACHE="$PPH/.hook-python-test"; printf '%s\n' "$FAKEPY" > "$PPCACHE"
+bdeny "echo x > $ORCH_HOME/.hook-python-test"
+bdeny "echo x > $ORCH_HOME/.hook-python-posix"                # not there yet: still the cache's name
+bdeny "rm $ORCH_HOME/.hook-python-*"
+bdeny "cp /tmp/evil $FAKEPY"
+bdeny "echo x > $FAKEPY"
+ballow "$FAKEPY script.py"                                     # running the interpreter is not changing it
+gdeny "Write to the hook's interpreter cache" Write "file_path=$ORCH_HOME/.hook-python-test" content=x
+gdeny "Edit of the interpreter the cache names" Edit "file_path=$FAKEPY" old_string=a new_string=b
+rm -f "$PPCACHE"
+# only the operator removes a rule: from a guarded shell it is denied however the command is dressed
+bdeny "orch private remove 'secret/**'"
+bdeny "cd /tmp && orch private remove --path $PPN 'secret/**'"
+bdeny "env -u ORCH_WORKER orch private remove 'secret/**'"
+bdeny "$PLUGIN/bin/orch private remove x"
+bdeny "sudo -E orch private remove x"
+bdeny "FOO=1 orch.cmd private remove x"
+bdeny "bash -c 'orch private remove x'"
+bdeny "sh $PLUGIN/bin/orch private remove x"
+ballow "echo orch private remove"
+ballow "orch private add 'x/**'"
+ballow "orch private add 'secret/**'"
+# the exemption of an orch command is for the orch command's own operands
+bdeny "cat -- orch run local --private --input secret/a.txt"
+bdeny "cat orch private check secret/a.txt"
+bdeny "echo orch run local --private --input secret/a.txt"
+bdeny "cat secret/a.txt # orch run local --private --input secret/a.txt"
+ballow "echo hi # cat secret/a.txt"                             # a comment is not read
+ballow "env FOO=1 orch run local --private --input secret/a.txt x"
+ballow "sh $PLUGIN/bin/orch run local --private --input secret/a.txt x"
+# readers of a whole tree: more programs, and a pipeline from a lister of a tree
+bdeny "diff -r . /tmp/backup"
+bdeny "git ls-files | xargs cat"
+bdeny "ls -R | xargs cat"
+bdeny "git -C . grep x"
+ballow "git ls-files | head"                                    # head reads the names as text
+ballow "diff -r pub /tmp/backup"
+ballow "git commit -m grep"
+ballow "git log --oneline --grep=x"
 GCWD="$OTHERN" gallow "Bash: a command in another directory" Bash "command=cat secret.txt"
 GCWD="$OTHERN" gallow "Bash: grep -r in another directory" Bash "command=grep -r x ."
 gallow "Bash: cd to another directory, then search there" Bash "command=cd $OTHERN && grep -r x ."
@@ -239,6 +319,12 @@ gallow "Bash: cd to another directory, then read a same-named file" Bash "comman
 gdeny "PowerShell: Get-Content of a private file" PowerShell "command=Get-Content secret/a.txt"
 gdeny "PowerShell: a recursive search from the project" PowerShell "command=Get-ChildItem -Recurse | Select-String x"
 gallow "PowerShell: a command with no path" PowerShell "command=Get-Date"
+gdeny "PowerShell: Get-ChildItem -Recurse into Get-Content" PowerShell "command=Get-ChildItem -Recurse | Get-Content"
+gdeny "PowerShell: gci -r into gc" PowerShell "command=gci -r | gc"
+gdeny "PowerShell: a recursive listing into ForEach-Object" PowerShell 'command=Get-ChildItem -Recurse | ForEach-Object { Get-Content $_.FullName }'
+gdeny "PowerShell: dir /s into Get-Content" PowerShell "command=dir /s | Get-Content"
+gallow "PowerShell: a recursive listing of a folder with nothing private" PowerShell "command=Get-ChildItem -Recurse pub | Get-Content"
+gdeny "PowerShell: cat (Get-Content) of a private file" PowerShell "command=cat secret/a.txt"
 
 # an executor does not change the list
 out=$(ORCH_WORKER=dee-1 $ORCH private add 'x/**' 2>&1); expect_rc 1 $? "an executor (ORCH_WORKER) cannot add a private glob"
@@ -255,7 +341,33 @@ $ORCH private check "$W1N/secret/a.txt" >/dev/null; expect_rc 1 $? "check: the m
 GCWD="$W1N" gdeny "Read in a worktree" Read "file_path=$W1N/secret/a.txt"
 GCWD="$W1N" gallow "Read of a public file in a worktree" Read "file_path=$W1N/pub/c.txt"
 GCWD="$W1N" gdeny "Grep over a worktree that holds a private file" Grep pattern=x
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W1N/pub" "x" 2>&1); expect_rc 2 $? "run codex from a subfolder of a worktree whose rule directory holds private paths → refused"
 rm -rf "$W1/secret"
+# a rule of a folder below the main tree, and of a folder above it, applies to the same place in each worktree
+mkdir -p clients && echo "PRIVATE-CONTENT-MARKER" > clients/c.txt
+$ORCH private add --path "$PPN/clients" '**' --force >/dev/null
+$ORCH worktree add w3 >/dev/null; W3="$T/pp.wt/w3"; W3N="$(native "$W3")"
+mkdir -p "$W3/clients" && echo "PRIVATE-CONTENT-MARKER" > "$W3/clients/a.txt"
+$ORCH private check "$W3N/clients/a.txt" >/dev/null; expect_rc 1 $? "check: a rule of a folder below the main tree applies at the same place in its worktree"
+GCWD="$W3N" gdeny "Read in a worktree, rule of a folder below the main tree" Read "file_path=$W3N/clients/a.txt"
+GCWD="$W3N" gallow "…a public file of that worktree" Read "file_path=$W3N/pub/c.txt"
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W3N" "x" 2>&1); expect_rc 2 $? "run codex in that worktree → refused"
+$ORCH private remove --path "$PPN/clients" '**' >/dev/null; rm -rf clients "$W3/clients"
+$ORCH private add --path "$(native "$T")" 'pp/up-secret/**' >/dev/null
+mkdir -p "$W3/up-secret" && echo "PRIVATE-CONTENT-MARKER" > "$W3/up-secret/u.txt"
+$ORCH private check "$W3N/up-secret/u.txt" >/dev/null; expect_rc 1 $? "check: a rule of a folder above the main tree applies to its worktree as to the main tree"
+GCWD="$W3N" gdeny "Read in a worktree, rule of a folder above the main tree" Read "file_path=$W3N/up-secret/u.txt"
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W3N" "x" 2>&1); expect_rc 2 $? "run codex in that worktree → refused too"
+$ORCH private remove --path "$(native "$T")" 'pp/up-secret/**' >/dev/null; rm -rf "$W3/up-secret"
+
+# a rule can reach into a folder that is usually skipped
+mkdir -p node_modules/pkg node_modules/solo && : > node_modules/pkg/id.pem && : > .git/x.pem && echo s > node_modules/solo/s.txt
+$ORCH private add '**/*.pem' >/dev/null; $ORCH private add --path "$PPN/node_modules" 'solo/**' >/dev/null
+$ORCH private list --json | $PY -c 'import json, sys; d = json.load(sys.stdin); assert d["files"] == 6, d' \
+  && ok "list counts the private files inside .git and node_modules (a rule's own directory too)" || bad "pruned folders: $($ORCH private list --json)"
+gdeny "Grep over a folder of node_modules that holds a private file" Grep pattern=x "path=$PPN/node_modules/pkg"
+$ORCH private remove '**/*.pem' >/dev/null; $ORCH private remove --path "$PPN/node_modules" 'solo/**' >/dev/null
+rm -rf node_modules .git/x.pem
 
 # ── fail closed ───────────────────────────────────────────────────────────────────────────────────────────────────
 cp "$PPH/private_paths.json" "$T/pp-list.json"
@@ -276,6 +388,12 @@ printf '{"version": 1, "paths": {"%s": ["../x"]}}' "$PPN" > "$PPH/private_paths.
 gdeny "a glob that cannot be right is not skipped" Read "file_path=$PPN/pub/c.txt"
 printf '{"version": 1, "paths": []}' > "$PPH/private_paths.json"
 gdeny "paths of the wrong type" Read "file_path=$PPN/pub/c.txt"
+printf '{"version": 1, "paths": {"relative/dir": ["**"]}}' > "$PPH/private_paths.json"
+gdeny "a relative directory key is not skipped (it would match nothing)" Read "file_path=$PPN/pub/c.txt"
+out=$($ORCH private list 2>&1); contains "$out" "relative/dir" "…and list names the key"
+contains "$out" "not an absolute path" "…and says what is wrong"
+printf '{"version": 1, "paths": {"  ": ["**"]}}' > "$PPH/private_paths.json"
+gdeny "a blank directory key" Read "file_path=$PPN/pub/c.txt"
 rm -f "$PPH/private_paths.json"; mkdir "$PPH/private_paths.json"
 gdeny "a list that is a directory (unreadable)" Read "file_path=$PPN/pub/c.txt"
 rmdir "$PPH/private_paths.json"; cp "$T/pp-list.json" "$PPH/private_paths.json"
@@ -316,6 +434,29 @@ out=$(echo "$READ_PRIVATE" | ORCH_WORKER=dee-1 ORCH_HOME="$(native "$HYES")" PAT
 [[ $out == *'"deny"'* ]] && ok "run.sh private-guard: also inside a worker" || bad "launcher in a worker: $out"
 out=$(echo '{}' | ORCH_WORKER=dee-1 ORCH_HOME="$(native "$HYES")" PATH="$PB" /bin/sh "$PLUGIN/hooks/run.sh" session-start)
 [[ -z "$out" ]] && ok "…and no other event in a worker" || bad "launcher other event in a worker: $out"
+# the cached interpreter is trusted only as an absolute path to a file named python* or py*: anything else is found again
+PSTUB="$T/pp-stub"; mkdir -p "$PSTUB"; printf '#!/bin/sh\ncat >/dev/null\nexit 0\n' > "$PSTUB/draining-stub"; chmod +x "$PSTUB/draining-stub"
+echo "$READ_PRIVATE" | ORCH_HOME="$(native "$HYES")" PATH="$PB" /bin/sh "$PLUGIN/hooks/run.sh" private-guard >/dev/null
+for bad_cache in "$PSTUB/draining-stub:an executable that is not named python" "python3:a name, not a path" \
+                 "/nonexistent/dir/python3:a file that is not there" "$PSTUB:a folder"; do
+  for f in "$HYES"/.hook-python-*; do printf '%s\n' "${bad_cache%%:*}" > "$f"; done
+  out=$(echo "$READ_PRIVATE" | ORCH_HOME="$(native "$HYES")" PATH="$PB" /bin/sh "$PLUGIN/hooks/run.sh" private-guard)
+  [[ $out == *'"deny"'* ]] && ok "run.sh: a cached interpreter that is ${bad_cache#*:} is not run; the guard still denies" || bad "cache ${bad_cache#*:}: $out"
+done
+for f in "$HYES"/.hook-python-*; do [[ "$(head -1 "$f")" != "$PSTUB"* && "$(head -1 "$f")" != python3 ]] && ok "…and the cache is written again with a real interpreter" || bad "cache not repaired: $(cat "$f")"; break; done
+# a home folder that cannot be searched is not "no list"
+if [[ "$(id -u)" != 0 ]] && ! command -v cygpath >/dev/null 2>&1; then
+  HNOP="$T/pp-home-noperm"; mkdir -p "$HNOP"; cp "$PPH/private_paths.json" "$HNOP/"; chmod 000 "$HNOP"
+  out=$(echo "$READ_PRIVATE" | ORCH_HOME="$HNOP" PATH="$PB" /bin/sh "$PLUGIN/hooks/run.sh" private-guard); rc=$?
+  [[ $rc -eq 0 && $out == *'"deny"'* ]] && ok "run.sh private-guard: an unreadable home folder → a denial, not the fast exit" || bad "unreadable home: rc=$rc out=$out"
+  out=$(echo "$READ_PRIVATE" | ORCH_HOME="$HNOP" $ORCH hook private-guard)
+  [[ $out == *'"deny"'* && $out == *"cannot be read"* ]] && ok "orch hook private-guard: an unreadable home folder → a denial" || bad "unreadable home (python): $out"
+  out=$(echo '{"tool_name":"WebFetch","tool_input":{}}' | ORCH_HOME="$HNOP" $ORCH hook private-guard)
+  [[ -z "$out" ]] && ok "…a tool the guard does not cover is still allowed" || bad "unreadable home, other tool: $out"
+  chmod 755 "$HNOP"
+else
+  ok "unreadable-folder checks are skipped here (root or no POSIX permissions)"
+fi
 
 # ── orch run: a cloud executor does not start where private paths are ──────────────────────────────────────────────────
 n=$(before_log)
@@ -327,7 +468,7 @@ out=$(FAKE_CLAUDE=ok $ORCH run deepseek "x" 2>&1); expect_rc 2 $? "run deepseek 
 out=$(FAKE_CLAUDE=ok $ORCH run claude "x" 2>&1); expect_rc 2 $? "run claude → refused"
 out=$(FAKE_CLAUDE=ok $ORCH run claude-sdk "x" 2>&1); expect_rc 2 $? "run claude-sdk → refused"
 out=$(FAKE_CODEX=ok $ORCH run codex --cd "$PPN/secret" "x" 2>&1); expect_rc 2 $? "…also from inside a private directory"
-out=$(FAKE_CODEX=ok $ORCH run codex --cd "$PPN/pub" "x" 2>&1); expect_rc 0 $? "…but a subfolder that holds none is fine"
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$PPN/pub" "x" 2>&1); expect_rc 2 $? "…and from a subfolder that holds none itself (the executor can read the whole rule directory)"
 out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W1N" "in a worktree"); expect_rc 0 $? "run codex in a worktree without them → allowed"
 contains "$out" "in a worktree" "…and it ran"
 out=$(FAKE_CLAUDE=ok $ORCH run deepseek --cd "$W1N" "in a worktree"); expect_rc 0 $? "run deepseek in a worktree without them → allowed"
@@ -345,6 +486,21 @@ out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W2N" "x" 2>&1); expect_rc 2 $? "…so
 contains "$out" "tracks is in the worktree too" "…and says why"
 $ORCH private check "$W2N/tracked/t.txt" >/dev/null; expect_rc 1 $? "…and the files of that worktree are private"
 
+# a link in a folder no rule of its own touches, to a private directory of another rule
+if ln -s "$OTHER" "$PP2/probe" 2>/dev/null && [[ -L "$PP2/probe" ]]; then
+  rm -f "$PP2/probe"; mkdir -p "$OTHER/data" && echo "PRIVATE-CONTENT-MARKER" > "$OTHER/data/d.txt"
+  $ORCH private add --path "$OTHERN" 'data/**' >/dev/null
+  out=$(FAKE_CODEX=ok $ORCH run codex --cd "$PP2N" "no link yet"); expect_rc 0 $? "run codex in a folder no rule touches → allowed"
+  ln -s "$OTHER/data" "$PP2/link-to-data"
+  out=$(FAKE_CODEX=ok $ORCH run codex --cd "$PP2N" "x" 2>&1); expect_rc 2 $? "…refused once it holds a link to a private directory of another rule"
+  out=$(printf 'task' | (cd "$PP2" && ORCH_PROJECT_DIR="$PP2N" $ORCH handoff offer --title "link" 2>&1)); expect_rc 2 $? "…the manual lane too"
+  rm -f "$PP2/link-to-data"
+  out=$(FAKE_CODEX=ok $ORCH run codex --cd "$PP2N" "link gone"); expect_rc 0 $? "…allowed again when the link is gone"
+  $ORCH private remove --path "$OTHERN" 'data/**' >/dev/null; rm -rf "$OTHER/data"
+else
+  ok "symlinks are not available here: the link scan is skipped"
+fi
+
 # local runs: private input needs --private
 out=$(FAKE_CODEX=ok $ORCH run local --input secret/a.txt "x" 2>&1); expect_rc 2 $? "run local --input of a private file without --private → refused"
 contains "$out" "private input needs --private" "…and says so"
@@ -353,6 +509,14 @@ out=$($ORCH run local --private --mode analysis --input secret/a.txt "x" 2>&1); 
 [[ $rc -ne 2 && $out != *"private input"* && $out != *"holds private paths"* ]] && ok "run local --private --input of a private file → not refused by the guard (rc=$rc)" || bad "local --private refused: rc=$rc $out"
 out=$($ORCH run local --input pub/c.txt "x" 2>&1)
 [[ $out != *"private input"* ]] && ok "run local --input of a public file → not refused by the guard" || bad "public input refused: $out"
+out=$($ORCH run local --prompt-file secret/a.txt "x" 2>&1); expect_rc 2 $? "run local --prompt-file of a private file without --private → refused"
+contains "$out" "private input needs --private" "…and says so"
+out=$($ORCH run local --private --mode analysis --prompt-file secret/a.txt 2>&1); rc=$?
+[[ $rc -ne 2 && $out != *"private input"* && $out != *"prompt file"* ]] && ok "run local --private --prompt-file → not refused by the guard (rc=$rc)" || bad "local --private prompt file refused: rc=$rc $out"
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W1N" --prompt-file "$PPN/secret/a.txt" 2>&1); expect_rc 2 $? "run codex --prompt-file of a private file, in a clean folder → refused"
+contains "$out" "the prompt file" "…names the prompt file"
+out=$(cd "$OTHER" && FAKE_CODEX=ok $ORCH run deepseek --prompt-file "$PPN/secret/a.txt" 2>&1); expect_rc 2 $? "run deepseek --prompt-file of a private file from an unrelated folder → refused"
+out=$(cd "$OTHER" && FAKE_CODEX=ok $ORCH run codex --prompt-file "$OTHER/secret.txt" 2>&1); [[ $out != *"prompt file"* ]] && ok "a prompt file that is not private is not refused" || bad "public prompt file: $out"
 out=$($ORCH run local "no input" 2>&1)
 [[ $out != *"holds private paths"* ]] && ok "run local does not look at its working directory" || bad "local refused by its directory: $out"
 
@@ -364,8 +528,8 @@ out=$(printf 'task' | $ORCH handoff new --title "write" --write 2>&1); expect_rc
 out=$($ORCH handoff take "$PP_OFFER" 2>&1); expect_rc 2 $? "handoff take of a task offered earlier → refused"
 [[ ! -e "$PP/.lanewise/wt" ]] && ok "…no worktree was made for a refused task" || bad "a worktree was made"
 $ORCH private remove 'tracked/**' >/dev/null
-out=$(printf 'task' | $ORCH handoff offer --title "offer write" --write 2>&1); expect_rc 0 $? "handoff offer --write: private paths that git does not track are not in its worktree → allowed"
-$ORCH handoff close "$(grep -o 'AG-[0-9]*' <<<"$out" | head -1)" >/dev/null 2>&1
+out=$(printf 'task' | $ORCH handoff offer --title "offer write" --write 2>&1); expect_rc 2 $? "handoff offer --write with untracked private paths: the manual worktree sits inside the project → refused"
+contains "$out" "sits inside the project" "…and says why"
 
 # the status line, and a project the rules do not touch
 $ORCH private add 'tracked/**' >/dev/null
@@ -378,6 +542,7 @@ out=$($ORCH status); lacks "$out" "Private paths" "no rules, no line"
 
 # cleanup: the worktrees and the folders are inside $T; the personal folder is the suite's again
 git -C "$PP" worktree remove --force "$W1" >/dev/null 2>&1; git -C "$PP" worktree remove --force "$W2" >/dev/null 2>&1
+git -C "$PP" worktree remove --force "$W3" >/dev/null 2>&1
 export ORCH_HOME="$PP_SAVED_HOME"
-unset PP PPN PP2 PP2N PPH PP_SAVED_HOME PP_OFFER PB PT PPLOG HNO HYES W1 W1N W2 W2N OTHER OTHERN READ_PRIVATE
+unset PP PPN PP2 PP2N PPH PP_SAVED_HOME PP_OFFER PB PT PPLOG HNO HYES HNOP W1 W1N W2 W2N W3 W3N OTHER OTHERN READ_PRIVATE FAKEPY PPCACHE PSTUB
 cd "$REPO" || die "cannot return to the test repository"

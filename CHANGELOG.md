@@ -7,19 +7,27 @@
   directory covers all in it). Also `orch private remove`, `list [--all] [--json]` and `check <path>…`. Before, only a
   rule in the skill kept the orchestrator from reading the files of an `orch run local --private` task.
 - **A PreToolUse guard** (`orch hook private-guard`, a second PreToolUse entry in `hooks.json`) denies `Read`, `Edit`,
-  `Write`, `MultiEdit`, `NotebookEdit` of a private path and `Grep` over a private path or a tree that holds one (unless
-  `path`, `glob` or `type` leaves them out), for the session and for subagents, naming the rule and never the content.
+  `Write`, `MultiEdit`, `NotebookEdit`, `NotebookRead` of a private path and `Grep` over a private path or a tree that
+  holds one (unless `path` or `glob` leaves them out; `type` never does), for the session and for subagents, naming the
+  rule and never the content.
   `Glob` and `LS` stay allowed: names are not protected. `Bash` and `PowerShell` are checked best effort on the text of
   the command (a word that is a private path, a wildcard that expands to one, a recursive reader over a folder that holds
   one). An unreadable or malformed list, or an error in the guard, denies these tools instead of allowing them; with no
   list file `hooks/run.sh` exits before Python starts. The guard also runs with `ORCH_WORKER` set; the headless Claude Code
   of the `claude`, `claude-sdk` and `deepseek` executors loads no plugin hooks, so for them the next item is the protection.
   The `--input` values of an `orch run local --private` command are not read as paths (that is how private files are
-  processed); editing `private_paths.json` by hand is denied, and an executor cannot run `orch private add|remove`.
+  processed), and only when `orch` is the command's program. The list, the hook's interpreter cache and the folder
+  `~/.lanewise` are guarded against edits from a file tool or a shell command (resolved paths, not words), `orch
+  private remove` is denied from a guarded shell (only the operator removes a rule), the launcher runs a cached
+  interpreter only if it is an absolute path named `python*`/`py*`, and a home folder that cannot be searched is not
+  read as "no list". An executor cannot run `orch private add|remove`. Rules also apply at the same relative place in
+  each linked worktree, wherever the rule's directory lies; globs take `{a,b}`, and `**` crosses folders only as a
+  whole path segment (`add` warns about `secret/**.key`).
 - **`orch run` and the manual lane refuse where private paths are.** No executor except `local` starts in a working
-  folder that holds them, and `orch handoff new|offer|take` hands out no task for such a folder (exit 2), pointing to a
-  worktree (which holds tracked files only: a tracked private file is in it too) or to `orch run local --private`. A
-  `local` run refuses a private `--input` without `--private`.
+  folder that holds them (or whose parent rule directory does, or that holds a link to one), and `orch handoff
+  new|offer|take` hands out no task while the project folder holds any (exit 2), pointing to a worktree (which holds
+  tracked files only: a tracked private file is in it too) or to `orch run local --private`. A `local` run refuses a
+  private `--input` or `--prompt-file` without `--private`; every other executor refuses a private `--prompt-file`.
 - `orch status` and the session start show `Private paths: 3 rules, 12 files (…)` for a project that has any.
 
 ## 0.54.0

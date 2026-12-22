@@ -15,6 +15,9 @@
 - **A limit reset that leaves both reset times as they were is seen at once.** Its lower figures looked like an idle
   session's old ones and were dropped until the next 5-hour window; they are now recognized by a week lower than it was
   when the window opened.
+- **`claude-sdk` runs read large images.** The Agent SDK took at most 1 MiB per message from the CLI, so a run
+  whose agent read an image of about 750 KB or more failed (`JSON message exceeded maximum buffer size`); the limit is
+  now 64 MiB.
 
 ## 0.50.3
 

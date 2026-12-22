@@ -518,6 +518,7 @@ assert k["extra_args"] == {"no-session-persistence": None, "append-system-prompt
 sysfile = open(k["extra_args"]["append-system-prompt-file"], encoding="utf-8").read()
 assert "ROLE" in sysfile and "PROJECT-RULES" in sysfile, sysfile
 assert k["client_app"] == "lanewise/test" and k["disallowed_tools"] == ["Read(**/.env)"], k
+assert k["max_buffer_size"] == 64 * 1024 * 1024, k          # an image over ~750 KB overflowed the SDK's 1 MiB default
 EOF
 out=$(printf 'x' | PYTHONPATH="" $PY "$(native "$PLUGIN/adapters/_agent_sdk_runner.py")" "$(native "$T/sdkspec.json")" 2>&1); expect_rc 3 $? "the runner without the SDK package → exit 3"
 contains "$out" "orch agent-sdk install" "…and it names the install command"

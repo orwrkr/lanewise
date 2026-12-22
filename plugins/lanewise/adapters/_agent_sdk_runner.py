@@ -56,6 +56,11 @@ def to_event(msg, sdk, errors):
     return None
 
 
+# The longest JSON message the SDK accepts from the CLI. Its default, 1 MiB, fails a run whose agent reads an image of
+# about 750 KB (base64 adds a third); a PDF the Read tool accepts (32 MB) fits in this. Memory is taken only as needed.
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+
 def options(spec, sdk):
     """ClaudeAgentOptions from the adapter's spec: no settings, no MCP servers, the adapter's tools and rules. The role
     and project rules go to the CLI as a file (`--append-system-prompt-file`), not as text in the preset's `append`:
@@ -68,7 +73,7 @@ def options(spec, sdk):
         tools=list(spec["tools"]), allowed_tools=list(spec["allowed"]), disallowed_tools=list(spec["disallowed"]),
         permission_mode="dontAsk", setting_sources=[], strict_mcp_config=True,
         system_prompt={"type": "preset", "preset": "claude_code"},
-        extra_args=extra_args, client_app=spec.get("client_app") or None)
+        extra_args=extra_args, client_app=spec.get("client_app") or None, max_buffer_size=MAX_MESSAGE_BYTES)
 
 
 async def drive(spec, prompt, sdk):

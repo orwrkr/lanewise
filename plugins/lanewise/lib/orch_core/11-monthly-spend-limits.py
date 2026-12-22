@@ -130,11 +130,16 @@ def price_entry(model, provider):
     m = str(model or "").lower().split("[")[0].strip()
     provider = price_source(provider)
     entry = None
-    if provider == "claude":                      # the adapter reports aliases or ids like claude-sonnet-5-5-…
-        for fam in ("fable", "opus", "sonnet", "haiku"):
-            if fam in m:
-                entry = rates.get(fam)
-                break
+    if provider == "claude":                      # the adapter reports aliases or ids like claude-sonnet-5-6-…
+        # an entry of this very model (claude-fable-5-1, also with a suffix) wins over its family's current price
+        own = [k for k in rates if k.startswith("claude-") and m.startswith(k) and (m == k or m[len(k)] in "-_.")]
+        if own:
+            entry = rates[max(own, key=len)]
+        else:
+            for fam in ("fable", "opus", "sonnet", "haiku"):
+                if fam in m:
+                    entry = rates.get(fam)
+                    break
     if entry is None and m in rates:
         entry = rates[m]
     if entry is None:

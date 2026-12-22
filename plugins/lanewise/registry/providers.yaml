@@ -68,35 +68,35 @@ providers:
         good_for: [code search, context gathering, mechanical edits, summarizing logs and diffs]
       - id: claude/sonnet-medium
         agent: lanewise:orch-sonnet-medium
-        model: Claude Sonnet 5.5
+        model: Claude Sonnet 5.6
         effort: medium
         cost: 2
         max_difficulty: 3
         good_for: [routine implementation, tests following existing patterns, documentation, review of small diffs]
       - id: claude/sonnet-high
         agent: lanewise:orch-sonnet-high
-        model: Claude Sonnet 5.5
+        model: Claude Sonnet 5.6
         effort: high
         cost: 3
         max_difficulty: 4
         good_for: [medium-complexity features, debugging, review of Codex code, UI code]
       - id: claude/opus-high
         agent: lanewise:orch-opus-high
-        model: Claude Opus 5.5
+        model: Claude Opus 5.6
         effort: high
         cost: 4
         max_difficulty: 5
         good_for: [hard debugging, cross-module design, security review, analysing other executors' failures]
       - id: claude/opus-max
         agent: lanewise:orch-opus-max
-        model: Claude Opus 5.5
+        model: Claude Opus 5.6
         effort: max
         cost: 5
         max_difficulty: 5
         good_for: [the hardest architecture and correctness questions — rarely]
       - id: claude/fable-high
         agent: lanewise:orch-fable-high
-        model: Claude Fable 5.1 (if available on your plan)
+        model: Claude Fable 5.2 (if available on your plan)
         effort: high
         cost: 5
         max_difficulty: 5

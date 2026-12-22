@@ -482,8 +482,8 @@ If an assigned task hasn't been started within 30 minutes, you get a single remi
 ```
 Session 3f9a1c2e · “Config parser” · 29.10 12:01–16:40
   who                          model                    effort  what for                          input   cache  output
-  orchestrator                 claude-opus-5-5          xhigh   main thread                        1.2M     45M    310k
-  subagent orch-sonnet-high    claude-sonnet-5-5        high    Find parse() calls                  80k    1.1M     12k
+  orchestrator                 claude-opus-5-6          xhigh   main thread                        1.2M     45M    310k
+  subagent orch-sonnet-high    claude-sonnet-5-6        high    Find parse() calls                  80k    1.1M     12k
   codex                        gpt-6.1-terra            high    Implement the parser · OK · 6m     210k    1.8M     25k
   deepseek@work                deepseek-flash           high    Parser tests · OK · 3m              95k    600k    9.0k
   antigravity (manual)         Antigravity · Gemini 4…  High    Form UI check · DONE · 42m            —       —       —

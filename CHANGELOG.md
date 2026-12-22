@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.50.2
+
+- **Claude Opus 5.6, Sonnet 5.6 and Fable 5.2,** the models behind the `opus`, `sonnet` and `fable` aliases, are shown
+  by name, and the executor subagents and registry slots say so.
+- **Fable 5.2 is priced at its own rates** ($8 input, $40 output per 1M tokens); Fable usage was estimated 25% high.
+  Fable 5.1 keeps its rates under its own id, `claude-fable-5-1`, which takes precedence over the `fable` entry.
+- **A run's main model is the one it was started with,** not the background model of a short run: a one-word `sonnet`
+  run was logged as Haiku, which wrote more output tokens.
+
 ## 0.50.1
 
 - **Setting up a plan's API credits is easier to find.** `orch doctor` shows the Agent SDK behind `claude-sdk`: its

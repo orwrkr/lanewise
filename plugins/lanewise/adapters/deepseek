@@ -127,7 +127,7 @@ def main():
     config_dir.mkdir(parents=True, exist_ok=True)
     cmd = H.command(claude, model, run_dir, ["--setting-sources", "user"],
                     os.environ.get("ORCH_DEEPSEEK_EXTRA_ARGS"), say, system_extra=executor_note(model))
-    result, rc = H.run(cmd, child_env(key, model, config_dir))
+    result, rc = H.run(cmd, child_env(key, model, config_dir), model)
 
     if result is None:
         say("claude exited without a result (rc=%s) — see the log above" % rc)

@@ -10,7 +10,7 @@ env = {k: os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
 json.dump({"spec": spec, "env": env}, open(os.environ["FAKE_SDK_LOG"], "w", encoding="utf-8"), ensure_ascii=False)
 emit = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
 mode = os.environ.get("FAKE_SDK", "ok")
-if mode != "multi":
+if mode not in ("multi", "short"):
     emit({"type": "assistant", "error": None, "message": {"id": "m1", "model": "claude-sonnet-5-5", "content": [
         {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "app.txt"}}],
         "usage": {"input_tokens": 1000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 50}}})
@@ -39,6 +39,24 @@ if mode == "multi":             # two models with cache reads and writes (an Opu
                          "claude-haiku-5-5": {"inputTokens": 5000, "outputTokens": 2000,
                                                "cacheReadInputTokens": 100000, "cacheCreationInputTokens": 20000}},
           "assistant_errors": []})
+elif mode == "short":           # a short run: the model asked for has fewer tokens in total than the other one
+    import time
+    used = (("claude-haiku-5-5", 1208, 4), ("claude-sonnet-5-6", 7011, 16))
+    for model, i, o in used:
+        emit({"type": "assistant", "error": None, "message": {"id": model, "model": model, "content": [],
+              "usage": {"input_tokens": i, "output_tokens": o}}})
+    live = os.path.join(os.environ["ORCH_RUN_DIR"], "usage_live.json")
+    for _ in range(100):
+        try:
+            if len(json.load(open(live, encoding="utf-8")).get("models", {})) == 2:
+                break
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    open(os.environ["FAKE_SDK_LIVE"], "w", encoding="utf-8").write(open(live, encoding="utf-8").read())
+    emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "duration_ms": 10,
+          "result": "STATUS: DONE", "usage": {"input_tokens": 8219, "output_tokens": 20},
+          "modelUsage": {m: {"inputTokens": i, "outputTokens": o} for m, i, o in used}, "assistant_errors": []})
 elif mode == "ok":
     emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 2, "duration_ms": 1200,
           "result": "STATUS: DONE\nPrompt was: " + prompt.strip(), "total_cost_usd": 0.01,
@@ -383,6 +401,45 @@ assert abs(r["cost_usd"] - (opus + haiku) / 1e6) < 1e-9, (r["cost_usd"], (opus +
 live = json.load(open(sys.argv[2], encoding="utf-8"))
 assert live["models"] == u["models"] and live["cache_write_tokens"] == 120000, live
 assert live["input_tokens"] == 126000 and live["cached_input_tokens"] == 2100000 and live["model"] == "claude-opus-5-5", live
+EOF
+# the main model of a run: the family of the requested model, else the most tokens in total (a short run's background
+# model may write more output); the same in usage.json (write_usage) and usage_live.json (write_live, through run())
+mkdir -p "$T/mainmodel"
+$PY -B - "$(native "$PLUGIN/adapters")" "$(native "$T/mainmodel")" <<'EOF' && ok "a run's main model: the requested family, else the most tokens in total, live and final" || bad "main model of a run"
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import _claude_headless as H
+d = Path(sys.argv[2])
+HAIKU, SONNET = "claude-haiku-5-5", "claude-sonnet-5-6"
+USED = ((HAIKU, 1208, 0, 16), (SONNET, 7011, 5072, 4))
+result = {"usage": {"input_tokens": 8219, "cache_read_input_tokens": 5072, "output_tokens": 20},
+          "modelUsage": {m: {"inputTokens": i, "cacheReadInputTokens": cr, "outputTokens": o} for m, i, cr, o in USED}}
+events = [{"type": "assistant", "message": {"id": m, "model": m, "content": [], "usage":
+           {"input_tokens": i, "cache_read_input_tokens": cr, "output_tokens": o}}} for m, i, cr, o in USED]
+(d / "stream.py").write_text("".join("print(%r)\n" % json.dumps(e) for e in events), encoding="utf-8")
+(d / "prompt").write_text("x", encoding="utf-8")
+os.environ.update({"ORCH_RUN_DIR": str(d), "ORCH_PROMPT_FILE": str(d / "prompt"), "ORCH_CWD": str(d)})
+def read(name):
+    return json.loads((d / name).read_text(encoding="utf-8"))["model"]
+for requested, want in (("sonnet", SONNET), (SONNET, SONNET), ("haiku", HAIKU), ("claude-sonnet-5-6[1m]", SONNET),
+                        ("deepseek-v4-pro", SONNET), ("", SONNET), (None, SONNET), ("opus", SONNET)):
+    H.write_usage(d, result, requested)
+    assert read("usage.json") == want, (requested, read("usage.json"))
+    H.run([sys.executable, str(d / "stream.py")], dict(os.environ), requested)
+    assert read("usage_live.json") == want, (requested, read("usage_live.json"))
+# several models of the requested family: the most tokens in total among them
+many = {"claude-opus-5-5": {"input_tokens": 10, "output_tokens": 9},
+        "claude-opus-5-6": {"input_tokens": 100, "output_tokens": 1}, SONNET: {"input_tokens": 1000}}
+assert H.main_model(many, "opus") == "claude-opus-5-6"
+EOF
+# the adapter hands the requested model on to the live usage
+out=$(FAKE_SDK=short $SDKRUN $ORCH run claude-sdk --model haiku --task "sdk short" "x"); expect_rc 0 $? "claude-sdk short run with a background model"
+$PY - "$ORCH_HOME/usage.jsonl" "$T/sdk_live.json" <<'EOF' && ok "…logged under the requested model, live and final" || bad "short run: main model"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if '"sdk short"' in l][-1]
+live = json.load(open(sys.argv[2], encoding="utf-8"))
+assert r["model"] == "claude-haiku-5-5" and live["model"] == "claude-haiku-5-5", (r["model"], live)
 EOF
 # the real runner turns SDK messages into the stream the adapter reads (a fake claude_agent_sdk package)
 mkdir -p "$T/fakesdk/claude_agent_sdk"

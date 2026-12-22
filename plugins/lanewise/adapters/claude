@@ -162,7 +162,7 @@ def main():
     env.update({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "DISABLE_AUTOUPDATER": "1"})
     isolation = ["--setting-sources", "user", "--settings", json.dumps({"disableAllHooks": True})]
     cmd = H.command(claude, model, run_dir, isolation, os.environ.get("ORCH_CLAUDE_EXTRA_ARGS"), say)
-    result, rc = H.run(cmd, env)
+    result, rc = H.run(cmd, env, model)
 
     if result is None:
         say("claude exited without a result (rc=%s); see the log above" % rc)

@@ -174,8 +174,9 @@ def _price_check_task(providers, table, sources, today):
             rates = ", ".join("%s %s" % (f, _price_fmt(cur[f])) for f in PRICE_RATE_FIELDS if f in cur)
             lines.append("- `%s`: %s" % (key, rates or "no rates"))
         if prov == "claude":
-            lines += ["", "The Claude keys are model families: report the rates of the newest model of that family "
-                      "that the page lists."]
+            lines += ["", "A Claude key that is a family (`opus`, `fable`): report the rates of the newest model "
+                      "of that family that the page lists. A key that is a model id (`claude-fable-5-1`): report "
+                      "that model's own rates."]
         lines.append("")
     lines += ["## Rules", "",
               "- Use only the official page named above and links within the same site.",

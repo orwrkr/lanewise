@@ -800,6 +800,16 @@ def spend_limits():
 
     # prices: claude alias and codex prefix matching, default fallback
     assert m.price_for("claude-sonnet-5-5-2026", "claude")["output"] == 10.0
+    # a model-id entry (claude-fable-5-1, also suffixed) wins over the family entry, which prices the current model
+    for mid, rate in (("fable", (8.0, 0.2, 10.0, 40.0)), ("claude-fable-5-2", (8.0, 0.2, 10.0, 40.0)),
+                      ("claude-fable-5-1", (10.0, 0.25, 12.5, 50.0)),
+                      ("claude-fable-5-1-20260101", (10.0, 0.25, 12.5, 50.0)),
+                      ("claude-fable-5-1[1m]", (10.0, 0.25, 12.5, 50.0)),
+                      ("claude-fable-5-10", (8.0, 0.2, 10.0, 40.0)),
+                      ("claude-opus-5-6", (4.0, 0.2, 5.0, 20.0)), ("claude-sonnet-5-6", (2.0, 0.1, 2.5, 10.0))):
+        p = m.price_for(mid, "claude")
+        assert (p["input"], p["cache_read"], p["cache_write"], p["output"]) == rate, (mid, p)
+        assert m.price_for(mid, "claude-sdk") == p, mid
     assert m.price_for("gpt-6.1-terra-something", "codex")["input"] == 1.0
     d = m.price_for("no-such-model", "deepseek")
     assert d["input"] == 3.0 and d["output"] == 15.0
@@ -973,6 +983,9 @@ def spend_limits():
     # display_name: a trailing [bracket] variant is stripped; an unknown model version stays as-is
     assert m.display_name("deepseek-v4-pro[1m]") == "DeepSeek V4 Pro"
     assert m.display_name("claude-opus-5-5-2026") == "Claude Opus 5.5"
+    assert m.display_name("claude-opus-5-6") == "Claude Opus 5.6"
+    assert m.display_name("claude-sonnet-5-6") == "Claude Sonnet 5.6"
+    assert m.display_name("claude-fable-5-2") == "Claude Fable 5.2"
     assert m.display_name("gpt-6.1-terra-something") == "GPT-6.1 Terra"
     assert m.display_name("claude-opus-6-0") == "claude-opus-6-0"
     assert m.display_name("deepseek-v4-pro") == "DeepSeek V4 Pro"

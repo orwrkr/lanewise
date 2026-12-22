@@ -138,7 +138,7 @@ def main():
     spec_file = run_dir / "sdk_spec.json"
     spec_file.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding="utf-8")
     cmd = [python, runner, str(spec_file)]
-    result, rc = H.run(cmd, env)
+    result, rc = H.run(cmd, env, model)
 
     if result is None:
         if rc == 3:

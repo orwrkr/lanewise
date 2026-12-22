@@ -36,8 +36,11 @@ Without `small` or `medium` the lane is unavailable. Other profile fields (`--op
 - `--input`: a file or a glob, relative to `--cd`; every file the model needs, since it can open none itself.
 - `--effort`: `low` turns thinking off (or takes the lowest level), `medium` and `high` set it.
 - `--mode write` is refused.
-- The context is the estimate of the input (characters / 3.5) plus `max_output`, in steps of 4096, at least 8192. An
-  input that does not fit ends the run (exit 1) with the numbers: split it, or raise `max_ctx`. Nothing is truncated.
+- The context is a deliberately high estimate of the input (characters / 2.5) plus `max_output`, in steps of 4096, at
+  least 8192. An input that does not fit the model's maximum or `max_ctx` ends the run (exit 1) with the numbers: split
+  it, or raise `max_ctx`. Nothing is truncated: Ollama gets `truncate: false`, and after the answer the server's own
+  count is checked (LM Studio: input tokens + `max_output` against the context it ran in; Ollama: `prompt_eval_count`
+  against `num_ctx`): over it, the run fails (exit 1, "the input may have been cut") and the answer is not kept.
 
 ## Private runs
 
@@ -47,8 +50,12 @@ name the files with `--input` and add `--private`.
 - `orch` prints only the outcome line, the STATUS word the answer starts with, the token counts and the path of
   `output.md`. Do not read that file: it is for the operator. The answer goes into no log, message or summary.
 - No other lane and no fallback: if the run cannot happen, wait or ask the operator.
-- A cloud model is refused. On LM Studio a private run goes on only when `lms link status` clearly says LM Link is off
-  (LM Link can serve a localhost request on another device): `lms link disable`, or use Ollama.
+- A cloud model is refused. On LM Studio a private run goes on only when the address it uses is the server `lms`
+  manages (the port `lms server status` reports while it runs, or the one this run started) and `lms link status`
+  clearly says LM Link is off (LM Link can serve a localhost request on another device): ask the operator for
+  `lms link disable`. Anything unclear counts as not off.
+- A failed private run says why in its own words only: no text from `lms` or from a server (which can repeat the
+  request) reaches the note, the log or the output, and no message points to another lane.
 - The inputs' paths and the prompt are yours and are not secret to this session: keep the content out of both.
 
 ## Memory and servers
@@ -57,13 +64,27 @@ name the files with `--input` and add `--private`.
   parameters) against the free VRAM plus the free RAM above the reserve. Else exit 75, `CAPACITY`.
 - One local run at a time: a second one ends with exit 75.
 - A server that is down is started for the run and stopped after it (`ollama serve` with `OLLAMA_NO_CLOUD=1`;
-  `lms server start`, and the daemon only if it was down); one that is up is left up. A model the run loaded is
-  unloaded after it; one that was already loaded stays.
+  `lms server start`, and the daemon only if it was down); one that is up is left up. Whatever a run tried to start is
+  stopped, even when the start failed or timed out, and afterwards the server must no longer answer (the log says so
+  when it does). `ollama serve` stays in the adapter's process group, so a stop by `orch` takes it too.
+- Models: one that was already loaded stays, and is never unloaded. Ollama: only a model known not to be loaded before
+  the run (`/api/ps` readable) gets `keep_alive: 30s` and the explicit unload after it. LM Studio: the instances of the
+  model are listed before the load; an instance with enough context is used as it is; the one a load returns is the
+  run's only if it was not listed, its echoed context must be at least what was asked, and a load that fails or times
+  out is followed by unloading any new instance of the model.
+- Stopped by `orch` (time limit, interrupt): the adapter gets 45 s between SIGTERM and the group kill
+  (`# orch-stop-grace`) to unload and stop what it loaded and started. `orch local scan` waits up to 60 s after Ctrl-C
+  for the adapter to do the same. Windows ends the adapter at once with its job object.
+- Numbers from a server (sizes, contexts, token counts) must be finite, not negative and bounded, else they count as
+  missing; a model with no usable size is not loaded.
 - Ollama: a server orch starts gets the desktop app's model folder (its "Model location"), which plain `ollama serve`
   would not see. The app's own server may listen on the whole network ("Expose Ollama to the network"): the lane still
   talks to it on loopback only, but other devices can then use it too.
 - LM Studio: without a headless daemon, `lms server start` opens the LM Studio app itself, and `lms daemon down` will
-  not close it; when the app was not running before, the run closes it again.
+  not close it. When the daemon was not running before, the run asks `lms daemon status --json` right after the start;
+  an app it names (`isDaemon: false`) is closed afterwards (with its processes) only if that process, by id and creation
+  time, started with this run. Anything less certain is left running and the log says so; a pid is never looked up at
+  cleanup time.
 - The first load reads the whole model from disk: from a hard disk that is a minute or more for a few GB. Keep the
   models you use most on an SSD.
 - Exit 75 from this lane records no availability block: `PROFILE_OFF` (no model set) or `CAPACITY` (memory, a server

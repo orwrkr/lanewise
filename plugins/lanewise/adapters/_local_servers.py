@@ -4,10 +4,12 @@
 # if you override `local` in the personal folder's adapters/, copy this file next to it.
 #
 # Everything here talks to loopback addresses only, through no proxy and following no redirect. A server is started
-# only when it is down, and only what was started here is stopped.
+# only when it is down, and only what was started here is stopped. Nothing a server or a CLI prints is copied into a
+# message: that text can repeat the request.
 import http.client
 import ipaddress
 import json
+import math
 import os
 import platform
 import re
@@ -30,6 +32,10 @@ CLI_TIMEOUT = 60                    # seconds an `lms` command gets
 GIB = 1024.0 ** 3
 BACKENDS = ("ollama", "lmstudio")
 BACKEND_NAMES = {"ollama": "Ollama", "lmstudio": "LM Studio"}
+MAX_CTX = 10000000                  # a context length or token count above this is not believed
+MAX_SIZE = 10 * 1024 ** 4           # nor is a model of more than 10 TB
+STOP_WAIT = 10                      # seconds a server gets to end, and to stop answering, once it was told to stop
+CLEAN_CLI_TIMEOUT = 12              # seconds an `lms` command gets while this run cleans up
 
 
 class Unavailable(Exception):
@@ -144,8 +150,28 @@ def _dicts(v):
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
-def number(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+def number(v, high=1e15):
+    """A number a server sent, or None: finite, not negative, at most `high` (no OverflowError for 1e400)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        ok = math.isfinite(float(v)) and 0 <= v <= high
+    except OverflowError:
+        return None
+    return v if ok else None
+
+
+def ctx_number(v):
+    return number(v, MAX_CTX)
+
+
+def size_number(v):
+    return number(v, MAX_SIZE)
+
+
+def log(msg):
+    """A line in the run's log (stderr: a scan prints its data on stdout)."""
+    print("[local] " + msg, file=sys.stderr, flush=True)
 
 
 # ───────── programs ─────────
@@ -208,12 +234,12 @@ def find_lms():
             or _first_file([Path.home() / ".lmstudio" / "bin" / ("lms.exe" if os.name == "nt" else "lms")]))
 
 
-def run_cli(binary, args, timeout=CLI_TIMEOUT):
+def run_cli(binary, args, timeout=CLI_TIMEOUT, env=None):
     """(exit code or None, stdout, stderr). Through files, not pipes: a daemon the command leaves running would hold a
     pipe open long after the command itself ended."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
-            rc = subprocess.run(argv(binary) + args, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+            rc = subprocess.run(argv(binary) + args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
                                 timeout=timeout).returncode
         except (OSError, subprocess.TimeoutExpired):
             rc = None
@@ -270,12 +296,13 @@ def _win_job(proc):
 
 
 class ServerProcess(object):
-    """A server this run starts, with its process tree: a job object on Windows, a process group on POSIX. Its output
-    is dropped: a server's log may hold request content."""
+    """A server this run starts. Windows: a kill-on-close job object holds its process tree. POSIX: it stays in this
+    process's own group (no new session), so when orch stops the adapter by its group, the server goes with it. Its
+    output is dropped: a server's log may hold request content."""
 
     def __init__(self, command, env):
         nt = os.name == "nt"
-        detach = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x4} if nt else {"start_new_session": True}
+        detach = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x4} if nt else {}
         self.proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, **detach)
         self.job = _win_job(self.proc) if nt else None
@@ -284,6 +311,7 @@ class ServerProcess(object):
         return self.proc.poll()
 
     def stop(self):
+        """Ask it to end, give it STOP_WAIT seconds, then kill it."""
         try:
             if os.name == "nt":
                 import ctypes
@@ -291,19 +319,141 @@ class ServerProcess(object):
                     subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, timeout=30)
             else:
-                os.killpg(self.proc.pid, signal.SIGTERM)
+                self.proc.terminate()
                 try:
-                    self.proc.wait(timeout=3)
+                    self.proc.wait(timeout=STOP_WAIT)
                 except subprocess.TimeoutExpired:
                     pass
-                os.killpg(self.proc.pid, signal.SIGKILL)
         except (OSError, subprocess.SubprocessError):
             pass
         try:
             self.proc.kill()
-            self.proc.wait(timeout=10)
+            self.proc.wait(timeout=STOP_WAIT)
         except (OSError, subprocess.SubprocessError):
             pass
+
+
+# ───────── process identity: what a process was when this run saw it start ─────────
+
+class ProcessIdentity(object):
+    """A process by its id and its creation time. An id alone can be reused by another program after the process ends.
+    Windows: the handle, kept open until close(), reserves the id for as long as it is held."""
+
+    def __init__(self, pid, token, created, handle=None):
+        self.pid, self.token, self.created, self.handle = pid, token, created, handle
+
+    def matches(self):
+        """Still the same process, and running."""
+        if self.handle is not None:
+            import ctypes
+            from ctypes import wintypes
+            return ctypes.WinDLL("kernel32").WaitForSingleObject(wintypes.HANDLE(self.handle), 0) == 0x102
+        now = process_identity(self.pid)
+        try:
+            return now is not None and now.token == self.token
+        finally:
+            if now is not None:
+                now.close()
+
+    def close(self):
+        if self.handle is not None:
+            import ctypes
+            from ctypes import wintypes
+            ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(self.handle))
+            self.handle = None
+
+    def kill_tree(self):
+        """End this process and the programs it started, only if it is still the one that was recorded. Returns False
+        when it was not touched."""
+        if not self.matches():
+            return False
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(self.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=30)
+                return True
+            family = [self.pid] + descendants(self.pid)
+            for pid in reversed(family):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            end = time.time() + STOP_WAIT
+            while time.time() < end and self.matches():
+                time.sleep(0.2)
+            if self.matches():
+                for pid in family:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return True
+
+
+def _identity_nt(pid):
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    handle = k32.OpenProcess(0x1000 | 0x100000, False, pid)         # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    if not handle:
+        return None
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not k32.GetProcessTimes(wintypes.HANDLE(handle), *[ctypes.byref(t) for t in times]) \
+            or k32.WaitForSingleObject(wintypes.HANDLE(handle), 0) != 0x102:        # not running any more
+        k32.CloseHandle(wintypes.HANDLE(handle))
+        return None
+    ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime               # 100 ns since 1601
+    return ProcessIdentity(pid, ticks, (ticks - 116444736000000000) / 1e7, handle)
+
+
+def _identity_proc(pid):
+    with open("/proc/%d/stat" % pid, "rb") as f:
+        text = f.read().decode("ascii", "replace")
+    fields = text[text.rindex(")") + 2:].split()          # the name in parentheses may hold spaces
+    if fields[0] in ("Z", "X"):
+        return None
+    start = int(fields[19]) / float(os.sysconf("SC_CLK_TCK"))        # seconds after boot
+    with open("/proc/uptime", "rb") as f:
+        up = float(f.read().split()[0])
+    return ProcessIdentity(pid, fields[19], time.time() - (up - start))
+
+
+def _identity_ps(pid):
+    rc, out, _ = run_cli("ps", ["-o", "lstart=", "-p", str(pid)], timeout=10, env=dict(os.environ, LC_ALL="C", LANG="C"))
+    started = " ".join(out.split())
+    if rc != 0 or not started:
+        return None
+    return ProcessIdentity(pid, started, time.mktime(time.strptime(started, "%a %b %d %H:%M:%S %Y")))
+
+
+def process_identity(pid):
+    """ProcessIdentity of a running process, or None when it is not running or cannot be read."""
+    try:
+        if os.name == "nt":
+            return _identity_nt(pid)
+        return _identity_ps(pid) if sys.platform == "darwin" else _identity_proc(pid)
+    except (OSError, ValueError, IndexError, OverflowError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+def descendants(pid):
+    """The ids of the programs `pid` started, and theirs (POSIX)."""
+    rc, out, _ = run_cli("ps", ["-A", "-o", "pid=,ppid="], timeout=20)
+    children = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if rc == 0 and len(parts) == 2 and all(p.isdigit() for p in parts):
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, todo = [], [pid]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            if child not in found and child != pid:
+                found.append(child)
+                todo.append(child)
+    return found
 
 
 def wait_up(check, process=None, seconds=START_WAIT):
@@ -324,7 +474,8 @@ class Backend(object):
 
     def __init__(self, url):
         self.url = url
-        self.started = False
+        self.attempted = False      # this run tried to start the server: whatever came of it, stop() ends it again
+        self.started = False        # ...and it answered afterwards
 
     def up(self):
         try:
@@ -334,6 +485,11 @@ class Backend(object):
         except ServerError:
             return True             # something listens there; the next request says what is wrong
         return True
+
+    def verify_down(self):
+        """After a stop: the server must not answer any more. A line in the log when it still does."""
+        if not wait_up(lambda: not self.up(), seconds=STOP_WAIT):
+            log("%s still answers at %s after it was stopped" % (BACKEND_NAMES[self.name], self.url))
 
 
 class Ollama(Backend):
@@ -360,33 +516,42 @@ class Ollama(Backend):
         folder = self.models_dir or (None if env.get("OLLAMA_MODELS") else ollama_app_models())
         if folder:
             env["OLLAMA_MODELS"] = folder
+        self.attempted = True
         try:
             self.process = ServerProcess(argv(self.binary) + ["serve"], env)
         except OSError as ex:
+            self.attempted = False
             raise Unavailable("cannot start %s serve: %s" % (self.binary, ex))
-        self.started = True
         if not wait_up(self.up, self.process):
             code = self.process.poll()
             self.stop()
             raise Unavailable("ollama serve did not come up at %s (%s)" % (
                 self.url, "it ended with code %s" % code if code is not None else "no answer in %d s" % START_WAIT))
+        self.started = True
 
     def stop(self):
         if self.process is not None:
             self.process.stop()
             self.process = None
+            self.verify_down()
+        self.attempted = self.started = False
 
     def loaded(self):
-        """{model name: context length, 0 when not reported}."""
+        """{model name: context length, 0 when not reported}; None when /api/ps does not say reliably (not an object
+        with a list of objects): then it is not known which models someone else loaded."""
+        raw = call(self.url, "/api/ps").get("models")
+        if not isinstance(raw, list) or not all(isinstance(m, dict) for m in raw):
+            return None
         out = {}
-        for m in _dicts(call(self.url, "/api/ps").get("models")):
+        for m in raw:
             for key in ("model", "name"):
                 if m.get(key):
-                    out[str(m[key])] = int(number(m.get("context_length")) or 0)
+                    out[str(m[key])] = int(ctx_number(m.get("context_length")) or 0)
         return out
 
     def models(self):
-        loaded = self.loaded()
+        inventory = self.loaded()
+        loaded = inventory or {}
         out = []
         for m in _dicts(call(self.url, "/api/tags").get("models")):
             name = str(m.get("model") or m.get("name") or "")
@@ -395,13 +560,14 @@ class Ollama(Backend):
             d = _dict(m.get("details"))
             names = {name, str(m.get("name") or name)}
             hit = [loaded[n] for n in names if n in loaded]
-            out.append({"id": name, "names": names, "size": number(m.get("size")),
+            out.append({"id": name, "names": names, "size": size_number(m.get("size")),
                         "params": d.get("parameter_size"), "quant": d.get("quantization_level"),
-                        "max_ctx": number(d.get("context_length")), "family": d.get("family"),
+                        "max_ctx": ctx_number(d.get("context_length")), "family": d.get("family"),
                         "caps": m.get("capabilities") if isinstance(m.get("capabilities"), list) else None,
                         "cloud": bool(m.get("remote_model") or m.get("remote_host")
                                       or re.search(r"[:-]cloud$", name)),
-                        "loaded": bool(hit), "loaded_ctx": max(hit) if hit else 0, "instance": None})
+                        "loaded": bool(hit), "loaded_ctx": max(hit) if hit else 0, "instance": None,
+                        "ownership_known": inventory is not None})
         return out
 
     def find(self, model_id):
@@ -420,7 +586,7 @@ class Ollama(Backend):
         if isinstance(info.get("capabilities"), list):
             model["caps"] = info["capabilities"]
         for key, value in _dict(info.get("model_info")).items():
-            if str(key).endswith(".context_length") and number(value):
+            if str(key).endswith(".context_length") and ctx_number(value):
                 model["max_ctx"] = int(value)
         d = _dict(info.get("details"))
         model["params"] = model["params"] or d.get("parameter_size")
@@ -438,9 +604,11 @@ class LMStudio(Backend):
     def __init__(self, url=None):
         self.binary = find_lms()
         self.daemon_was = self.daemon_status()     # before any other command, which might bring the daemon up
-        self.daemon_started = False
-        self.started_any = False
-        self.running_port = None
+        self.daemon_attempted = False
+        self.running_port = None            # the port `lms` says its server runs on, when it runs
+        self.started_port = None            # the port this run started it on
+        self.app = None                     # the LM Studio app this run opened: its ProcessIdentity
+        self.app_left = None                # why an app that may have been opened was not closed
         status = {}
         if self.binary:
             status = cli_json(run_cli(self.binary, ["server", "status", "--json", "--quiet"])[1])
@@ -460,6 +628,12 @@ class LMStudio(Backend):
         status = cli_json(out).get("status")
         return status if status in ("running", "not-running") else None
 
+    def managed(self):
+        """The server at this address is the one `lms` manages: it reported that port while it ran, or this run
+        started it there. Another program on another port is not what LM Link and `lms link` speak for."""
+        port = urlsplit(self.url).port
+        return bool(port) and port in (self.running_port, self.started_port)
+
     def start(self):
         if not self.binary:
             raise Unavailable("LM Studio's server is not running at %s and the lms program was not found" % self.url)
@@ -467,47 +641,73 @@ class LMStudio(Backend):
             raise Unavailable("LM Studio's server runs on port %d and does not answer at %s (profile lmstudio_url)"
                               % (self.running_port, self.url))
         if self.daemon_was == "not-running":
-            self.daemon_started = run_cli(self.binary, ["daemon", "up"])[0] == 0
-        self.started_any = True        # even a failed start may have opened the app
-        rc, out, err = run_cli(self.binary, ["server", "start", "--port", str(urlsplit(self.url).port)])
-        self.started = rc == 0
+            self.daemon_attempted = True
+            run_cli(self.binary, ["daemon", "up"])
+        before = time.time()
+        self.attempted = True       # even a failed start may have opened the server or the app
+        rc = run_cli(self.binary, ["server", "start", "--port", str(urlsplit(self.url).port)])[0]
+        if self.daemon_was == "not-running":
+            self.note_app(before)
         if rc != 0 or not wait_up(self.up):
-            detail = " ".join((err or out).split())[:200]
             self.stop()
-            raise Unavailable("`lms server start` did not bring up a server at %s%s" % (
-                self.url, " (%s)" % detail if detail else ""))
+            raise Unavailable("`lms server start` did not bring up a server at %s" % self.url)
+        self.started = True
+        self.started_port = urlsplit(self.url).port
+
+    def note_app(self, before):
+        """Without a headless daemon `lms server start` opens LM Studio itself: `lms daemon status --json` then says
+        {"status": "running", "pid": …, "isDaemon": false}, and `lms daemon down` refuses ("exit LM Studio to stop it").
+        The app was not running before this run, so this run ends it: but only a process seen starting right now, by its
+        id and creation time. What cannot be shown to be this run's is left running, and said so."""
+        state = cli_json(run_cli(self.binary, ["daemon", "status", "--json"])[1])
+        if state.get("status") == "not-running":
+            return
+        pid = state.get("pid")
+        if state.get("status") != "running":
+            self.app_left = "its status could not be read"
+        elif state.get("isDaemon") is True:
+            return                  # a headless daemon: `lms daemon down` ends it
+        elif not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid == os.getpid():
+            self.app_left = "its status names no process"
+        else:
+            found = process_identity(pid)
+            if found is not None and found.created >= before - 2:
+                self.app = found
+            else:
+                self.app_left = "it was not shown to start with this run"
+                if found is not None:
+                    found.close()
 
     def stop(self):
-        if self.started:
-            run_cli(self.binary, ["server", "stop"], timeout=30)
-            self.started = False
-        if self.daemon_started or (self.started_any and self.daemon_was == "not-running"):
-            run_cli(self.binary, ["daemon", "down"], timeout=30)
-            self.daemon_started = False
+        try:
+            if self.attempted:
+                run_cli(self.binary, ["server", "stop"], timeout=CLEAN_CLI_TIMEOUT)
+            if self.daemon_attempted or (self.attempted and self.daemon_was == "not-running"):
+                run_cli(self.binary, ["daemon", "down"], timeout=CLEAN_CLI_TIMEOUT)
             self.close_app()
-        self.started_any = False
+        finally:
+            if self.app is not None:
+                self.app.close()
+                self.app = None
+        if self.attempted:
+            self.verify_down()
+        self.attempted = self.started = self.daemon_attempted = False
 
     def close_app(self):
-        """Without a headless daemon `lms server start` opens LM Studio itself ({"status": "running", "pid": …,
-        "isDaemon": false}), and `lms daemon down` then refuses ("exit LM Studio to stop it"). It was not running
-        before this run started the server, so this run ends it, with its process tree."""
-        rc, out, _ = run_cli(self.binary, ["daemon", "status", "--json"])
-        state = cli_json(out)
-        pid = state.get("pid")
-        if state.get("status") != "running" or not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
-            return
-        try:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=30)
+        if self.app is not None:
+            if self.app.kill_tree():
+                log("LM Studio's app, which this run opened, was closed")
             else:
-                os.kill(pid, signal.SIGTERM)
-        except (OSError, subprocess.SubprocessError):
-            pass
+                log("LM Studio's app was not closed: the process recorded for it has ended or changed")
+        elif self.app_left:
+            log("LM Studio's app may be running and was left running (%s)" % self.app_left)
+        self.app_left = None
 
     def link_state(self):
-        """LM Link, which may serve a localhost request on another device: 'off' only when lms clearly says so, else
-        'on' or 'unknown'."""
+        """LM Link, which may serve a localhost request on another device: 'off' only when `lms` clearly says so, else
+        'on' or 'unknown'. JSON: `enabled` decides; else a status of disabled or off; "offline" counts only with no
+        peers and no device (LM Studio 0.4.32: {"status": "offline", "issues": ["notLoggedIn"], "peers": [],
+        "deviceIdentifier": null}). Text: an off phrase and no on phrase."""
         if not self.binary:
             return "unknown"
         for args in (["link", "status", "--json"], ["link", "status"]):
@@ -519,19 +719,24 @@ class LMStudio(Backend):
                 if isinstance(data.get("enabled"), bool):
                     return "on" if data["enabled"] else "off"
                 word = str(data.get("status") or data.get("state") or "").lower().replace("_", " ").replace("-", " ")
-                if word in ("disabled", "off", "not enabled", "offline", "not running", "stopped"):
-                    return "off"        # LM Studio 0.4: {"status": "offline", "issues": ["notLoggedIn"], "peers": []}
+                if word in ("disabled", "off", "not enabled"):
+                    return "off"
+                if word == "offline":
+                    peers = data.get("peers")
+                    idle = (peers is None or peers == []) and data.get("deviceIdentifier") is None
+                    return "off" if idle else "unknown"
                 return "on" if word in ("enabled", "on", "connected", "online") else "unknown"
             text = (out + "\n" + err).lower()
-            if re.search(r"\blm ?link (?:is )?not running\b", text):
-                return "off"            # "LM Link not running because you are not logged in."
-            if re.search(r"(?<!not )(?<!not-)\b(enabled|connected)\b", text):
+            if re.search(r"(?<!not )(?<!not-)\b(enabled|connected|online)\b", text):
                 return "on"
-            off = re.search(r"^\s*(?:(?:lm ?link(?: status)?|status|state)\s*)?(?::|is)?\s*(disabled|off|not[ -]enabled)\b",
-                            text, re.M)
-            if off:
-                return "off"
+            if (re.search(r"\blm ?link (?:is )?not running\b", text) or re.search(r"\b(?:disabled|not enabled)\b", text)
+                    or re.search(r"^\s*(?:(?:lm ?link(?: status)?|status|state)\s*)?(?::|is)?\s*off\b", text, re.M)):
+                return "off"            # "LM Link not running because you are not logged in."
         return "unknown"
+
+    def _instances(self, entry):
+        return [(str(i["id"]), int(ctx_number(_dict(i.get("config")).get("context_length")) or 0))
+                for i in _dicts(entry.get("loaded_instances")) if i.get("id")]
 
     def models(self):
         out = []
@@ -540,23 +745,30 @@ class LMStudio(Backend):
             if not key:
                 continue
             caps = _dict(m.get("capabilities"))
-            instances = [(str(i["id"]), int(number(_dict(i.get("config")).get("context_length")) or 0))
-                         for i in _dicts(m.get("loaded_instances")) if i.get("id")]
+            instances = self._instances(m)
             best = max(instances, key=lambda i: i[1]) if instances else (None, 0)
             reasoning = _dict(caps.get("reasoning"))
             options = reasoning.get("allowed_options")
             names = [n for n, on in (("tools", caps.get("trained_for_tool_use")), ("vision", caps.get("vision")),
                                      ("thinking", reasoning)) if on]
-            out.append({"id": key, "names": {key}, "size": number(m.get("size_bytes")),
+            out.append({"id": key, "names": {key}, "size": size_number(m.get("size_bytes")),
                         "params": m.get("params_string"), "quant": _dict(m.get("quantization")).get("name"),
-                        "max_ctx": number(m.get("max_context_length")), "family": m.get("architecture"),
+                        "max_ctx": ctx_number(m.get("max_context_length")), "family": m.get("architecture"),
                         "type": m.get("type"), "caps": names,
                         "reasoning": [str(o) for o in options] if isinstance(options, list) else [],
-                        "cloud": False, "loaded": bool(instances), "loaded_ctx": best[1], "instance": best[0]})
+                        "cloud": False, "loaded": bool(instances), "loaded_ctx": best[1], "instance": best[0],
+                        "ownership_known": True})
         return out
 
     def find(self, model_id):
         return next((m for m in self.models() if m["id"] == model_id), None)
+
+    def instances(self, model_id, timeout=30):
+        """[(instance id, context)] of the model now loaded."""
+        for m in _dicts(call(self.url, "/api/v1/models", timeout=timeout).get("models")):
+            if str(m.get("key") or "") == model_id:
+                return self._instances(m)
+        return []
 
     def load(self, model_id, ctx, timeout):
         return call(self.url, "/api/v1/models/load",
@@ -573,19 +785,21 @@ def backend(name, url=None):
 # ───────── memory ─────────
 
 def params_billions(text):
-    """'8.0B' → 8.0, '567M' → 0.567, '8x7B' → 56.0; None when it cannot be read."""
-    m = re.match(r"\s*(?:(\d+)\s*x\s*)?(\d+(?:\.\d+)?)\s*([kmbt])", str(text or ""), re.I)
+    """'8.0B' → 8.0, '567M' → 0.567, '8x7B' → 56.0; None when it cannot be read (or is not believable)."""
+    m = re.match(r"\s*(?:(\d{1,4})\s*x\s*)?(\d{1,9}(?:\.\d{1,9})?)\s*([kmbt])", str(text or ""), re.I)
     if not m:
         return None
     scale = {"k": 1e-6, "m": 1e-3, "b": 1.0, "t": 1e3}[m.group(3).lower()]
-    return int(m.group(1) or 1) * float(m.group(2)) * scale
+    value = int(m.group(1) or 1) * float(m.group(2)) * scale
+    return value if value <= 1e5 else None
 
 
 def need_gb(size_bytes, ctx, params):
-    """The memory a model takes: its weights and some overhead, plus the KV cache of the context."""
+    """The memory a model takes: its weights and some overhead, plus the KV cache of the context. A negative number
+    never lowers it."""
     billions = params_billions(params)
     per_1024 = 0.15 if billions is None else 0.1 if billions <= 14 else 0.2
-    return size_bytes * 1.15 / GIB + per_1024 * ctx / 1024.0
+    return max(0.0, float(size_bytes)) * 1.15 / GIB + per_1024 * max(0, ctx) / 1024.0
 
 
 def apple_silicon():

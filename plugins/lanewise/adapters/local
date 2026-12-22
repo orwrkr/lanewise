@@ -6,6 +6,7 @@
 # Also: `local --scan [--json] [--start]` (orch local scan) and `local --binaries` (orch doctor).
 #
 # orch-limit-detect: exit-code
+# orch-stop-grace: 45
 # orch-inputs: yes
 # orch-billing: local
 # orch-profile-env: small=ORCH_LOCAL_SMALL medium=ORCH_LOCAL_MEDIUM max_ctx=ORCH_LOCAL_MAX_CTX max_output=ORCH_LOCAL_MAX_OUTPUT ram_reserve_gb=ORCH_LOCAL_RAM_RESERVE_GB ollama_url=ORCH_LOCAL_OLLAMA_URL ollama_models=ORCH_LOCAL_OLLAMA_MODELS lmstudio_url=ORCH_LOCAL_LMSTUDIO_URL rules=ORCH_LOCAL_RULES
@@ -24,10 +25,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True        # no __pycache__ inside the plugin's adapters/
 import _local_servers as S  # noqa: E402
 
-CHARS_PER_TOKEN = 3.5
+CHARS_PER_TOKEN = 2.5               # a deliberate over-estimate: code and non-English text take more tokens per character
 MIN_CTX = 8192
 CTX_STEP = 4096
 SCAN_CTX = 16384
+RECONCILE_WAIT = 10                 # seconds a model load that did not answer may still take to show up
 TEMPERATURE = 0.2
 DEFAULTS = {"max_ctx": 32768, "max_output": 4096, "ram_reserve_gb": 6.0}
 SYSTEM_PROMPT = (
@@ -38,6 +40,7 @@ SYSTEM_PROMPT = (
 SETUP_HINT = ("See the installed models with `orch local scan`, then: orch profile set local <name> --opt "
               "small=<backend>:<id> --opt medium=<backend>:<id>, and orch profile use local <name> --default")
 stopping = False
+shield = {"depth": 0, "pending": None}
 
 
 def say(msg):
@@ -180,11 +183,26 @@ def as_partial(text, max_output):
     return text + "\n\n[orch] the answer was cut off at max_output=%d tokens" % max_output
 
 
+class Shielded(object):
+    """Cleanup that a stop signal must not cut short: the signal is held until the block ends."""
+
+    def __enter__(self):
+        shield["depth"] += 1
+
+    def __exit__(self, kind, value, trace):
+        shield["depth"] -= 1
+        if shield["depth"] == 0 and shield["pending"] is not None and kind is None:
+            code, shield["pending"] = shield["pending"], None
+            raise SystemExit(code)
+        return False
+
+
 def unload(server, what):
-    try:
-        server.unload(what, 2 if stopping else 15)
-    except (S.Down, S.TimedOut, S.ServerError) as ex:
-        say("could not unload %s (%s)" % (what, type(ex).__name__))
+    with Shielded():
+        try:
+            server.unload(what, 10 if stopping else 15)
+        except (S.Down, S.TimedOut, S.ServerError) as ex:
+            say("could not unload %s (%s)" % (what, type(ex).__name__))
 
 
 def chat_ollama(server, model, job, ctx):
@@ -194,8 +212,14 @@ def chat_ollama(server, model, job, ctx):
     think = ollama_think(model, job["effort"])
     if think is not None:
         body["think"] = think
-    ours = not model["loaded"]
-    if ours:                        # a model someone else loaded keeps its own keep-alive
+    ours = False
+    if model["ownership_known"] and not model["loaded"]:    # known not loaded: ask again, someone may have loaded it
+        try:
+            now = server.loaded()
+        except (S.Down, S.TimedOut, S.ServerError):
+            now = None
+        ours = now is not None and not (model["names"] & set(now))
+    if ours:                        # a model someone else loaded, or that may be, keeps its own keep-alive
         body["keep_alive"] = "30s"
     try:
         raw = S.call(server.url, "/api/chat", body, timeout=job["left"]())
@@ -208,20 +232,66 @@ def chat_ollama(server, model, job, ctx):
     message = raw.get("message") if isinstance(raw.get("message"), dict) else {}
     return {"raw": raw, "content": str(message.get("content") or ""), "truncated": raw.get("done_reason") == "length",
             "input_tokens": S.number(raw.get("prompt_eval_count")), "output_tokens": out, "reasoning_tokens": None,
-            "duration_s": seconds["total"], "load_time_s": seconds["load"],
+            "duration_s": seconds["total"], "load_time_s": seconds["load"], "ctx": ctx, "counts_output": False,
             "tokens_per_second": out / seconds["eval"] if out and seconds["eval"] else None}
+
+
+def reconcile_load(server, model_id, before, wait):
+    """A load that failed or did not answer in time may still complete on the server: unload what appeared there for
+    this model that was not there before the load (for up to `wait` seconds)."""
+    end = time.time() + wait
+    while True:
+        try:
+            new = [i for i, _ in server.instances(model_id, 10) if i not in before]
+        except (S.Down, S.TimedOut, S.ServerError):
+            new = []
+        for instance in new:
+            say("unloading %s, which this run's load left behind" % instance)
+            unload(server, instance)
+        if new or time.time() >= end:
+            return
+        time.sleep(1)
+
+
+def load_instance(server, model, ctx, job):
+    """Load the model. → (instance id, its effective context, whether this run's, load time). An instance that was
+    there before is never this run's, even if the load names it."""
+    model_id = model["id"]
+    before = {i for i, _ in server.instances(model_id)}             # the snapshot
+    wait = job["left"]()
+    cap = os.environ.get("ORCH_LOCAL_LOAD_WAIT") if os.environ.get("ORCH_TESTING") else None
+    try:
+        loaded = server.load(model_id, ctx, min(wait, float(cap)) if cap else wait)
+    except S.ServerError:
+        with Shielded():
+            reconcile_load(server, model_id, before, 0)
+        raise
+    except BaseException:           # no answer, a stop signal: the load may still finish
+        with Shielded():
+            reconcile_load(server, model_id, before, 3 if stopping else RECONCILE_WAIT)
+        raise
+    instance = loaded.get("instance_id")
+    instance = instance if isinstance(instance, str) and instance else None
+    if instance is None:
+        reconcile_load(server, model_id, before, 0)
+        raise S.Failed("LM Studio loaded the model but named no instance")
+    ours = instance not in before
+    effective = S.ctx_number(S._dict(loaded.get("load_config")).get("context_length"))
+    if effective is None or effective < ctx:
+        if ours:
+            unload(server, instance)
+        raise S.Failed("LM Studio loaded the model with %s, not the %d tokens of context this run needs: the input "
+                       "could be cut" % ("a context of %d" % effective if effective else "an unreported context", ctx))
+    load_time = S.number(loaded.get("load_time_seconds"))
+    say("loaded instance %s%s" % (instance, "" if load_time is None else " in %.1f s" % load_time))
+    return instance, int(effective), ours, load_time
 
 
 def chat_lmstudio(server, model, job, ctx, instance):
     """`instance`: an already loaded one with enough context, or None to load one (and unload it afterwards)."""
-    load_time, ours = None, instance is None
-    if ours:
-        loaded = server.load(model["id"], ctx, job["left"]())
-        instance = loaded.get("instance_id")
-        if not instance:
-            raise S.Failed("LM Studio loaded %s but named no instance: unload it in LM Studio" % model["id"])
-        load_time = S.number(loaded.get("load_time_seconds"))
-        say("loaded instance %s%s" % (instance, "" if load_time is None else " in %.1f s" % load_time))
+    load_time, ours = None, False
+    if instance is None:
+        instance, ctx, ours, load_time = load_instance(server, model, ctx, job)
     try:
         body = {"model": instance, "system_prompt": job["system"], "input": job["user"], "stream": False,
                 "store": False, "context_length": ctx, "temperature": TEMPERATURE,
@@ -244,18 +314,30 @@ def chat_lmstudio(server, model, job, ctx, instance):
             "input_tokens": S.number(stats.get("input_tokens")), "output_tokens": out,
             "reasoning_tokens": S.number(stats.get("reasoning_output_tokens")), "duration_s": elapsed,
             "load_time_s": load_time if load_time is not None else S.number(stats.get("model_load_time_seconds")),
-            "tokens_per_second": S.number(stats.get("tokens_per_second"))}
+            "tokens_per_second": S.number(stats.get("tokens_per_second")), "ctx": ctx, "counts_output": True}
+
+
+def check_not_cut(result, max_output):
+    """The server's own count of the input tokens, against the context the request ran in: over it means the server
+    may have cut the input, which no answer can make good."""
+    tokens = result["input_tokens"]
+    if tokens is not None and tokens + (max_output if result["counts_output"] else 0) > result["ctx"]:
+        raise S.Failed("the input may have been cut: the server counted %d input tokens%s in a context of %d" % (
+            tokens, " + %d for the answer" % max_output if result["counts_output"] else "", result["ctx"]))
 
 
 def generate(server, model_id, job, private):
     """Check that this model may and can run, then one request to it."""
     spec = "%s:%s" % (server.name, model_id)
     if server.name == "lmstudio":
+        if private and not server.managed():
+            raise S.Refused("a private run on LM Studio needs the server that `lms` manages, and %s is not it: ask the "
+                            "operator" % server.url)
         state = server.link_state()
         say("LM Link: %s" % state)
         if private and state != "off":
-            raise S.Refused("LM Link may serve this on another device (`lms link status` does not clearly say it is "
-                            "off): `lms link disable`, or use Ollama")
+            raise S.Refused("LM Link may serve this on another device, and `lms link status` does not clearly say it "
+                            "is off: ask the operator to run `lms link disable`, then retry")
     model = server.find(model_id)
     if model is None:
         raise S.Failed("%s is not installed (orch local scan lists what is)" % spec)
@@ -274,7 +356,8 @@ def generate(server, model_id, job, private):
     else:
         ctx = context_for(job["estimate"], job["max_output"], model["max_ctx"], job["max_ctx"])
         if not model["size"]:
-            raise S.Unavailable("the server does not report the size of %s, so it cannot be checked that it fits" % spec)
+            raise S.Unavailable("the server does not report a usable size of %s, so it cannot be checked that it fits"
+                                % spec)
         need = S.need_gb(model["size"], ctx, model["params"])
         if server.name == "ollama" and model["loaded"] and model["loaded_ctx"]:     # reloaded: only the extra context
             need = max(0.0, need - S.need_gb(model["size"], model["loaded_ctx"], model["params"]))
@@ -327,7 +410,8 @@ def run(run_dir, private):
                 say("%s is up at %s" % (S.BACKEND_NAMES[name], server.url))
             result = generate(server, model_id, job, private)
         finally:
-            server.stop()
+            with Shielded():
+                server.stop()
 
     if not private:
         (run_dir / "response.json").write_text(json.dumps(result["raw"], ensure_ascii=False, indent=1),
@@ -339,6 +423,7 @@ def run(run_dir, private):
         if result[key] is not None:
             usage[key] = round(result[key], 2)
     (run_dir / "usage.json").write_text(json.dumps(usage), encoding="utf-8")
+    check_not_cut(result, max_output)
     text = answer_text(result["content"])
     if not text:
         raise S.Failed("the model returned no answer text%s" % (
@@ -396,7 +481,8 @@ def scan_backend(name, start, vram, ram):
         entry["error"] = str(ex)
     finally:
         if server is not None:
-            server.stop()
+            with Shielded():
+                server.stop()
     return entry
 
 
@@ -465,6 +551,9 @@ def scan(as_json, start):
 def on_signal(signum, frame):
     global stopping
     stopping = True
+    if shield["depth"]:                     # cleanup is running: it finishes, then the run ends
+        shield["pending"] = 128 + signum
+        return
     raise SystemExit(128 + signum)          # the `finally` blocks unload and stop what this run loaded and started
 
 
@@ -486,7 +575,7 @@ def main(args):
     if "--binaries" in args:
         print(json.dumps({"ollama": S.find_ollama(), "lmstudio": S.find_lms()}))
         return 0
-    for name in ("SIGTERM", "SIGHUP"):
+    for name in ("SIGTERM", "SIGHUP", "SIGINT", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), on_signal)
     scanning = "--scan" in args

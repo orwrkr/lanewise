@@ -3,7 +3,7 @@ echo "── local lane: models on this machine (fake Ollama and LM Studio on lo
 # on two free localhost ports, and ORCH_LOCAL_FREE_GB (read only with ORCH_TESTING) stands for the free memory.
 LD="$T/local"; mkdir -p "$LD"
 cat > "$T/fakebin/fake_local.py" <<'EOF'
-import json, os, subprocess, sys, threading, time, urllib.request
+import json, os, signal, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 D = os.environ["FAKE_LOCAL_DIR"]
 GIB = 1024 ** 3
@@ -22,6 +22,9 @@ def put(name, value):
         json.dump(value, f)
 
 
+LOCK = threading.Lock()
+
+
 def model(name, gib, params, caps, **more):
     return dict({"name": name, "model": name, "size": int(gib * GIB), "capabilities": caps,
                  "details": {"family": "llama", "parameter_size": params, "quantization_level": "Q4_K_M"}}, **more)
@@ -31,12 +34,17 @@ THINKS = ["completion", "tools", "thinking"]
 TAGS = [model("small:7b", 4, "7B", THINKS), model("mid:13b", 9, "13B", ["completion"]),
         model("big:70b", 40, "70B", ["completion"]), model("gpt-oss:20b", 4, "20B", THINKS),
         model("plain:latest", 4, "7B", ["completion"]),
-        model("far:cloud", 0, "70B", ["completion"], remote_model="far", remote_host="https://ollama.invalid")]
+        model("far:cloud", 0, "70B", ["completion"], remote_model="far", remote_host="https://ollama.invalid"),
+        dict(model("neg:7b", 4, "7B", ["completion"]), size=-4 * GIB),             # numbers a server should never send
+        dict(model("hugesize:7b", 4, "7B", ["completion"]), size="__HUGE__"),
+        model("bigctx:7b", 4, "7B", ["completion"])]
 LM = [{"key": "vendor/small-7b", "type": "llm", "architecture": "llama", "size_bytes": 4 * GIB, "params_string": "7B",
        "quantization": {"name": "Q4_K_M"}, "max_context_length": 32768,
        "capabilities": {"vision": False, "trained_for_tool_use": True,
                         "reasoning": {"allowed_options": ["off", "low", "medium", "high"], "default": "medium"}}},
-      {"key": "vendor/embed", "type": "embedding", "size_bytes": GIB, "max_context_length": 2048}]
+      {"key": "vendor/embed", "type": "embedding", "size_bytes": GIB, "max_context_length": 2048},
+      {"key": "vendor/neg", "type": "llm", "size_bytes": -GIB, "max_context_length": 32768},
+      {"key": "vendor/hugectx", "type": "llm", "size_bytes": 4 * GIB, "params_string": "7B", "max_context_length": "__HUGE__"}]
 ANSWER = "STATUS: DONE\nANSWER-MARKER"
 
 
@@ -47,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, value, status=200, headers=()):
-        data = json.dumps(value).encode("utf-8")
+        data = json.dumps(value).encode("utf-8").replace(b'"__HUGE__"', b"1e400")     # a number no float holds
         self.send_response(status)
         for k, v in headers:
             self.send_header(k, v)
@@ -88,44 +96,74 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/tags":
             return self.reply({"models": TAGS})
         if self.path == "/api/ps":
+            if read("ollama-ps") == "malformed":
+                return self.reply({"models": "unavailable"})
             return self.reply({"models": [{"model": m, "context_length": c} for m, c in loaded.items()]})
         if self.path == "/api/show":
             hit = [m for m in TAGS if m["name"] == body["model"]][0]
             return self.reply(dict({k: hit[k] for k in ("capabilities", "details")},
-                                   model_info={"llama.context_length": 40960}))
+                                   model_info={"llama.context_length": "__HUGE__" if hit["name"] == "bigctx:7b" else 40960}))
         if self.path == "/api/chat" and not body["messages"]:
             loaded.pop(body["model"], None)
             put("ollama-loaded", loaded)
             return self.reply({"done": True})
+        if self.path == "/api/chat" and read("ollama-chat-error"):
+            return self.reply({"error": read("ollama-chat-error")}, 500)
         if self.path == "/api/chat":
             loaded[body["model"]] = body["options"]["num_ctx"]
             put("ollama-loaded", loaded)
             time.sleep(read("slow", 0))
             return self.reply({"message": {"content": "<think>THINKING-TEXT</think>\n" + ANSWER,
                                            "thinking": "THINKING-TEXT"},
-                               "done_reason": read("done_reason", "stop"), "prompt_eval_count": 123, "eval_count": 45,
+                               "done_reason": read("done_reason", "stop"),
+                               "prompt_eval_count": read("ollama-input-tokens", 123), "eval_count": 45,
                                "total_duration": 2000000000, "load_duration": 500000000, "eval_duration": 1500000000})
         self.reply({"error": "no such endpoint"}, 404)
 
     def lmstudio(self, method, body):
-        loaded = read("lm-loaded", {})
+        """Stateful: lm-loaded holds {model: [[instance id, context]]}; a load adds an instance, an unload removes it."""
         if self.path == "/api/v1/models":
+            loaded = read("lm-loaded", {})
             return self.reply({"models": [dict(m, loaded_instances=[
                 {"id": i, "config": {"context_length": c}} for i, c in loaded.get(m["key"], [])]) for m in LM]})
         if self.path == "/api/v1/models/load":
-            return self.reply({"instance_id": "inst-1", "load_time_seconds": 1.5, "status": "loaded",
-                               "load_config": {"context_length": body["context_length"]}})
+            time.sleep(read("lm-load-slow", 0))
+            with LOCK:
+                loaded = read("lm-loaded", {})
+                instances = loaded.setdefault(body["model"], [])
+                if read("lm-load-mode") == "existing" and instances:     # names an instance that was there already
+                    name, ctx = instances[0]
+                    return self.reply({"instance_id": name, "load_time_seconds": 0.1, "status": "loaded",
+                                       "load_config": {"context_length": read("lm-load-ctx", ctx)}})
+                count = read("lm-counter", 0) + 1
+                put("lm-counter", count)
+                ctx = read("lm-load-ctx", body["context_length"])
+                instances.append(["inst-%d" % count, ctx])
+                put("lm-loaded", loaded)
+            return self.reply({"instance_id": "inst-%d" % count, "load_time_seconds": 1.5, "status": "loaded",
+                               "load_config": {"context_length": ctx}})
         if self.path == "/api/v1/models/unload":
+            with LOCK:
+                loaded = read("lm-loaded", {})
+                for key in loaded:
+                    loaded[key] = [i for i in loaded[key] if i[0] != body["instance_id"]]
+                put("lm-loaded", loaded)
             return self.reply({"instance_id": body["instance_id"]})
         if self.path == "/api/v1/chat":
+            if not any(i[0] == body["model"] for v in read("lm-loaded", {}).values() for i in v):
+                return self.reply({"error": "no such instance"}, 404)
+            if read("lm-chat-error"):
+                return self.reply({"error": read("lm-chat-error")}, 500)
             return self.reply({"output": [{"type": "reasoning", "content": "THINKING-TEXT"},
                                           {"type": "message", "content": ANSWER}],
-                               "stats": {"input_tokens": 100, "total_output_tokens": 30, "reasoning_output_tokens": 5,
-                                         "tokens_per_second": 20.0, "time_to_first_token_seconds": 0.5}})
+                               "stats": {"input_tokens": read("lm-input-tokens", 100), "total_output_tokens": 30,
+                                         "reasoning_output_tokens": 5, "tokens_per_second": 20.0,
+                                         "time_to_first_token_seconds": 0.5}})
         self.reply({"error": "no such endpoint"}, 404)
 
 
 def serve(kind, port):
+    time.sleep(float(os.environ.get("FAKE_SERVE_DELAY", "0")))      # a server that is slow to come up
     Handler.kind = kind
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
@@ -140,10 +178,46 @@ def get(port, path):
         return False
 
 
+def detached():
+    return {"creationflags": 0x200 | 0x08000000} if os.name == "nt" else {"start_new_session": True}
+
+
+def spawn_idle():
+    """A process that does nothing for 15 minutes: stands for LM Studio's app, or for a program that is not this run's."""
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **detached())
+
+
+def alive(pid):
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.OpenProcess.restype = wintypes.HANDLE
+        handle = k32.OpenProcess(0x100000, False, pid)
+        if not handle:
+            return False
+        running = k32.WaitForSingleObject(wintypes.HANDLE(handle), 0) == 0x102
+        k32.CloseHandle(wintypes.HANDLE(handle))
+        return running
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            return f.read().decode("ascii", "replace").rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    except OSError:
+        pass
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def ollama_cli(args):
     put("ollama-env", {k: os.environ.get(k) for k in ("OLLAMA_HOST", "OLLAMA_NO_CLOUD", "OLLAMA_DEBUG")})
     if args != ["serve"] or os.environ.get("FAKE_OLLAMA") == "fail":
         return 3
+    if os.environ.get("FAKE_OLLAMA") == "slow":
+        time.sleep(3)
     serve("ollama", int(os.environ["OLLAMA_HOST"].rsplit(":", 1)[1]))
 
 
@@ -151,24 +225,56 @@ def lms_cli(args):
     with open(os.path.join(D, "lms.log"), "a", encoding="utf-8") as f:
         f.write(" ".join(args) + "\n")
     port = int(os.environ["FAKE_LMS_PORT"])
+    app = os.environ.get("FAKE_LMS_APP", "")        # "": a headless daemon; else LM Studio's app, with no daemon:
+    survivor = os.environ.get("FAKE_SURVIVOR_PID")  # own | foreign | nopid | statusfail | swap
     if args[:2] == ["daemon", "status"]:
-        print(json.dumps({"status": read("daemon", "not-running")}))
-    elif args[:2] in (["daemon", "up"], ["daemon", "down"]):
-        put("daemon", "running" if args[1] == "up" else "not-running")
+        state = {"status": read("daemon", "not-running")}
+        if state["status"] == "running":
+            if app == "statusfail":
+                return 1
+            state["isDaemon"] = not app
+            pid = read("app-pid") if app in ("own", "swap") else survivor
+            if app == "swap" and read("status-seen"):
+                pid = survivor                      # a later answer names another process
+            put("status-seen", True)
+            if app != "nopid" and pid:
+                state["pid"] = int(pid)
+        print(json.dumps(state))
+    elif args[:2] == ["daemon", "up"]:
+        if app:
+            return 1
+        put("daemon", "running")
+    elif args[:2] == ["daemon", "down"]:
+        if app:
+            print("exit LM Studio to stop it", file=sys.stderr)
+            return 1
+        put("daemon", "not-running")
     elif args[:2] == ["server", "status"]:
         print(json.dumps({"running": get(port, "/__up"), "port": port}))
     elif args[:2] == ["server", "start"]:
         port = int(args[args.index("--port") + 1])
-        detach = {"creationflags": 0x200} if os.name == "nt" else {"start_new_session": True}
+        mode = os.environ.get("FAKE_LMS_START", "")
+        if app:
+            put("daemon", "running")                # the app opened itself
+            if app in ("own", "swap"):
+                put("app-pid", spawn_idle().pid)
         subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve", "lmstudio", str(port)],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **detach)
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         env=dict(os.environ, FAKE_SERVE_DELAY="3" if mode == "slow" else "0"), **detached())
+        if mode == "slow":
+            return 0                                # answers 3 s later
         for _ in range(100):
             if get(port, "/__up"):
-                return 0
+                break
             time.sleep(0.1)
-        return 1
+        if mode == "fail":                          # the server is up, the command says it failed
+            for stream in (sys.stdout, sys.stderr):
+                print(os.environ.get("FAKE_CLI_MARKER", "start failed"), file=stream)
+            return 1
+        return 0
     elif args[:2] == ["server", "stop"]:
-        get(port, "/__shutdown")
+        if os.environ.get("FAKE_LMS_STOP") != "ignore":
+            get(port, "/__shutdown")
     elif args[:2] == ["link", "status"]:
         link = os.environ.get("FAKE_LINK", "off")
         as_json = "--json" in args
@@ -192,8 +298,18 @@ def lms_cli(args):
     return 0
 
 
-if __name__ == "__main__" and sys.argv[1] == "serve":
-    serve(sys.argv[2], int(sys.argv[3]))
+if __name__ == "__main__":
+    if sys.argv[1] == "serve":
+        serve(sys.argv[2], int(sys.argv[3]))
+    elif sys.argv[1] == "spawn":
+        print(spawn_idle().pid)
+    elif sys.argv[1] == "alive":
+        sys.exit(0 if alive(int(sys.argv[2])) else 1)
+    elif sys.argv[1] == "kill":
+        try:
+            os.kill(int(sys.argv[2]), signal.SIGTERM)
+        except OSError:
+            pass
 EOF
 cat > "$T/fakebin/fake_ollama.py" <<'EOF'
 import sys
@@ -205,27 +321,54 @@ import sys
 import fake_local
 sys.exit(fake_local.lms_cli(sys.argv[1:]))
 EOF
-read -r OPORT LPORT <<<"$($PY -c 'import socket
-s = [socket.socket(), socket.socket()]
+read -r OPORT LPORT L2PORT <<<"$($PY -c 'import socket
+s = [socket.socket(), socket.socket(), socket.socket()]
 for x in s: x.bind(("127.0.0.1", 0))
 print(*[x.getsockname()[1] for x in s])' | tr -d '\r')"
-export FAKE_LOCAL_DIR FAKE_LMS_PORT="$LPORT" ORCH_OLLAMA_BIN ORCH_LMS_BIN OLLAMA_HOST="127.0.0.1:$OPORT"
+export FAKE_LOCAL_DIR FAKE_LMS_PORT="$LPORT" ORCH_OLLAMA_BIN ORCH_LMS_BIN OLLAMA_HOST="127.0.0.1:$OPORT" FAKE_SURVIVOR_PID
 FAKE_LOCAL_DIR="$(native "$LD")"
 ORCH_OLLAMA_BIN="$(native "$T/fakebin/fake_ollama.py")"
 ORCH_LMS_BIN="$(native "$T/fakebin/fake_lms.py")"
 export ORCH_TESTING=1 ORCH_LOCAL_FREE_GB="8+4"
+FAKE_PY="$(native "$T/fakebin/fake_local.py")"
+lalive() { $PY "$FAKE_PY" alive "$1"; }       # a process of this machine that is running (a zombie is not)
+FAKE_SURVIVOR_PID="$($PY "$FAKE_PY" spawn | tr -d '\r')"     # a program that is not a run's: nothing may end it
 lget() {   # lget <port> <name>: GET /<name> of a fake server (no slash in the argument: Git Bash rewrites those)
   $PY -c 'import sys, urllib.request as u
 u.build_opener(u.ProxyHandler({})).open("http://127.0.0.1:%s/%s" % (sys.argv[1], sys.argv[2]), timeout=3).read()' "$1" "$2" 2>/dev/null
 }
 LSERVERS=""
 lserve() {   # lserve ollama|lmstudio <port>: a server that was up before the run
-  $PY "$(native "$T/fakebin/fake_local.py")" serve "$1" "$2" &
+  $PY "$FAKE_PY" serve "$1" "$2" &
+  eval "LSRV_$2=$!"
   LSERVERS="$LSERVERS $!"
   local i; for i in $(seq 1 50); do lget "$2" __up && return 0; sleep 0.2; done
   bad "the fake $1 server did not start"
 }
-lreset() { rm -f "$LD"/*.jsonl "$LD/lms.log" "$LD"/ollama-loaded "$LD"/lm-loaded "$LD"/daemon "$LD"/ollama-env; }
+lstop() {   # lstop <port>: shut a fake server down and reap it
+  local v="LSRV_$1" pid i; pid="${!v:-}"
+  lget "$1" __shutdown
+  [[ -n "$pid" ]] || return 0
+  for i in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$pid" 2>/dev/null && kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  LSERVERS="${LSERVERS/ $pid/}"
+}
+lreset() {
+  rm -f "$LD"/*.jsonl "$LD/lms.log" "$LD"/ollama-loaded "$LD"/lm-loaded "$LD"/daemon "$LD"/ollama-env "$LD"/lm-counter \
+    "$LD"/lm-load-mode "$LD"/lm-load-ctx "$LD"/lm-load-slow "$LD"/lm-input-tokens "$LD"/lm-chat-error "$LD"/ollama-ps \
+    "$LD"/ollama-input-tokens "$LD"/ollama-chat-error "$LD"/app-pid "$LD"/status-seen
+}
+# lstate '<python expr over s: the instances the fake LM Studio holds, {model: [[id, context]]}>' 'name'
+lstate() {
+  $PY -c 'import json, os, sys
+try:
+    s = json.load(open(os.path.join(sys.argv[1], "lm-loaded"), encoding="utf-8"))
+except OSError:
+    s = {}
+sys.exit(0 if eval(sys.argv[2], dict(globals())) else 1)' "$FAKE_LOCAL_DIR" "$1" && ok "$2" \
+    || { bad "$2"; cat "$LD/lm-loaded" 2>/dev/null; }
+}
 # lcheck '<python expr over o (Ollama requests), l (LM Studio requests), chats, unloads, lchats>' 'name'
 lcheck() {
   $PY -c 'import json, os, sys
@@ -332,6 +475,27 @@ lget "$OPORT" __up && ok "a server that was up is left up" || bad "the server th
 lreset; printf '{"small:7b": 16384}' > "$LD/ollama-loaded"
 out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "run on an already loaded model"
 lcheck 'chats[0]["options"]["num_ctx"] == 16384 and "keep_alive" not in chats[0] and not unloads' "its context is used, it is not unloaded"
+# an /api/ps that cannot be read: nobody is known not to have loaded the model, so nothing is unloaded
+lreset; printf '"malformed"' > "$LD/ollama-ps"
+out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "run with an /api/ps that is not a list of models"
+lcheck 'len(chats) == 1 and "keep_alive" not in chats[0] and not unloads' "…sends no keep_alive and unloads nothing"
+# a model loaded by someone else, whose context the server reports as a number no float holds: still theirs
+lreset; printf '{"small:7b": "__HUGE__"}' > "$LD/ollama-loaded"
+out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "run on a loaded model whose reported context is 1e400"
+lcheck 'len(chats) == 1 and chats[0]["options"]["num_ctx"] == 8192 and "keep_alive" not in chats[0] and not unloads' "…the number is ignored, the model is left loaded"
+# the server's own count of the input says the context was too small
+lreset; printf '20000' > "$LD/ollama-input-tokens"
+out=$($ORCH run local --model small --task t "x"); expect_rc 1 $? "a prompt count over num_ctx → failed"
+contains "$out" "the input may have been cut: the server counted 20000 input tokens in a context of 8192" "…with the numbers"
+lcheck 'len(unloads) == 1' "…and the model this run loaded is unloaded"
+# numbers a server should never send
+lreset
+out=$($ORCH run local --model ollama:neg:7b --task t "x"); expect_rc 75 $? "a negative model size → unavailable"
+contains "$out" "does not report a usable size" "…the size counts as missing"
+out=$($ORCH run local --model ollama:hugesize:7b --task t "x"); expect_rc 75 $? "a model size of 1e400 → unavailable, no OverflowError"
+lcheck 'not chats' "…nothing is loaded"
+out=$($ORCH run local --model ollama:bigctx:7b --task t "x"); expect_rc 0 $? "a maximum context of 1e400 counts as unknown"
+lcheck 'chats[0]["options"]["num_ctx"] == 8192' "…and the run goes on"
 # rules=yes sends the role and the project rules
 lreset; $ORCH profile set local box --opt rules=yes >/dev/null
 $ORCH run local --model small --task t "x" >/dev/null
@@ -353,7 +517,7 @@ rm -f "$LD/slow"
 lreset; lserve lmstudio "$LPORT"; printf '"http://127.0.0.1:%s/elsewhere"' "$LPORT" > "$LD/redirect"
 out=$($ORCH run local --model small --task t "x"); expect_rc 1 $? "a redirecting server → failed"
 lcheck 'not any(r["path"] == "/elsewhere" for r in l)' "…and the redirect is not followed"
-rm -f "$LD/redirect"; lget "$LPORT" __shutdown
+rm -f "$LD/redirect"; lstop "$LPORT"
 
 # LM Studio with server and daemon down: both brought up, the model loaded and unloaded, both stopped
 sleep 1; lreset
@@ -364,6 +528,7 @@ lcheck '[r["body"] for r in l if r["path"] == "/api/v1/models/load"] == [{"model
 lcheck 'lchats[0]["model"] == "inst-1" and lchats[0]["store"] is False and lchats[0]["stream"] is False and lchats[0]["context_length"] == 8192 and lchats[0]["reasoning"] == "off" and lchats[0]["max_output_tokens"] == 4096' "chat: the instance, store false, reasoning off"
 lcheck '"=== app.txt ===\nhello" in lchats[0]["input"] and "STATUS:" in lchats[0]["system_prompt"]' "chat: the inputs and the system prompt"
 lcheck '[r["body"] for r in l if r["path"] == "/api/v1/models/unload"] == [{"instance_id": "inst-1"}]' "the instance it loaded is unloaded"
+lstate 'not s["vendor/small-7b"]' "…and the server holds no instance afterwards"
 $PY -c 'import sys
 log = open(sys.argv[1], encoding="utf-8").read().split("\n")
 want = ["daemon up", "server start --port " + sys.argv[2], "server stop", "daemon down"]
@@ -375,25 +540,126 @@ $PY -c 'import json, sys
 u = json.load(open(sys.argv[1] + "usage.json", encoding="utf-8"))
 assert u["model"] == "lmstudio:vendor/small-7b" and u["reasoning_tokens"] == 5 and u["tokens_per_second"] == 20 and u["load_time_s"] == 1.5, u' "$RD" \
   && ok "usage of an LM Studio run: reasoning tokens, speed, load time" || bad "LM Studio usage"
+# LM Studio's app (no headless daemon) is closed by the run that opened it, by the process it saw start, and by nothing else
+sleep 3     # the program that is not this run's is older than the 2 s a run allows before its own start
+for mode in own foreign nopid statusfail swap; do
+  lreset
+  out=$(FAKE_LMS_APP=$mode $ORCH run local --model medium --task t "x"); expect_rc 0 $? "run with LM Studio's app opened by it ($mode)"
+  RD="$(rundir "$out")"
+  ! lget "$LPORT" __up && ok "$mode: the server is stopped" || { bad "$mode: the server is still up"; lget "$LPORT" __shutdown; }
+  lalive "$FAKE_SURVIVOR_PID" && ok "$mode: a process that is not this run's keeps running" || bad "$mode: an unrelated process was ended"
+  case $mode in
+    own|swap)
+      lalive "$(cat "$LD/app-pid")" && bad "$mode: the app this run opened is still running" || ok "$mode: the app this run opened is closed"
+      grep -q "was closed" "${RD}log.txt" && ok "$mode: the log says so" || bad "$mode: no log line" ;;
+    *) grep -q "left running" "${RD}log.txt" && ok "$mode: an app that is not shown to be this run's is left running, and the log says so" \
+         || { bad "$mode: no log line"; cat "${RD}log.txt"; } ;;
+  esac
+  [[ -f "$LD/app-pid" ]] && $PY "$FAKE_PY" kill "$(cat "$LD/app-pid")"
+done
+# a start that fails after the server came up, a slow one, and a stop that does not stop the server
+lreset
+out=$(FAKE_LMS_START=fail $ORCH run local --model medium --task t "x"); expect_rc 75 $? "lms server start fails (the server did come up) → 75"
+grep -q 'server stop' "$LD/lms.log" && ok "…what the run tried to start is stopped" || bad "…no server stop"
+! lget "$LPORT" __up && ok "…and nothing is left running" || { bad "…the server is still up"; lget "$LPORT" __shutdown; }
+lreset
+out=$(FAKE_LMS_START=slow $ORCH run local --model medium --task t "x"); expect_rc 0 $? "a server that answers 3 s after lms server start returned → waited for"
+! lget "$LPORT" __up && ok "…and stopped" || { bad "…still up"; lget "$LPORT" __shutdown; }
+lreset
+out=$(FAKE_LMS_STOP=ignore $ORCH run local --model medium --task t "x"); expect_rc 0 $? "lms server stop that leaves the server up"
+RD="$(rundir "$out")"
+grep -q "still answers" "${RD}log.txt" && ok "…the log says the server still answers" || bad "…no log line"
+lget "$LPORT" __shutdown; sleep 1
 # a server and an instance that are there already: neither touched
 lserve lmstudio "$LPORT"; lreset; printf '{"vendor/small-7b": [["mine", 16384]]}' > "$LD/lm-loaded"
 $ORCH run local --model medium --effort high --task t "x" >/dev/null; expect_rc 0 $? "run on a loaded instance"
 lcheck 'lchats[0]["model"] == "mine" and lchats[0]["context_length"] == 16384 and lchats[0]["reasoning"] == "high"' "the loaded instance is used"
 lcheck 'not any(r["path"].startswith("/api/v1/models/") for r in l)' "nothing is loaded or unloaded"
 ! grep -qE 'server (start|stop)|daemon (up|down)' "$LD/lms.log" && ok "a running LM Studio is not started or stopped" || bad "lms start/stop on a running server"
+# instances: the one this run loads is its own; the ones that were there are not, whatever the load answers
+lreset; printf '{"vendor/small-7b": [["mine", 4096]]}' > "$LD/lm-loaded"
+$ORCH run local --model medium --task t "x" >/dev/null; expect_rc 0 $? "run beside an instance with too little context"
+lcheck 'lchats[0]["model"] == "inst-1"' "…it loads its own"
+lstate 's["vendor/small-7b"] == [["mine", 4096]]' "…and unloads only that: the other instance stays"
+lreset; printf '{"vendor/small-7b": [["mine", 4096]]}' > "$LD/lm-loaded"; printf '"existing"' > "$LD/lm-load-mode"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 1 $? "a load that names an instance that was there, with too little context → failed"
+contains "$out" "not the 8192 tokens of context this run needs" "…and says why"
+lcheck 'not lchats' "…nothing is sent to it"
+lstate 's["vendor/small-7b"] == [["mine", 4096]]' "…and that instance is not unloaded"
+printf '16384' > "$LD/lm-load-ctx"
+$ORCH run local --model medium --task t "x" >/dev/null; expect_rc 0 $? "the same load with enough context: used"
+lcheck 'lchats[0]["model"] == "mine"' "…it is that instance"
+lstate 's["vendor/small-7b"] == [["mine", 4096]]' "…and it is still not unloaded"
+lreset; printf '2048' > "$LD/lm-load-ctx"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 1 $? "an instance loaded with less context than asked → failed"
+contains "$out" "with a context of 2048, not the 8192 tokens" "…the echoed context is named"
+lcheck 'not lchats' "…nothing is sent to it"
+lstate 'not s["vendor/small-7b"]' "…and the instance is unloaded"
+lreset; printf '3' > "$LD/lm-load-slow"
+out=$(ORCH_LOCAL_LOAD_WAIT=1 $ORCH run local --model medium --task t "x"); expect_rc 124 $? "a load that does not answer in time → 124"
+lcheck 'not lchats' "…nothing is sent"
+lstate 'not s["vendor/small-7b"]' "…and the instance that appears a moment later is unloaded"
+lreset; printf '6000' > "$LD/lm-input-tokens"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 1 $? "an input count that leaves no room for the answer → failed"
+contains "$out" "the input may have been cut: the server counted 6000 input tokens + 4096 for the answer in a context of 8192" "…with the numbers"
+lstate 'not s["vendor/small-7b"]' "…and the instance is unloaded"
+lreset
+out=$($ORCH run local --model lmstudio:vendor/neg --task t "x"); expect_rc 75 $? "LM Studio: a negative model size → unavailable"
+lcheck 'not any(r["path"] == "/api/v1/models/load" for r in l)' "…nothing is loaded"
+out=$($ORCH run local --model lmstudio:vendor/hugectx --task t "x"); expect_rc 0 $? "LM Studio: a maximum context of 1e400 counts as unknown"
 
 # private runs: LM Link must clearly be off; the answer stays in the run folder
 lreset
 for link in on weird; do
   out=$(FAKE_LINK=$link $ORCH run local --model medium --private --task t "x"); expect_rc 2 $? "private on LM Studio, LM Link $link → refused"
 done
-contains "$out" "lms link disable" "…with the way out"
+contains "$out" "ask the operator to run \`lms link disable\`" "…with the way out: the operator"
+lacks "$out" "Ollama" "…and no other lane is suggested"
 lcheck 'not lchats' "…and nothing is sent"
 out=$(FAKE_LINK=on $ORCH run local --model medium --task t "x"); expect_rc 0 $? "not private: goes on with LM Link on"
+out=$(FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link off (JSON)"
 out=$(FAKE_LINK=text-off $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link off in text"
 out=$(FAKE_LINK=offline $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link offline (not logged in)"
 out=$(FAKE_LINK=offline-text $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private with LM Link not running, in text"
-lget "$LPORT" __shutdown
+# a private run goes only to the server lms manages: another server on another port is refused, the answer never sent
+lserve lmstudio "$L2PORT"; lreset
+$ORCH profile set local box --opt lmstudio_url="http://127.0.0.1:$L2PORT" >/dev/null
+out=$(FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 2 $? "private on LM Studio at an address lms does not manage → refused"
+contains "$out" "needs the server that \`lms\` manages" "…and says why"
+lcheck 'not lchats and not any(r["path"] == "/api/v1/models/load" for r in l)' "…nothing is loaded or sent"
+out=$(FAKE_LINK=off $ORCH run local --model medium --task t "x"); expect_rc 0 $? "…the same address is fine for a run that is not private"
+$ORCH profile set local box --opt lmstudio_url= >/dev/null
+lstop "$L2PORT"; lstop "$LPORT"
+# …and a server this run starts is the one lms manages
+lreset
+out=$(FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "private on a server this run started"
+! lget "$LPORT" __up && ok "…and stopped again" || { bad "…still up"; lget "$LPORT" __shutdown; }
+# text from a CLI or a server never reaches a private run's note, output or logs
+noleak() {   # noleak <marker> <orch output> <name>
+  local rd; rd="$(rundir "$2")"
+  if [[ -n "$rd" ]] && ! grep -rqF -- "$1" "$rd" "$ORCH_HOME" && ! grep -qF -- "$1" <<<"$2"; then ok "$3"
+  else bad "$3"; grep -rF -- "$1" "$rd" "$ORCH_HOME" | cut -c1-300; fi
+}
+lreset
+out=$(FAKE_LMS_START=fail FAKE_CLI_MARKER=CLI-ERROR-MARKER-77 FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "private: lms server start fails with a message → 75"
+noleak CLI-ERROR-MARKER-77 "$out" "…the CLI's text is in no output, log or state"
+! lget "$LPORT" __up && ok "…and what it started is stopped" || { bad "…still up"; lget "$LPORT" __shutdown; }
+lserve lmstudio "$LPORT"; lreset; printf '"SERVER-ERROR-MARKER-77"' > "$LD/lm-chat-error"
+out=$(FAKE_LINK=off $ORCH run local --model medium --private --task t "x"); expect_rc 1 $? "private: the server answers 500 with a message → 1"
+noleak SERVER-ERROR-MARKER-77 "$out" "…the server's text is in no output, log or state"
+lstate 'not s["vendor/small-7b"]' "…and the instance is unloaded"
+lstop "$LPORT"
+lreset; printf '"OLLAMA-ERROR-MARKER-77"' > "$LD/ollama-chat-error"
+out=$($ORCH run local --model small --private --task t "x"); expect_rc 1 $? "private on Ollama: the server answers 500 with a message → 1"
+noleak OLLAMA-ERROR-MARKER-77 "$out" "…the server's text is in no output, log or state"
+lreset
+# a private run never points to another lane, in orch's own messages either
+$ORCH profile use local off --default >/dev/null
+out=$($ORCH run local --model small --private --task t "x"); expect_rc 75 $? "private run with the local lane off → 75"
+contains "$out" "private content goes to no other lane" "…says no other lane takes it"
+lacks "$out" "another provider" "…and does not suggest another provider"
+out=$($ORCH run local --model small --task t "x"); contains "$out" "another provider" "a run that is not private is told to take another provider"
+$ORCH profile use local box --default >/dev/null
 before=$(grep -c . "$ORCH_HOME/usage.jsonl")
 out=$($ORCH run local --model small --private --input secret.log --task "private run" "Summarize"); expect_rc 0 $? "private run"
 contains "$out" "STATUS: DONE" "private: the STATUS word"
@@ -456,9 +722,11 @@ out=$($ORCH run local --model small --task t "x"); expect_rc 75 $? "a second loc
 contains "$out" "another local run is in progress" "…and says so"
 touch "$LD/release"; wait "$LOCK_PID"
 rm -f "$LD/locked" "$LD/release"
-lget "$OPORT" __shutdown
-sleep 1
+lstop "$OPORT"
 ! lget "$OPORT" __up || bad "the fake ollama server is still up"
+lreset
+out=$(FAKE_OLLAMA=slow $ORCH run local --model small --task t "x"); expect_rc 0 $? "ollama serve that answers 3 s after it was started → waited for"
+! lget "$OPORT" __up && ok "…and stopped again" || { bad "…still up"; lget "$OPORT" __shutdown; }
 out=$(FAKE_OLLAMA=fail $ORCH run local --model small --task t "x"); expect_rc 75 $? "a server that cannot be started → 75"
 contains "$out" "CAPACITY local — ollama serve did not come up" "…with the reason"
 
@@ -474,8 +742,114 @@ d = json.loads(sys.argv[1])
 assert d["totals"]["cost_usd"] == 0 and all(r["paid_via"] == "local" for p in d["providers"] for r in p["rows"]), d' "$out" \
   && ok "daily --json: paid_via local" || { bad "daily json"; echo "$out"; }
 
+# LM Link: only a clear "off" counts, in JSON and in text; the checks run against `lms` output fed to the adapter's parser
+$PY -B - "$(native "$PLUGIN/adapters")" <<'PYEOF' && ok "LM Link: only a clear off counts as off (JSON and text)" || bad "LM Link parsing"
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _local_servers as S
+J = json.dumps
+cases = [
+    (J({"enabled": True}), None, "on"), (J({"enabled": False}), None, "off"),
+    (J({"status": "disabled"}), None, "off"), (J({"status": "off"}), None, "off"), (J({"status": "not enabled"}), None, "off"),
+    (J({"status": "offline", "issues": ["notLoggedIn"], "peers": [], "deviceIdentifier": None}), None, "off"),
+    (J({"status": "offline"}), None, "off"),
+    (J({"status": "offline", "peers": [{"name": "other"}], "deviceIdentifier": None}), None, "unknown"),
+    (J({"status": "offline", "peers": [], "deviceIdentifier": "abc"}), None, "unknown"),
+    (J({"status": "offline", "peers": "none", "deviceIdentifier": None}), None, "unknown"),
+    (J({"status": "connected"}), None, "on"), (J({"status": "something new"}), None, "unknown"),
+    (None, "LM Link is disabled on this device. Run `lms link enable` to enable it.\n", "off"),
+    (None, "LM Link not running because you are not logged in. Use lms login to login.\n", "off"),
+    (None, "LM Link is not enabled\n", "off"),
+    (None, "LM Link is disabled, but 2 devices are connected\n", "on"),
+    (None, "LM Link not running; this device is online\n", "on"),
+    (None, "LM Link is enabled\n", "on"), (None, "LM Link status: something new\n", "unknown"),
+    (None, None, "unknown"),
+]
+bad = []
+for out_json, out_text, want in cases:
+    def fake(binary, args, timeout=60, env=None, out_json=out_json, out_text=out_text):
+        text = out_json if "--json" in args else out_text
+        return (0, text, "") if text is not None else (1, "", "")
+    S.run_cli = fake
+    lm = S.LMStudio.__new__(S.LMStudio)
+    lm.binary = "lms"
+    got = lm.link_state()
+    if got != want:
+        bad.append((out_json or out_text, got, want))
+assert not bad, bad
+PYEOF
+# numbers from a server: finite, not negative, bounded; no OverflowError
+$PY -B - "$(native "$PLUGIN/adapters")" <<'PYEOF' && ok "numbers from servers: negative, huge, not finite or bounded ones count as missing" || bad "number checks"
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _local_servers as S
+huge, inf, nan = json.loads("1e400"), json.loads("-Infinity"), json.loads("NaN")
+for v in (huge, inf, nan, -1, 10 ** 400, True, "7", None, [1]):
+    assert S.number(v) is None and S.ctx_number(v) is None and S.size_number(v) is None, v
+assert S.number(0) == 0 and S.number(2.5) == 2.5 and S.ctx_number(10 ** 7) == 10 ** 7 and S.ctx_number(10 ** 7 + 1) is None
+assert S.size_number(10 * 1024 ** 4) == 10 * 1024 ** 4 and S.size_number(10 * 1024 ** 4 + 1) is None
+assert S.need_gb(-5 * S.GIB, -3, "7B") == 0.0 and S.need_gb(S.GIB, 1024, "7B") > S.need_gb(S.GIB, 0, "7B")
+assert S.params_billions("9" * 400 + "B") is None and S.params_billions("1e400B") is None and S.params_billions("7B") == 7
+PYEOF
+# a server started by a run stays in the adapter's own process group, so orch's group kill takes it too (POSIX)
+if ! command -v cygpath >/dev/null 2>&1; then
+  $PY -B - "$(native "$PLUGIN/adapters")" <<'PYEOF' && ok "a started server stays in the adapter's process group and ends when stopped" || bad "server process group"
+import os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _local_servers as S
+p = S.ServerProcess([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ))
+assert os.getpgid(p.proc.pid) == os.getpgid(0) and os.getsid(p.proc.pid) == os.getsid(0)
+p.stop()
+assert p.poll() is not None
+PYEOF
+fi
+# a process is known by its id and creation time: only that one is ended, and only while it is still the same
+$PY -B - "$(native "$PLUGIN/adapters")" "$FAKE_PY" <<'PYEOF' && ok "process identity: seen, ended with its tree, never ended twice" || bad "process identity"
+import subprocess, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _local_servers as S
+pid = int(subprocess.check_output([sys.executable, sys.argv[2], "spawn"]).decode().strip())
+now = time.time()
+ident = S.process_identity(pid)
+assert ident is not None and abs(ident.created - now) < 120, ident
+assert ident.matches() and ident.kill_tree() is True
+for _ in range(100):
+    if not ident.matches():
+        break
+    time.sleep(0.1)
+assert not ident.matches() and ident.kill_tree() is False
+ident.close()
+assert S.process_identity(pid) is None
+PYEOF
+# orch gives an adapter that asks for it (# orch-stop-grace) more than 5 s between SIGTERM and the group kill (POSIX)
+if ! command -v cygpath >/dev/null 2>&1; then
+  mkdir -p "$T/home/adapters"
+  cat > "$T/home/adapters/slowstop" <<'PYEOF'
+#!/usr/bin/env python3
+# orch-stop-grace: 20
+import os, signal, sys, time
+def term(signum, frame):
+    time.sleep(7)                       # longer than the default grace of 5 s
+    open(os.path.join(os.environ["ORCH_RUN_DIR"], "cleaned"), "w").close()
+    sys.exit(143)
+signal.signal(signal.SIGTERM, term)
+time.sleep(60)
+PYEOF
+  out=$($ORCH run slowstop --timeout 2s "x"); expect_rc 124 $? "an adapter that outlasts its time is stopped"
+  RD="$(rundir "$out")"
+  [[ -f "${RD}cleaned" ]] && ok "…and had its stop-grace seconds to clean up" || bad "…it was killed before its cleanup ended"
+  rm -f "$T/home/adapters/slowstop"
+fi
+
 $ORCH profile use local inherit --default >/dev/null
 $ORCH profile rm local box --force >/dev/null
 rm -f secret.log big.txt
-for p in $LSERVERS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done     # only the servers started above
-unset ORCH_OLLAMA_BIN ORCH_LMS_BIN OLLAMA_HOST ORCH_TESTING ORCH_LOCAL_FREE_GB FAKE_LOCAL_DIR FAKE_LMS_PORT
+for port in "$OPORT" "$LPORT" "$L2PORT"; do lget "$port" __shutdown; done        # only the fake servers of this section
+for p in $LSERVERS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done        # …reaped
+$PY "$FAKE_PY" kill "$FAKE_SURVIVOR_PID"
+[[ -f "$LD/app-pid" ]] && $PY "$FAKE_PY" kill "$(cat "$LD/app-pid")"
+unset ORCH_OLLAMA_BIN ORCH_LMS_BIN OLLAMA_HOST ORCH_TESTING ORCH_LOCAL_FREE_GB FAKE_LOCAL_DIR FAKE_LMS_PORT FAKE_SURVIVOR_PID FAKE_PY

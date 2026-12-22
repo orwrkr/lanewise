@@ -237,8 +237,21 @@ def win_job(proc):
     return job
 
 
-def kill_tree(proc, job=None):
-    """Stop the adapter and everything it started (codex, claude, test runs): an orphaned agent keeps spending."""
+STOP_GRACE = 5                         # seconds an adapter gets between the stop signal and the group kill
+STOP_GRACE_MAX = 120
+
+
+def stop_grace(directives):
+    """STOP_GRACE, or the longer time an adapter asks for with `# orch-stop-grace: SECONDS` (it has more to clean up)."""
+    try:
+        return max(STOP_GRACE, min(STOP_GRACE_MAX, int(directives.get("stop-grace", "").split()[0])))
+    except (ValueError, IndexError):
+        return STOP_GRACE
+
+
+def kill_tree(proc, job=None, grace=STOP_GRACE):
+    """Stop the adapter and everything it started (codex, claude, test runs): an orphaned agent keeps spending. POSIX:
+    SIGTERM to the group, `grace` seconds for the adapter to clean up, then SIGKILL to the group."""
     import signal
     import subprocess
     try:
@@ -250,7 +263,7 @@ def kill_tree(proc, job=None):
         else:
             os.killpg(proc.pid, signal.SIGTERM)
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=grace)
             except subprocess.TimeoutExpired:
                 pass
             os.killpg(proc.pid, signal.SIGKILL)
@@ -457,6 +470,7 @@ def cmd_run(a):
     head = adapter_head(adapter)
     directives = adapter_directives(head)
     command = adapter_command(adapter, head)
+    grace = stop_grace(directives)
     cwd = Path(a.cd).resolve() if a.cd else project_dir()
     takes_inputs = directives.get("inputs") == "yes"
     if a.private and provider != "local":
@@ -472,11 +486,13 @@ def cmd_run(a):
     except ValueError as ex:
         print("orch: %s" % ex, file=sys.stderr)
         return 2
+    retry = "Wait and retry, or ask the operator: private content goes to no other lane."   # for a --private run
     # profile of the project the worker works on: off / allowed models, write, effort cap / key or account
     try:
         prof, budget_denied = session_budget_preflight(provider, cwd, a.profile)
         if budget_denied:
-            print("[SESSION_BUDGET] %s — %s. Take the fallback; do not work around it." % (prof.label, budget_denied))
+            print("[SESSION_BUDGET] %s — %s. %s" % (prof.label, budget_denied, retry if a.private else
+                                                    "Take the fallback; do not work around it."))
             ledger_append({"kind": "run", "session": session_id(), "project": canon_path(project_root(cwd)),
                            "provider": provider, "label": prof.label, "model": a.model, "mode": a.mode,
                            "status": "SESSION_BUDGET", "cost_usd": 0, "elapsed_s": 0})
@@ -484,12 +500,15 @@ def cmd_run(a):
         if prof.name == "off":
             print("PROFILE_OFF %s — executor disabled by the profile (%s) for %s." % (
                 provider, prof.source, canon_path(project_root(cwd))))
-            print("Assign the task to another provider. To enable: orch profile use %s <profile>." % provider)
+            print("%s To enable: orch profile use %s <profile>." % (
+                "Ask the operator, or wait; private content goes to no other lane." if a.private
+                else "Assign the task to another provider.", provider))
             return EXIT_QUOTA
         model, effort, notes, denied = profile_limits(prof, a.model, a.effort, a.mode)
         if denied:
             print("PROFILE_DENIED %s — %s (%s)." % (prof.label, denied, prof.source))
-            print("Pick a slot the profile allows (orch profile show) or another provider.")
+            print("Pick a slot the profile allows (orch profile show) %s." % (
+                "or ask the operator: private content goes to no other lane" if a.private else "or another provider"))
             return EXIT_QUOTA
         declared = directives.get("secrets", "").split()
         secret_env, remaining = profile_secret(prof, declared, cwd)
@@ -508,7 +527,8 @@ def cmd_run(a):
     ok, e, k = availability(key)
     if not ok and not a.force:
         print("%s %s — %s" % (availability_status(e), key, describe_entry(k, e)))
-        print("Pick a fallback from the registry or wait for the reset (orch quota show).")
+        print(retry + " (orch quota show)" if a.private else
+              "Pick a fallback from the registry or wait for the reset (orch quota show).")
         return EXIT_QUOTA
 
     scope = profile_api_scope(prof, provider, cwd)          # the spend scope, or None when not API-billed
@@ -593,7 +613,7 @@ def cmd_run(a):
         job = win_job(proc) if IS_WINDOWS else None
 
         def stop(signum, frame):
-            kill_tree(proc, job)
+            kill_tree(proc, job, grace)
             state["interrupted"] = signum
         for name in ("SIGTERM", "SIGHUP"):
             if hasattr(signal, name):
@@ -607,14 +627,14 @@ def cmd_run(a):
                 if deadline:
                     remaining = deadline - time.time()
                     if remaining <= 0:
-                        kill_tree(proc, job)
+                        kill_tree(proc, job, grace)
                         rc = EXIT_TIMEOUT
                         log.write("\n[orch] killed after timeout %ss\n" % timeout)
                         break
                     wait = min(wait, remaining)
                 try:
                     rc = proc.wait(timeout=wait)
-                    kill_tree(proc, job)   # reap what the worker left behind (e.g. codex's Windows sandbox helper)
+                    kill_tree(proc, job, grace)   # reap what the worker left behind (e.g. codex's Windows sandbox helper)
                     break
                 except subprocess.TimeoutExpired:
                     try:
@@ -624,21 +644,21 @@ def cmd_run(a):
                             except Exception:
                                 continue      # a half-written usage_live.json / unreadable rollout skips one poll
                             if live and spend_base + usage_cost(live, provider, model) >= spend_kill:
-                                kill_tree(proc, job)
+                                kill_tree(proc, job, grace)
                                 rc = EXIT_QUOTA
                                 spend_killed = True
                                 log.write("\n[orch] killed: spend limit reached (%s)\n" % scope)
                                 break
                     except KeyboardInterrupt:      # a Ctrl-C during the poll must stop the run, not escape the handler
-                        kill_tree(proc, job)
+                        kill_tree(proc, job, grace)
                         state["interrupted"] = "keyboard"
                         break
                 except KeyboardInterrupt:
-                    kill_tree(proc, job)
+                    kill_tree(proc, job, grace)
                     state["interrupted"] = "keyboard"
                     break
         finally:
-            kill_tree(proc, job)         # an orphaned agent keeps spending; kill it whatever happened
+            kill_tree(proc, job, grace)         # an orphaned agent keeps spending; kill it whatever happened
     if state["interrupted"] == "keyboard":
         rc = 130
     elif isinstance(state["interrupted"], int):
@@ -746,15 +766,13 @@ def cmd_run(a):
     if prof.explicit:
         print("profile %s (%s)%s" % (scope_name(prof.label), prof.source, ("; " + "; ".join(notes)) if notes else ""))
     if status == "QUOTA_EXHAUSTED":
-        print("Limit exhausted (subscription or balance), recorded in orch quota%s. Reassign the task to a fallback."
-              % quota_note)
+        print("Limit exhausted (subscription or balance), recorded in orch quota%s. %s" % (
+            quota_note, retry if a.private else "Reassign the task to a fallback."))
     if status in ("CAPACITY", "PROFILE_OFF") and billing == "local":
         note_file = run_dir / "note.txt"
         note = note_file.read_text(encoding="utf-8", errors="replace").strip() if note_file.exists() else ""
         print("%s local — %s" % (status, note or "the local lane is not available now"))
-        print("No availability block was recorded. %s" % (
-            "Wait and retry, or ask the operator: private content goes to no other lane." if a.private
-            else "Take a fallback, or retry later."))
+        print("No availability block was recorded. %s" % (retry if a.private else "Take a fallback, or retry later."))
     elif status == "CAPACITY":
         scope_note =("no availability block was recorded because the model id is unknown" if scoped_model == "" else
                       "only this model is blocked until %s" % until.astimezone().strftime("%H:%M"))

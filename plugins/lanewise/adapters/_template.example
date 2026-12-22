@@ -42,6 +42,8 @@
 #                                      for an adapter whose default is a login (codex, claude), a stray NAME1= line in
 #                                      secrets.env must not switch it to API billing
 #   # orch-limit-detect: exit-code   — do not scan the log for limits, trust only the exit code
+#   # orch-stop-grace: 45            — seconds the adapter gets to clean up between orch's stop signal (SIGTERM) and the
+#                                      kill of its process group; default 5, at most 120 (POSIX; example: adapters/local)
 #   # orch-inputs: yes               — the adapter takes input files (ORCH_INPUTS above; example: adapters/local)
 #   # orch-billing: local            — its runs cost nothing and are summed with no paid kind
 #   quota_kind "config" with exit 75: the executor is not set up (PROFILE_OFF, no availability block)

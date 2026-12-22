@@ -5,6 +5,7 @@
 # opens a connection or starts a server.
 
 ORCH_INPUTS_MAX_CHARS = 30000        # Windows limits one environment variable to 32,767 characters
+LOCAL_SCAN_STOP_WAIT = 60            # seconds a scan interrupted by Ctrl-C gets to stop the servers it started
 
 
 def expand_inputs(patterns, cwd):
@@ -77,7 +78,13 @@ def cmd_local(a):
     command = [sys.executable, str(adapter), "--scan"] + (["--json"] if a.json else []) + \
         (["--start"] if a.start else [])
     sys.stdout.flush()
+    proc = subprocess.Popen(command, env=worker_env(extra, where=cwd), stdin=subprocess.DEVNULL)
     try:
-        return subprocess.call(command, env=worker_env(extra, where=cwd), stdin=subprocess.DEVNULL)
-    except KeyboardInterrupt:          # the adapter got it too and is stopping what it started
+        return proc.wait()
+    except KeyboardInterrupt:          # the adapter got it too and is stopping what it started: let it finish
+        try:
+            proc.wait(timeout=LOCAL_SCAN_STOP_WAIT)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            proc.kill()
+            proc.wait()
         return 130

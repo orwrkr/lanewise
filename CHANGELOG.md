@@ -11,6 +11,13 @@
 - **`orch run local --input PATH`** sends files with the prompt, and **`--private`** keeps the answer in the run's
   folder: `orch` prints only the outcome, the STATUS word, token counts and the path of `output.md`.
 - Local runs show in `orch usage` as a kind of their own at $0, never added to paid totals.
+- **Care for what a run loads, starts and sends**: a model or LM Studio instance that was there before is never
+  unloaded (instances are listed before a load, and the echoed context is checked); a load that times out is cleaned up
+  afterwards; a started server is stopped even after a failed start, and checked to be down; LM Studio's app is closed
+  only if it is the process this run saw start; `ollama serve` stays in the adapter's process group and an adapter can
+  ask for a longer stop grace (`# orch-stop-grace`, 45 s for `local`); input sized at 2.5 characters per token and the
+  server's own token count checked, so nothing is silently cut; a private run on LM Studio needs the server `lms`
+  manages and LM Link clearly off, and shows no text from a CLI or server; odd numbers from a server count as missing.
 
 ## 0.53.0
 

@@ -101,6 +101,7 @@ def cmd_hook(a):
                 watch = None
             events = [e for e in [budget_event(sid), codex_event(sid), watch] if e] + spending + fallback_event() \
                 + (check_events(mark=True) if has_state else [])
+            events += quietly(promo_event) or []      # last: a reminder is given once, so nothing may fail after it
             if events:
                 print("Lanewise — events since the last message:\n" + "\n".join(events))
             telegram_changes(sid, events, watch, data.get("transcript_path"))     # the same strings, queued
@@ -119,6 +120,7 @@ def cmd_hook(a):
                 if time.time() - last >= a.throttle:
                     stamp.touch()
                     events += check_events(mark=True, fast=True)
+            events += quietly(promo_event) or []      # last, as above
             telegram_changes(sid, [e for e in events if e is not activity], watch, data.get("transcript_path"))
             if events:
                 print(json.dumps({"hookSpecificOutput": {

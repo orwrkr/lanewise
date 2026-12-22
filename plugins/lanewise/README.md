@@ -275,6 +275,23 @@ session.
 Thresholds are `--opt` settings of the `claude` profile (`watch_horizon_h=2`, `watch_low=5`, `watch_early_share=15`,
 `watch_early_min_data_h=24`, `watch_ask_again_min=60`, `watch_ask_again_step=10`), `watch_early=off` turns off only
 the early warning, and `watch=off` silences the watcher — `orch guide budget`.
+
+**Limit promotions.** When a provider announces that usage counts at a fraction for a while, tell the orchestrator, or
+record it yourself; the forecast, the modes and the limit watch then reckon with it before, during and after:
+
+```bash
+orch promo add claude --factor 0.5 --from 2026-12-21T11:00-08:00 --until 2027-01-03T16:00-08:00   # usage counts half
+orch promo reset claude --by 2026-12-24T23:59-08:00                                               # one free limit reset
+orch promo                                                                                        # what is recorded
+orch promo remove claude --index 1                                                                # drop a window
+```
+
+`orch status` and the Telegram status then say `usage counts ×0.5 until Jan 4 03:00` and `free limit reset available
+until Dec 25 10:59 (claude.ai Settings > Usage)`, and the status line `×0.5 · ↺ free reset by Fri`. You use the reset,
+in claude.ai; Lanewise reminds you 24 and 3 hours before it expires, names it in the pause question, and marks it used
+when it sees the week drop by 10 points or more with its reset time unchanged (or `orch promo reset claude --used`).
+Codex offers work the same way (`orch promo add codex …`) — `orch guide budget`.
+
 A project whose Claude or Codex profile has an API `key` is API-billed instead: no subscription line, no mode, and the
 session doesn't write its numbers into the shared snapshot.
 
@@ -643,6 +660,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/activity/transcripts/<session>.json` | what `orch activity` read from a session transcript of 1 MB or more, so the next report reads only the lines added since: the same kinds of events, the session's title and working folder, the bytes where the reading stopped; never a command; removed 60 days after its last update |
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
+| `~/.lanewise/promotions.json` | the limit promotions you recorded (`orch promo`): windows in which usage counts at a factor, free limit resets with their deadline, when one was used and which reminders were given; local only, nothing is fetched or sent for it |
 | `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`); and, for a Claude plan's API credits, the figure you typed in from the Console (`orch balance SCOPE --set`) |
 | `~/.lanewise/telegram.json` | Telegram settings per project (`orch telegram`): on/off, the variable name holding the bot token or the channel plugin's folder (`key` / `channel_dir`), chat, label, digest size, and the `waiting` and `status` modes |
 | `~/.lanewise/telegram_state.json` | the Telegram outbox: messages the hooks queued until the detached sender sends them, the last send result and error per project, and the pinned status message's ID |

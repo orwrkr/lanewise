@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.51.0
+
+- **Limit promotions: the forecast knows when usage counts at a fraction.** `orch promo add claude --factor 0.5 --from
+  WHEN --until WHEN` records an offer such as Claude's holiday one (half until 2027-01-03 16:00 PT), Codex's too. What
+  was measured under it and the time still ahead each count at their own factor, so the week is no longer called TIGHT
+  early during the offer, nor late after it: the modes, the 5-hour window, the limit watch and its exhaustion times all
+  use it. `orch status` says `usage counts ×0.5 until Jan 4 03:00`, the status line `×0.5`. Without a recorded offer
+  nothing changes.
+- **The free limit reset is not forgotten.** `orch promo reset claude --by WHEN` records one with its deadline: shown in
+  `orch status`, the status line and the Telegram status, named in the pause question (use it in claude.ai Settings >
+  Usage and go on working), and a reminder 24 and 3 hours before it expires, also in Telegram. It is marked used by
+  itself when the week drops by 10 points or more with its reset time unchanged, or with `--used`.
+- **A limit reset that leaves both reset times as they were is seen at once.** Its lower figures looked like an idle
+  session's old ones and were dropped until the next 5-hour window; they are now recognized by a week lower than it was
+  when the window opened.
+
 ## 0.50.3
 
 - **The built-in registry runs GPT-6.2 Sol and GPT-6.3 Astra,** the newest Codex models, with their names and prices.

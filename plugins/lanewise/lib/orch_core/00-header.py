@@ -7,6 +7,8 @@ Subcommands
   run PROVIDER ...           run an automated executor through adapters/<provider> (codex, deepseek, claude, …)
   launch PROVIDER ...        start Claude Code with another model as the lead (deepseek), optionally without Claude
   budget [show|set|clear]    Claude subscription budget: surplus (prefer Claude to API-billed executors) / tight
+  promo [list|add|remove|reset]
+                             limit promotions: a window where usage counts at a factor, a free limit reset
   spend [show|limit|mode|reset]
                              USD spend limits for API-billed executors (DeepSeek always; key profiles)
   balance [SCOPE …]          the provider's own balance of the account behind each API key (DeepSeek)

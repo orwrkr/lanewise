@@ -110,6 +110,33 @@ then `orch profile use claude <name>` for a project or `--default`. `--opt watch
 (`watch_early=off` only the early rule). The answers live in `~/.lanewise/watch.json`, are removed at SessionEnd and
 after 7 quiet days, and the status line only reads them: a paused session shows `⏸ paused until HH:MM`.
 
+## Limit promotions and the free limit reset
+
+Sometimes Anthropic or OpenAI lets usage count at a fraction for a while (half: the percentages rise half as fast, the
+cap stays 100%) or gives a free limit reset to use before a deadline. `orch` cannot see an offer: when the operator
+reports one, record it, with the announcement's own time zone, and show them the line it prints:
+
+- `orch promo add claude --factor 0.5 --from 2026-12-21T11:00-08:00 --until 2027-01-03T16:00-08:00 [--note TEXT]`
+  (`codex` too; a promotion covers all of a subscription's models). `orch promo` lists what is recorded, `orch promo
+  remove claude --index N` drops a window. Keep an ended window for a week: the pace still looks back on its days.
+- `orch promo reset claude --by 2026-12-24T23:59-08:00` for each free reset; `--used [--at WHEN]` marks it used,
+  `--remove` drops it.
+
+**The factor in the forecast.** A rise measured while usage counted half is twice the work, and the time ahead counts
+at the factor it will have: the pace before the offer is not projected into it at the full rate, nor the halved one
+beyond its end. Every projection uses it, for the week and the 5-hour window, Claude and Codex, the modes and the limit
+watch. The subscription line says `Offer: usage counts ×0.5 until Jan 4 03:00` (from 24 hours before the start), the
+status line `×0.5`.
+
+**The free reset** clears the 5-hour and the weekly usage; their reset times stay. **Never use it yourself: only the
+operator does, in claude.ai Settings > Usage.** While one is unused, the subscription line says `free limit reset
+available until Dec 25 10:59 (claude.ai Settings > Usage)`, the status line `↺ free reset by Fri`, and the pause question
+adds that using it lets work simply continue: pass that on with the three answers. A `💡` event reminds 24 and 3 hours
+before the deadline: tell the operator. It is worth most when the week's share is high and its natural reset still far,
+or when a limit blocks work; little shortly before the weekly reset, which zeroes the week anyway. `orch` marks the
+earliest one used when a reading shows the week 10 points or more lower under the same reset time. A Fable limit reset
+looks the same: if it was that, record the free reset again.
+
 ## Where the numbers come from
 
 Claude Code gives its status line command the subscription usage (`rate_limits`). Use `orch statusline` as the
@@ -131,9 +158,13 @@ first new response. Usage never goes down within one window, and the 5-hour wind
 whole reading is: one from an earlier 5-hour window (not yet passed) or with a lower share of the same one is not
 saved, its week included; a lower share of a window beside an equal 5-hour share is not saved either. A reading
 whose 5-hour window is newer (a later window, or a higher share) is saved whole, even with a lower week; Codex
-keeps its newest reading whatever the share.
+keeps its newest reading whatever the share. A free limit reset lowers both windows and moves neither reset time, so
+its first reading looks old; it is saved when its week stands 10 points or more below where the week was as this
+5-hour window opened, which no older reading of the window can show, and idle sessions' readings from before the reset
+are then dropped until the window passes. When the week was that low already at the opening (or no sample says), the
+new figures show with the next 5-hour window; `orch budget set` corrects them at once.
 
-A **limit reset** lowers a figure before its scheduled reset, in three ways: Claude's own early reset (a new 5-hour
+A **limit reset** lowers a figure before its scheduled reset, in these ways: a free reset (above); Claude's own early reset (a new 5-hour
 window, a lower week with the same reset time); a Fable limit reset ("Reset for free"), which refills the 5-hour
 window and gives back to the week only what Fable models used, so the weekly figure drops part of the way (62% →
 12%) and rises again in the same week; a promotional reset by Anthropic or OpenAI, which drops a figure to about
@@ -233,8 +264,9 @@ model.
 ## The status line format
 
 Every provider's part of the status line is built the same way, as
-`name · 5h N% → ≈P% by HH:MM · week N% → ≈P% by <day> · [N session(s)] · mode · stale: age`, with any part
-that has no data left out. `N%` is the share used now; `→ ≈P% by …` is the share the window reaches by its reset at
+`name · 5h N% → ≈P% by HH:MM · week N% → ≈P% by <day> · [offers] · [N session(s)] · mode · stale: age`, with any part
+that has no data left out. The offers are a limit promotion's marks: `×0.5` (`×0.5 from 22:00` in the 24 hours before
+it starts) and `↺ free reset by Fri`. `N%` is the share used now; `→ ≈P% by …` is the share the window reaches by its reset at
 the current pace — the budget's own projection, never below the used share — and the reset itself: the time for the
 five-hour window; for the week the time when it resets today, the weekday within the next six days (`by Wed`), else
 the date (`by Nov 22`). The projection is left out when it cannot be computed (too early in the window, no rate):

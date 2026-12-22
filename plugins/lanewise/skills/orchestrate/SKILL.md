@@ -27,7 +27,8 @@ Detailed sections of this skill: `orch guide <section>` (`manual`, `quota`, `pro
    `low`. `Codex subscription: … TIGHT` (or its `💡` event) — Codex is `low`. On a `⚠ Lanewise` limit-watch event,
    stop at a safe point; ask its one question with three options; record via `orch watch answer
    pause|continue|continue-session`. On pause, finish the step, say where work stopped and what comes next; start
-   nothing new until the pause ends or the user says continue. Details: `orch guide budget`.
+   nothing new until the pause ends or the user says continue. The operator reports an offer on the limits (usage counts
+   half, a free reset) → `orch promo add|reset`. Details: `orch guide budget`.
 2. Registry — once per session (and whenever the operator changed it): `orch registry show` (brief: slots —
    provider × model × effort, cost, `max_difficulty`, `good_for` — operator parameters, routes). Before first using a
    provider in a session, read its notes: `orch registry show <provider>`.

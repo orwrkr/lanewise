@@ -28,6 +28,7 @@ project** (files under `~/.lanewise/`). Personal data never goes into a reposito
 | Profile definitions and provider defaults | `orch profile set …`, `orch profile use … --default` → `profiles.json` |
 | Spend limits, modes, price table | `orch spend …` → `spend_limits.json`; `prices.json` |
 | Account balances (the provider's figure, shared by all keys of an account) | `orch balance` → `balances.json` |
+| Limit promotions of a subscription (usage at a factor, a free limit reset) | `orch promo add|remove|reset` → `promotions.json` |
 | Availability ("away", "out until …") | `orch quota set|clear` → `availability.json` |
 | Status line | `"statusLine": { … "orch statusline" }` in Claude Code settings |
 | The Agent SDK behind `claude-sdk` (a plan's API credits) | `orch agent-sdk install` → `agent-sdk/` (its own virtual environment); `orch agent-sdk` and `orch doctor` show it |
@@ -131,6 +132,9 @@ rule in `SKILL.md`, with `prefer for` as the per-profile way to rank a provider 
   `orch profile use claude <name>` for a project or `--default` (the budget reads only the bound profile).
 - `orch budget` shows the numbers, the active consumers and the thresholds; without the status line, report them with
   `orch budget set --used 40 --resets 18:00`.
+- An announced offer on the limits: `orch promo add claude --factor 0.5 --from WHEN --until WHEN` (usage counts half),
+  `orch promo reset claude --by WHEN` (a free limit reset; `--used`, `--remove`), `orch promo` (the list),
+  `orch promo remove claude --index N`. `codex` works the same way.
 - The numbers come from the status line (below) and are account-wide.
 
 ## Availability — `orch guide quota`

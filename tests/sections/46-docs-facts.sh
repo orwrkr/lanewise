@@ -111,6 +111,7 @@ INTERNAL_HOME_FILES = {
     ".settings.lock": "the lock around the Claude settings the key helper writes",
     ".session_budget.lock": "the lock around the per-session budget baselines",
     ".watch-spend.lock": "the lock around the watcher's spend figures",
+    ".promotions.lock": "the lock around the recorded limit promotions",
     ".pycache": "compiled bytecode of lib/orch_core, as Python's own __pycache__",
     ".hook-python-<platform>": "the interpreter a hook or the launcher found, cached per platform",
     "session_tokens.json": "the old single-file session token cache, read only to migrate one session",

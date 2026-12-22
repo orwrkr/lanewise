@@ -17,10 +17,14 @@ def cmd_status(a):
             line += " · " + note
         lines.append(line)
     mode, budget = claude_budget()
+    if mode != "api":                  # the offers on the limits show without current numbers too
+        budget = promo_line("claude", budget)
     if budget:
         lines.append(budget)
     lines += quietly(credits_status_lines, project_dir()) or []     # informational: never costs the rest
     _, codex = codex_budget()
+    if codex or codex_reserve() is not None:     # None: Codex is off here or bills to a key
+        codex = promo_line("codex", codex)
     if codex:
         lines.append(codex)
     spend = spend_status_part(project_dir())

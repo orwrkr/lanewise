@@ -99,10 +99,11 @@ def projection_part(projection, used, when=None):
 
 
 def provider_line(name, five, week, mode_text=None, measured=None, sessions=None,
-                  five_projection=None, week_projection=None):
+                  five_projection=None, week_projection=None, offers=None):
     """One provider's status line part, built the same way for Claude and Codex:
-    name · 5h used% → ≈projected% by HH:MM · week used% → ≈projected% by <day> · [N session(s)] · mode text ·
+    name · 5h used% → ≈projected% by HH:MM · week used% → ≈projected% by <day> · [offers] · [N session(s)] · mode text ·
     stale: age. Without a projection the five-hour part reads '5h used% until HH:MM' and the weekly one 'week used%'.
+    `offers`: the short marks of a limit promotion ('×0.5', '↺ free reset by Fri'; promo_marks).
     five/week are (used %, reset time) or None; any part without data is left out. The projections are the budget
     code's own numbers at the reset, left out when they cannot be computed."""
     parts = [name] if name else []
@@ -112,6 +113,7 @@ def provider_line(name, five, week, mode_text=None, measured=None, sessions=None
     if week and week[0] is not None:
         parts.append("week %d%%%s" % (pct(week[0]), projection_part(
             week_projection, week[0], reset_day(week[1]) if week[1] else None)))
+    parts += offers or []
     if sessions:
         parts.append("%d session%s" % (sessions, "" if sessions == 1 else "s"))
     if mode_text:

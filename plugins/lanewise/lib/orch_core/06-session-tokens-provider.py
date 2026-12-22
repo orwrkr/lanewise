@@ -549,6 +549,7 @@ def claude_status_line(where, name):
         sessions=n,
         five_projection=five_projection,
         week_projection=week_projection,
+        offers=promo_marks("claude"),
     )
 
 

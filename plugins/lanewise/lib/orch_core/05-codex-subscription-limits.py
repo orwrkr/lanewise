@@ -203,8 +203,11 @@ def refresh_codex(where=None, force=False, prof=None):
     with state_lock(ORCH_HOME / ".state.lock"):
         snap, entry = read_codex_cache(home)
         old_model = codex_work_model(entry.get("model"))      # an entry saved with the auto-review model: none
-        old_week_history = entry.get("week_history")
+        old_week_history, old_week = entry.get("week_history"), entry.get("seven_day")
         entry = codex_windows(measured, windows, plan_type)
+        before = parse_iso(str(old_week.get("measured") or "")) if isinstance(old_week, dict) else None
+        if before and before < measured:      # a week that fell marks a free limit reset used (04-limit-promotions.py)
+            promo_mark_used("codex", old_week, entry.get("seven_day"), measured)
         if model:
             entry["model"] = model
         elif old_model:
@@ -259,12 +262,17 @@ def codex_window(entry, name):
 
 def codex_projected(used, reset, measured, window_minutes):
     """Projected used % at the reset, from the window average; None when it cannot be computed or when fewer
-    than PROJECTION_MIN_ELAPSED minutes of the window have passed at the measurement (too early to tell)."""
+    than PROJECTION_MIN_ELAPSED minutes of the window have passed at the measurement (too early to tell). With a usage
+    factor window in it, the share so far is the work behind it and the time ahead counts at its factor."""
     if reset is None or measured is None:
         return None
-    elapsed = (measured - (reset - dt.timedelta(minutes=window_minutes))).total_seconds() / 60.0
+    start = reset - dt.timedelta(minutes=window_minutes)
+    elapsed = (measured - start).total_seconds() / 60.0
     if elapsed < PROJECTION_MIN_ELAPSED:
         return None
+    if any(lo < reset and hi > start for lo, hi, _ in promo_windows("codex")):
+        rate = promo_work(used, start, measured, "codex") / elapsed
+        return projected_at_reset(used, reset, rate, measured, "codex")
     return used * window_minutes / elapsed
 
 
@@ -284,8 +292,8 @@ def codex_projections(entry):
         if hours == 5:
             proj = codex_projected(used, reset, m, 300)
         else:
-            rate, _ = week_rate(entry.get("week_history"), used, reset, m)
-            proj = projected_at_reset(used, reset, rate, m) if rate is not None else None
+            rate, _ = week_rate(entry.get("week_history"), used, reset, m, provider="codex")
+            proj = projected_at_reset(used, reset, rate, m, "codex") if rate is not None else None
         if proj is not None:
             out[name] = max(used, proj)
     return out
@@ -331,8 +339,8 @@ def codex_budget(where=None):
     if week:
         used, reset, m = week
         cap = 100 - week_reserve(cfg["week_reserve"], reset, m)
-        rate, _ = week_rate(entry.get("week_history"), used, reset, m)
-        weekly = max(used, projected_at_reset(used, reset, rate, m)) if rate is not None else used
+        rate, _ = week_rate(entry.get("week_history"), used, reset, m, provider="codex")
+        weekly = max(used, projected_at_reset(used, reset, rate, m, "codex")) if rate is not None else used
         elapsed = (m - (reset - dt.timedelta(minutes=10080))).total_seconds() if m and reset else 0
         if used >= cap or (elapsed >= 86400 and weekly >= cap):
             tight = True
@@ -362,8 +370,8 @@ def codex_short_mode(cfg, entry, week_shown=False):
         cap = 100 - week_reserve(cfg["week_reserve"], reset, m)
         if used >= cap:
             return "tight: week over reserve"
-        rate, _ = week_rate(entry.get("week_history"), used, reset, m)
-        weekly = max(used, projected_at_reset(used, reset, rate, m)) if rate is not None else used
+        rate, _ = week_rate(entry.get("week_history"), used, reset, m, provider="codex")
+        weekly = max(used, projected_at_reset(used, reset, rate, m, "codex")) if rate is not None else used
         elapsed = (m - (reset - dt.timedelta(minutes=10080))).total_seconds() if m and reset else 0
         if elapsed >= 86400 and rate is not None and weekly >= cap:
             return "tight: week" if week_shown else "tight: week %d%% projected" % pct(weekly)
@@ -396,6 +404,7 @@ def codex_status_part(where=None):
         measured,
         five_projection=projections.get("five_hour"),
         week_projection=projections.get("seven_day"),
+        offers=promo_marks("codex"),
     )
 
 

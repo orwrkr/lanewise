@@ -32,7 +32,7 @@ Detailed sections of this skill: `orch guide <section>` (`manual`, `quota`, `pro
    provider × model × effort, cost, `max_difficulty`, `good_for` — operator parameters, routes). Before first using a
    provider in a session, read its notes: `orch registry show <provider>`.
 3. A slot is unavailable if `orch status` shows a restriction on its key or on its provider's key
-   (`codex/gpt-6.1-sol` is also blocked by a `codex` entry; `deepseek@work` blocks only the `work` profile).
+   (`codex/gpt-6.2-sol` is also blocked by a `codex` entry; `deepseek@work` blocks only the `work` profile).
    `low` = available but conserve: use it only if no other suitable slot exists.
 4. Profiles narrow the registry for the project: `OFF` — no slots of that provider (`claude OFF`: no orch-*
    subagents and no `orch run claude` — do it yourself or route elsewhere); `models:` — only these;

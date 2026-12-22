@@ -137,7 +137,7 @@ rule in `SKILL.md`, with `prefer for` as the per-profile way to rank a provider 
 
 "Codex is out until 18:00", "topped up DeepSeek", "I'm away" → `orch quota set|clear`.
 
-- Keys: a provider (`codex`), provider/model (`codex/gpt-6.1-sol`), a profile (`deepseek@work` — its own key), or
+- Keys: a provider (`codex`), provider/model (`codex/gpt-6.2-sol`), a profile (`deepseek@work` — its own key), or
   `operator` (the whole manual lane). Statuses: `low`, `exhausted`, `disabled`, `away`; `busy` is set by `orch`
   for a model at capacity and lifts by itself.
 - "I'm away" → `orch quota set operator away --until 19:00`; "I'm back" → `orch quota clear operator`.

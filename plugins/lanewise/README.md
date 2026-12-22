@@ -18,7 +18,7 @@ Claude doesn't have to be the lead: `orch launch deepseek` starts the same setup
                 └──────┬──────────────────┬──────────────────────┬─────────────────────┬────────┘
                        │ Agent tool       │ orch run codex       │ orch run deepseek   │ orch handoff offer
                        ▼                  ▼  (background)        ▼  (background)       ▼
-              orch-* subagents     Codex CLI (gpt-6.1-*)   headless Claude Code   pool → you take it → TASK.md
+              orch-* subagents     Codex CLI (gpt-6.x-*)   headless Claude Code   pool → you take it → TASK.md
               (model + effort)     codex sandbox           + DeepSeek API         → Antigravity → RESULT.md
                                    exit 75 = limit         exit 75 = balance      hooks detect completion
                        └──────────────────┴──────────────────────┴─────────────────────┴─► tokens → orch usage

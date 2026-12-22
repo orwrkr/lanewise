@@ -811,6 +811,12 @@ def spend_limits():
         assert (p["input"], p["cache_read"], p["cache_write"], p["output"]) == rate, (mid, p)
         assert m.price_for(mid, "claude-sdk") == p, mid
     assert m.price_for("gpt-6.1-terra-something", "codex")["input"] == 1.0
+    for mid, rate in (("gpt-6.3-astra", (8.0, 0.4, 40.0)), ("gpt-6.2-astra", (8.0, 0.4, 40.0)),
+                      ("gpt-6.2-sol", (2.0, 0.1, 10.0)), ("gpt-6-sol", (2.0, 0.2, 10.0)),
+                      ("gpt-6.1-sol", (2.0, 0.1, 10.0)), ("gpt-6-astra", (10.0, 1.0, 50.0))):
+        for i in (mid, mid + "-20261201"):
+            p = m.price_for(i, "codex", dt.datetime(2026, 12, 22, tzinfo=dt.timezone.utc))
+            assert (p["input"], p["cache_read"], p["output"]) == rate, (i, p)
     d = m.price_for("no-such-model", "deepseek")
     assert d["input"] == 3.0 and d["output"] == 15.0
     # DeepSeek peak vs off-peak (off_peak_multiplier 0.5 outside the weekday UTC windows)
@@ -986,6 +992,9 @@ def spend_limits():
     assert m.display_name("claude-opus-5-6") == "Claude Opus 5.6"
     assert m.display_name("claude-sonnet-5-6") == "Claude Sonnet 5.6"
     assert m.display_name("claude-fable-5-2") == "Claude Fable 5.2"
+    assert m.display_name("gpt-6.3-astra") == "GPT-6.3 Astra"
+    assert m.display_name("gpt-6.2-astra") == "GPT-6.2 Astra"
+    assert m.display_name("gpt-6.2-sol") == "GPT-6.2 Sol"
     assert m.display_name("gpt-6.1-terra-something") == "GPT-6.1 Terra"
     assert m.display_name("claude-opus-6-0") == "claude-opus-6-0"
     assert m.display_name("deepseek-v4-pro") == "DeepSeek V4 Pro"

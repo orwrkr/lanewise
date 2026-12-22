@@ -7,7 +7,7 @@ No reset time given — don't make one up: set it without `--until` and say the 
 | The operator says | Command |
 |---|---|
 | "Codex hit its limit until 18:00" | `orch quota set codex exhausted --until 18:00` |
-| "Sol is out until 9 am tomorrow" | `orch quota set codex/gpt-6.1-sol exhausted --until "tomorrow 09:00"` |
+| "Sol is out until 9 am tomorrow" | `orch quota set codex/gpt-6.2-sol exhausted --until "tomorrow 09:00"` |
 | "the weekly Argon quota is used up, resets on Wednesday" | `orch quota set antigravity/gemini-4-argon exhausted --until "<Wednesday's date> 09:00"` |
 | "Opus is running low" | `orch quota set claude/opus low --note "conserve"` |
 | "Codex works again" | `orch quota clear codex` |
@@ -17,7 +17,7 @@ No reset time given — don't make one up: set it without `--until` and say the 
 | "I'm away until the evening" / "no Antigravity for me today" | `orch quota set operator away --until 19:00` |
 | "I'm back" | `orch quota clear operator` |
 
-- Keys: provider (`codex`), provider/model (`codex/gpt-6.1-sol`), profile (`deepseek@work` — its own key or
+- Keys: provider (`codex`), provider/model (`codex/gpt-6.2-sol`), profile (`deepseek@work` — its own key or
   account), `operator` — the whole manual lane.
 - Restrictions with `--until` are lifted automatically when the time comes. `orch run` catches the Codex limit and
   the DeepSeek balance itself (exit 75) and records them on the profile's key.

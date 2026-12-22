@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.50.3
+
+- **The built-in registry runs GPT-6.2 Sol and GPT-6.3 Astra,** the newest Codex models, with their names and prices.
+  GPT-6.3 Astra is cheaper than GPT-6 Astra: $8 input, $40 output per 1M tokens against $10 and $50.
+- **A personal registry copy keeps its own choice of models** until it is updated (`orch registry diff`).
+
 ## 0.50.2
 
 - **Claude Opus 5.6, Sonnet 5.6 and Fable 5.2,** the models behind the `opus`, `sonnet` and `fable` aliases, are shown

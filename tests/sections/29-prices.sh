@@ -24,7 +24,8 @@ if mode == "pin":        # synthetic personal entries, written by hand (no `mode
         "deepseek-test-d": {"input": 3.0, "cache_read": 0.3, "output": 6.0},
         "gpt-test-a": {"input": 1.0, "cache_read": 0.1, "output": 2.0},
         "gpt-test-b": {"input": 5.0, "cache_read": 0.5, "output": 9.0}},
-        "sources": {"deepseek": {"as_of": (today - dt.timedelta(days=10)).isoformat(), "source": "api-docs.example.test/pricing"}}})
+        "sources": {"deepseek": {"as_of": (today - dt.timedelta(days=10)).isoformat(), "source": "api-docs.example.test/pricing"},
+                    "codex": {"as_of": (today - dt.timedelta(days=10)).isoformat(), "source": "developers.example.test/pricing"}}})
 elif mode == "showpin":  # an override and a source dated 40 days back
     w(where + "/prices.json", {"usd_per_1m_tokens": {"deepseek-flash": {"input": 0.31, "cache_read": 0.006, "output": 1.2}},
         "sources": {"claude": {"as_of": (today - dt.timedelta(days=40)).isoformat(), "source": "example.test/prices"}}})

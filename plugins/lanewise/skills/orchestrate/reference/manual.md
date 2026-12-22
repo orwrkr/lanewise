@@ -66,7 +66,7 @@ waits are bounded; hooks and the status line skip busy state silently after a mu
 4. To the pool:
    ```
    orch handoff offer --title "<short>" --model "Gemini 4 Argon" --model-key gemini-4-argon \
-     --effort High --fallback "codex gpt-6.1-sol high" --check-min 5 \
+     --effort High --fallback "codex gpt-6.2-sol high" --check-min 5 \
      --prompt-file .lanewise/prompts/ag.md
    ```
    To the operator — one line: what you put in the pool and why. List: `orch handoff list`; the operator's board is
@@ -80,7 +80,7 @@ waits are bounded; hooks and the status line skip busy state silently after a mu
 6. Immediately, bypassing the pool (the operator asked):
    ```
    orch handoff new --title "<short>" --model "Gemini 4 Argon" --model-key gemini-4-argon \
-     --effort High --fallback "codex gpt-6.1-sol high" \
+     --effort High --fallback "codex gpt-6.2-sol high" \
      --pickup-min 30 --reassign-min 180 --max-open 2 --clip --prompt-file .lanewise/prompts/ag.md
    ```
    (numbers — from `operator` in the registry).

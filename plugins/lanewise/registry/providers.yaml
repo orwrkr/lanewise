@@ -149,7 +149,7 @@ providers:
   codex:
     lane: cli
     billing: subscription
-    quota_key: codex          # more precise: codex/gpt-6.1-sol; a profile (second account) — codex@<profile>
+    quota_key: codex          # more precise: codex/gpt-6.2-sol; a profile (second account) — codex@<profile>
     invoke: orch run codex --model <model> --effort <effort> --mode analysis|write [--cd <worktree>]
     efforts: [low, medium, high, xhigh, max, ultra]  # ultra — not on Luna; default model — from ~/.codex/config.toml
     notes: >
@@ -161,8 +161,9 @@ providers:
       directory or projects under the operator's home; Git and mkdir -p in Git Bash can fail, and WSL is unreachable.
       For tests creating temp repositories, grant a scratch directory with readable parents (e.g. C:/Users/Public/orch-scratch)
       through ORCH_CODEX_EXTRA_ARGS="--add-dir C:/Users/Public/orch-scratch" and set TMPDIR to that directory.
-      Models (codex debug models): gpt-6.1-sol — the workhorse, gpt-6-astra — frontier (expensive),
-      gpt-6.1-terra — balanced, gpt-6-luna — fast and cheap; gpt-5.6-* — the previous generation.
+      Models (codex debug models, 2026-12-22): gpt-6.3-astra — frontier, the newest (expensive; also gpt-6.2-astra
+      and gpt-6-astra), gpt-6.2-sol and gpt-6.1-sol — the workhorses, gpt-6.1-terra — balanced, gpt-6-luna — fast
+      and cheap; gpt-5.6-* — the previous generation.
     slots:
       - id: codex/luna-low
         model: gpt-6-luna
@@ -189,25 +190,25 @@ providers:
         max_difficulty: 4
         good_for: [medium-complexity features, review of Claude code, refactoring a module]
       - id: codex/sol-high
-        model: gpt-6.1-sol
+        model: gpt-6.2-sol
         effort: high
         cost: 4
         max_difficulty: 5
         good_for: [complex implementation, adversarial review, hunting correctness bugs]
       - id: codex/sol-xhigh
-        model: gpt-6.1-sol
+        model: gpt-6.2-sol
         effort: xhigh
         cost: 5
         max_difficulty: 5
         good_for: [security audit, architecture critic, hard algorithms]
       - id: codex/astra-high
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: high
         cost: 5
         max_difficulty: 5
         good_for: [frontier tasks where Sol has already failed — only with explicit permission]
       - id: codex/sol-ultra
-        model: gpt-6.1-sol
+        model: gpt-6.2-sol
         effort: ultra
         cost: 5
         max_difficulty: 5

@@ -482,13 +482,13 @@ for _i in $(seq 1 100); do [[ -s "$T/alive.pid" ]] && break; sleep 0.1; done
 ALIVEPID=$(cat "$T/alive.pid")
 mkdir -p "$T/other"
 $PY - "$REPO/.lanewise/runs" "$(native "$T/other")" "$DEADPID" "$ALIVEPID" "$T/orphans.json" "$ORCH_HOME/usage.jsonl" <<'EOF'
-import datetime, json, os, socket, sys, time
+import datetime, json, os, platform, sys, time
 runs, other, dead, alive, out, ledger = sys.argv[1:7]
 dead, alive = int(dead), int(alive)
 now = time.time()
 usage = {"input_tokens": 2000000, "cached_input_tokens": 0, "output_tokens": 100000, "model": "claude-sonnet-5-5"}
 expect = {}
-here = {"host": socket.gethostname(), "platform": sys.platform}     # what `orch run` records beside the pid
+here = {"host": platform.node(), "platform": sys.platform}     # what `orch run` records beside the pid
 def make(base, rid, pid, age, begun=None, extra=None):
     d = os.path.join(base, rid)
     os.makedirs(d)
@@ -555,11 +555,11 @@ for rid in ("orph-otherplat", "orph-otherhost"):
     assert "status" not in meta and "finished" not in meta, meta
 EOF
 $PY - "$REPO/.lanewise/runs" <<'EOF' && ok "meta.json of a run records the host and the platform beside the pid" || bad "host and platform in meta.json"
-import json, os, socket, sys
+import json, os, platform, sys
 metas = [json.load(open(os.path.join(sys.argv[1], d, "meta.json"), encoding="utf-8")) for d in os.listdir(sys.argv[1])
          if not d.startswith("orph-")]
 mine = [m for m in metas if m.get("task") == "sdk lane"]
-assert mine and mine[0].get("platform") == sys.platform and mine[0].get("host") == socket.gethostname(), metas
+assert mine and mine[0].get("platform") == sys.platform and mine[0].get("host") == platform.node(), metas
 EOF
 out=$($ORCH status)
 lacks "$out" "killed together with orch run" "a second orch status logs nothing more"

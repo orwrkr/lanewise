@@ -273,10 +273,10 @@ ORPHAN_LEDGER_MAX_BYTES = 256 << 20
 
 
 def run_host():
-    """This machine's name, as meta.json records it beside the pid."""
-    import socket
+    """This machine's name, as meta.json records it beside the pid (platform.node(): no socket, no request)."""
+    import platform
     try:
-        return socket.gethostname()
+        return platform.node()
     except Exception:
         return ""
 

@@ -23,6 +23,14 @@ quietly crowd out the product, and this rule keeps it in view.
   review on plan credits is invisible to `orch status` until then. Each run already writes its live usage
   (`usage_live.json`); a small shared record of the runs in progress per scope would let the spend lines and the
   credits forecast add them, with stale entries of crashed runs dropped.
+- **Personal registry kept current: `orch registry update`.** *product* A personal copy of the registry
+  (`~/.lanewise/providers.yaml`, a project's `.lanewise/providers.yaml`) stays at the built-in version it was copied
+  from, so new models, slots and routes of later versions never reach it; `orch registry diff` shows the difference
+  but leaves the merge to hand. `init` and `diff --accept` keep the base they record (its version and hash are already
+  in the copy's first line) beside the copy; `update` merges the built-in changes since that base into the copy
+  (three-way, with `git merge-file`), keeps the operator's edits, shows conflicts instead of guessing, keeps a backup
+  and records the new base. The SessionStart notice that the built-in registry has changed points to it. Done by hand
+  once on 2026-12-22 (base 0.40.1 from the tag, one conflict).
 
 ## Parked
 

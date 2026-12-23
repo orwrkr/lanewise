@@ -530,29 +530,32 @@ def claude_tight_stretches(until, where=None):
     the cap less the week reserve) at the usual pace (week_rate: the last 7 days, a work rate, so a promotion's factor
     counts ahead): the current week to its end (week_end), after a planned free reset the rest of it from 0, then each
     following week in full from its reset; a stretch lasts from the moment the cap is reached to that week's end or
-    `until`. `known` is False without a forecast — Claude bills a key, no current week or a stale measurement, a thin
-    estimate —, and the caller keeps its own rule then."""
+    `until`. A measurement holds until its week's reset, however old: the used share only grows within a week, so an
+    old one is a lower bound, and the current week's span starts now from it. `known` is False without a forecast —
+    Claude bills a key, no current week (none measured, or its reset has passed), a thin estimate —, and the caller
+    keeps its own rule then."""
     if profile_key("claude", where, follow=False):
         return [], False
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
-    week = usage_window(snap, "seven_day")
+    week = usage_window(snap, "seven_day")          # None once the measured week's reset has passed
     measured = measured_at(snap, "seven_day")
-    if not week or week[1] is None or measured is None or is_stale(measured):
-        return [], False                # an old measurement says nothing of where the week stands now
+    if not week or week[1] is None or measured is None:
+        return [], False
     used, reset = week
     rate, _ = week_rate(snap.get("week_history"), used, reset, measured, provider="claude")
     if rate is None:
         return [], False
     reserve = budget_settings(where)["week_reserve"]
     end, planned = week_end(snap, reset)
-    spans = [(measured, end, float(used), week_reserve(reserve, reset, measured))]
+    out, t_now = [], now()
+    first = max(measured, t_now)        # the share measured then is where it stands now at least
+    spans = [(first, end, float(used), week_reserve(reserve, reset, first))]
     if planned:
         spans.append((end, reset, 0.0, week_reserve(reserve, reset, end)))
     t = reset
     while t < until and len(spans) < WEEK_AHEAD_MAX:
         spans.append((t, t + dt.timedelta(days=7), 0.0, float(reserve)))
         t += dt.timedelta(days=7)
-    out, t_now = [], now()
     for start, stop, base, kept in spans:
         if start >= until:
             break
@@ -616,13 +619,19 @@ def tasks_text(n):
     return "≈%d" % int(round(n)) if n >= 1.5 else "≈%.1f" % n
 
 
+_week_burn_given = {"burn": None}     # (USD per point, USD per task-hour) budget_event estimated before its lock
+
+
 def week_tasks(snap, share, end, measured=None):
     """Parallel Claude tasks that would spend `share` points of the week by `end` (the time ahead counted at the
-    promotion's factor), from the value of a point and the burn of a task (week_point_value keeps them; estimated here
-    when missing, except in the status line, which only reads them); None without them."""
+    promotion's factor), from the value of a point and the burn of a task: as week_point_value kept them, else as
+    budget_event estimated them before its lock (week_burn_ahead), else estimated here — never in the status line,
+    and never while a lock is held (the estimate reads every session counter and the ledger); None without them."""
     usd_point, usd_task = task_burn(snap)
-    if not (usd_point and usd_task) and not _statusline_run:
-        quietly(week_point_value, snap)          # estimated here at most hourly and kept; never in the status line
+    if not (usd_point and usd_task) and _week_burn_given["burn"]:
+        usd_point, usd_task = _week_burn_given["burn"]
+    if not (usd_point and usd_task) and not _statusline_run and not _held_locks:
+        quietly(week_point_value, snap)          # estimated here at most hourly and kept
         usd_point, usd_task = task_burn(snap)
     measured = measured or now()
     hours = promo_seconds(measured, end, "claude") / 3600.0 if end > measured else 0
@@ -1079,8 +1088,25 @@ def budget_event(session, announce=True):
     """The hook events of the budget, each once per change: this session's mode changed (surplus / tight / normal),
     and the side to spend first, when both the Claude week and the plan credits would expire, appeared or changed
     (both_surplus). announce=False only records them (SessionStart already prints both in the status)."""
-    both = quietly(both_surplus, project_dir())      # before the home lock: it may estimate the value per point
-    return _budget_event(session, announce, both)
+    where = project_dir()
+    both = quietly(both_surplus, where)              # before the home lock: it may estimate the value per point
+    burn = quietly(week_burn_ahead, where)           # so may the week reminder in the Claude block
+    return _budget_event(session, announce, both, burn)
+
+
+def week_burn_ahead(where=None):
+    """(USD per week point, USD per task-hour) for the week reminder while it is due, estimated (week_point_value)
+    when not kept, for a caller that is about to take a lock, under which week_tasks does not estimate; None when no
+    reminder is due or without them."""
+    if profile_key("claude", where, follow=False):
+        return None
+    snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
+    if not week_reminder(snap, budget_settings(where)):
+        return None
+    if not all(task_burn(snap)):
+        quietly(week_point_value, snap)
+    burn = task_burn(snap)
+    return burn if all(burn) else None
 
 
 def budget_changed(snap, field, session, value):
@@ -1104,11 +1130,15 @@ def both_news(snap, session, info):
     """(news, what to record) of the both-expiring block for a session from both_surplus's {side, ratio, cannot}: news
     when it appears or changes side, and on a move into behind the pace (under BOTH_BEHIND_ON of the pace needed,
     cleared at BOTH_BEHIND_OFF) or into both cannot be used, the last two at most once per BOTH_COOLDOWN_H hours. A
-    move held back by the cooldown is not recorded, so it is news once the cooldown is over if it still holds."""
+    move held back by the cooldown is not recorded, so it is news once the cooldown is over if it still holds. A block
+    that went away (both_gone) and returns within BOTH_COOLDOWN_H hours on the same side is no news either."""
     seen = snap.get("announced_both") if isinstance(snap.get("announced_both"), dict) else {}
     prev = seen.get(session or "-")
     prev = prev if isinstance(prev, dict) else {}
     ratio, t = info.get("ratio"), now()
+    gone = parse_iso(str(prev.get("gone") or ""))
+    if gone is not None and not 0 <= (t - gone).total_seconds() < BOTH_COOLDOWN_H * 3600:
+        prev = {}                       # away for the cooldown: forgotten, its return is news
     was = bool(prev.get("behind"))
     behind = ratio is not None and (ratio < BOTH_BEHIND_ON or (was and ratio < BOTH_BEHIND_OFF))
     cannot = bool(info.get("cannot"))
@@ -1123,9 +1153,28 @@ def both_news(snap, session, info):
     return news, value
 
 
+def both_gone(snap, session):
+    """What to record for a session once the both-expiring block is gone on current numbers: the last record marked
+    `gone` with the time, so a return within BOTH_COOLDOWN_H hours is judged against it (both_news); None, to forget
+    it, once it has stayed away that long; the record as it is while nothing changes."""
+    seen = snap.get("announced_both") if isinstance(snap.get("announced_both"), dict) else {}
+    prev = seen.get(session or "-")
+    if not isinstance(prev, dict):
+        return prev
+    t = now()
+    gone = parse_iso(str(prev.get("gone") or ""))
+    if gone is None:
+        return dict(prev, gone=iso(t))
+    return None if not 0 <= (t - gone).total_seconds() < BOTH_COOLDOWN_H * 3600 else prev
+
+
 @locked("home")
-def _budget_event(session, announce, both):
-    mode, block = claude_block()
+def _budget_event(session, announce, both, burn=None):
+    _week_burn_given["burn"] = burn
+    try:
+        mode, block = claude_block()
+    finally:
+        _week_burn_given["burn"] = None
     if mode == "api":
         return None
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
@@ -1139,8 +1188,9 @@ def _budget_event(session, announce, both):
             events.append(both[1])     # it appeared, changed side, fell behind the pace, or both can no longer be used
         changed = budget_changed(snap, "announced_both", session, value) or changed
     elif (snap.get("announced_both") or {}).get(session or "-") and not is_stale(measured_at(snap, "seven_day")):
-        # gone on current numbers, so its return is news again; an old measurement says nothing either way
-        changed = budget_changed(snap, "announced_both", session, None) or changed
+        # gone on current numbers: its return is news again once it has stayed away for the cooldown (both_gone); an
+        # old measurement says nothing either way
+        changed = budget_changed(snap, "announced_both", session, both_gone(snap, session)) or changed
     if not changed:
         return None
     write_json(USAGE_SNAPSHOT, snap)

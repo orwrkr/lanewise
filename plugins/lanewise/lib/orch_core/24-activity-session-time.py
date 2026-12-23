@@ -579,15 +579,18 @@ def activity_tr_save(cache, path, fh, st):
         pass
 
 
-def activity_pid_alive(pid, started=None):
-    """True while the process runs (POSIX: signal 0; Windows: its exit code is still STILL_ACTIVE). With `started`
-    (when the session recorded the id), a process created more than a minute later is another one that got the id."""
+PID_START_TOLERANCE = 60     # seconds between a process's creation time and the start recorded for it
+
+
+def pid_created(pid):
+    """(alive, creation time as Unix time or None) of a process (POSIX: signal 0 and /proc; Windows: its exit code is
+    still STILL_ACTIVE, GetProcessTimes). The creation time is None where it cannot be read (macOS has no /proc)."""
     try:
         pid = int(pid)
     except (TypeError, ValueError):
-        return False
+        return False, None
     if pid <= 0:
-        return False
+        return False, None
     created = None
     if IS_WINDOWS:
         try:
@@ -595,32 +598,41 @@ def activity_pid_alive(pid, started=None):
             k = ctypes.windll.kernel32
             h = k.OpenProcess(0x1000, False, pid)
             if not h:
-                return False
+                return False, None
             try:
                 code = ctypes.c_ulong()
                 if not (k.GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259):
-                    return False
+                    return False, None
                 times = [ctypes.c_ulonglong() for _ in range(4)]
                 if k.GetProcessTimes(h, *[ctypes.byref(x) for x in times]):
                     created = times[0].value / 1e7 - 11644473600       # FILETIME → Unix time
             finally:
                 k.CloseHandle(h)
         except Exception:
-            return False
+            return False, None
     else:
         try:
             os.kill(pid, 0)
         except PermissionError:
             pass
         except OSError:
-            return False
+            return False, None
         try:
             stat = Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()
             btime = next(int(x.split()[1]) for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime"))
             created = btime + int(stat[19]) / os.sysconf("SC_CLK_TCK")
         except Exception:
-            created = None                    # no /proc (macOS): trust the id
-    if started is not None and created is not None and created > started.timestamp() + 60:
+            created = None
+    return True, created
+
+
+def activity_pid_alive(pid, started=None):
+    """True while the process runs (pid_created). With `started` (when the session recorded the id), a process created
+    more than a minute later is another one that got the id; without a creation time (macOS) the id is trusted."""
+    alive, created = pid_created(pid)
+    if not alive:
+        return False
+    if started is not None and created is not None and created > started.timestamp() + PID_START_TOLERANCE:
         return False
     return True
 

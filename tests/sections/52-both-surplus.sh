@@ -293,6 +293,13 @@ def events():
     CREDITS["state"] = "keep"
     assert m.budget_event("s1") is None
     CREDITS["state"] = "surplus"
+    assert m.budget_event("s1") is None, "back on the same side within 3 hours: no news"
+    CREDITS["state"] = "keep"
+    assert m.budget_event("s1") is None
+    snap = m.read_json(m.USAGE_SNAPSHOT, {})                     # away for longer than the cooldown
+    snap["announced_both"]["s1"]["gone"] = m.iso(H(-3.5))
+    m.write_json(m.USAGE_SNAPSHOT, snap)
+    CREDITS["state"] = "surplus"
     assert flat(m.budget_event("s1")) == flat("💡 " + CREDITS_FIRST), "it appeared again"
     assert m.budget_event("s2", announce=False) is None
     assert m.budget_event("s2") is None, "recorded at session start"

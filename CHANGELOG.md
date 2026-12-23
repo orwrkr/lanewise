@@ -7,16 +7,22 @@
   over the following weeks): if not, they have no use after the reset and are `SURPLUS` now, and the block, the status
   line and Telegram say why (`no TIGHT Claude expected before Dec 27`). A `TIGHT` stretch expected before they expire
   keeps only what it can use (its hours × the burn of a Claude task, else the credits' own pace): the rest is `SURPLUS`
-  now (`why  the TIGHT Claude expected from Thu 03:00 (≈5 h of it before Dec 27) can use ≈$10.00 of them`). Without a
-  week forecast (or with a stale one) the old rule holds.
+  now (`why  the TIGHT Claude expected from Thu 03:00 (≈5 h of it before Dec 27) can use ≈$10.00 of them`; the pace
+  row reads `≈$48.00 would expire beyond what a TIGHT Claude can use`), priced by a kept burn of a task only within a
+  day of its estimate. A week's measurement holds until that week's reset, however old (the used share only grows
+  within a week, so the forecast starts from it now): the verdict does not flip with an idle hour. Without a week
+  forecast (no status line, or a measurement of a week that has reset) the old rule holds.
 - **Runs in progress count.** Every `orch run` lists itself in `~/.lanewise/runs_live.json` while it runs; the spend
   lines, the credits' balance and forecast, `orch spend` and the mid-run stop add the live usage of every session's
   runs (`running  2 runs, ≈$3.10 so far`, `(1 running)` on the status line). A run whose process died counts until the
   sweep logs it as `KILLED`, which now also covers runs listed there, and no longer shows as a running Claude executor.
   A run records its executor's process: on POSIX, where the executor has a process group of its own, a run whose `orch`
   was killed counts as running while the executor runs on, and the sweep (or a reserve stop of another run) stops that
-  recorded group, recognised by its start time, never by name. With a Console figure, a run already going when it was
-  read counts only the share of its cost after it (spread over its time), as does the recent pace of both expiring.
+  recorded group: SIGTERM, the adapter's stop grace, then SIGKILL to the whole group, so a member that ignores SIGTERM
+  goes too. Only a process whose creation time matches the recorded start is stopped, never one found by name; where
+  the creation time cannot be read (macOS) the process is left and its run logged once quiet. With a Console figure, a
+  run already going when it was read counts only the share of its cost after it (spread over its time), the run
+  checking itself included, as does the recent pace of both expiring.
   "Every session" is every session of one `~/.lanewise` (Windows and WSL keep their own); a Codex run on a key counts
   $0 until it ends.
 - **Never below zero.** Plan credits keep a reserve (`orch profile set claude-sdk <name> --credits-reserve 5`, default
@@ -33,11 +39,11 @@
   more tasks would be needed than run at once (`claude` profile `--opt parallel=N`, default 4) and the week weighs more,
   advises to stop drawing the plan credits, their reserve kept. A session hears of it when it appears or changes side,
   and when it falls behind (under 80% of the pace needed, cleared at 100%) or both cannot be used, those two at most
-  once in 3 hours, not on every toggle.
+  once in 3 hours, not on every toggle; a block that goes away and returns on the same side within 3 hours is no news.
 - **Reminders before the week ends.** 12 and 4 hours before the Claude week ends (its reset or a planned free reset)
   with 5% or more unused, the subscription block, the status line (`⏳ ≈19% of the week unused by 22:00`), a `💡` hook
   event and Telegram say so, with the parallel tasks that would use it (the burn of a task estimated for it where it is
-  missing, never by the status line); once per mark and week, a reset time reported a little differently included;
+  missing, before the hook takes its lock, never under a lock or by the status line); once per mark and week, a reset time reported a little differently included;
   none with `week_surplus` off or the `claude` profile off.
 - **A planned free reset.** `orch promo reset claude --plan "2026-12-25 09:30"` records when you will use a promotion's
   free reset (`--unplan` or `--used` clear it); until then the forecast treats it as the week's end (`week end  the

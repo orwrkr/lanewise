@@ -97,7 +97,8 @@ period's end (at the current pace alone some of either would expire; this is the
 last two hours' rise of the week and spend of the credits under what is needed; a run's cost spread over its time, so
 only its last two hours count) is also a `💡` event, sent when the pace falls under 80% of what is needed and cleared
 once back at 100%, at most once in 3 hours per session, as is `at most` below; a block that appears or changes side is
-news at once. When more tasks would be needed than run at
+news at once, but one that went away (the credits crossed the $1 threshold) and returns on the same side within 3 hours
+is not. When more tasks would be needed than run at
 once (the `claude` profile's `--opt parallel=N`, default 4), both cannot be used: the row says `at most 4 at once`, and
 when the week is the bigger loss the advice is `→ stop drawing the plan credits (their reserve stays): give the
 remaining Claude work to Claude subagents, not to orch run claude-sdk`. Follow it; `orch` does not enforce it.
@@ -298,11 +299,14 @@ shared counter. The states:
   and other keys — unless the Claude week would expire too and is the bigger loss (The week that would expire). The
   `why` row says `no TIGHT Claude expected before Dec 27`. The week's forecast carries its own pace over the weeks
   after its reset (a planned free reset included). A `TIGHT` stretch expected before they expire keeps only what it
-  can use: its hours (to its week's end or the credits' end) × the burn of a Claude task (else the credits' own pace
-  per hour); what is left above that and the reserve is `SURPLUS` now (`why   the TIGHT Claude expected from Thu 03:00
-  (≈5 h of it before Dec 27) can use ≈$10.00 of them; the rest has no use`). Without a week forecast (no status line or
-  a stale one, a short history, Claude on a key), or without a burn to price the stretch, only the period's last 7 days
-  are `SURPLUS`.
+  can use: its hours (to its week's end or the credits' end) × the burn of a Claude task (kept within the last day;
+  else the credits' own pace per hour); what is left above that and the reserve is `SURPLUS` now (`pace   $4.00/day:
+  ≈$48.00 would expire beyond what a TIGHT Claude can use`, `why   the TIGHT Claude expected from Thu 03:00 (≈5 h of
+  it before Dec 27) can use ≈$10.00 of them; the rest has no use`). The week's measurement holds until that week's
+  reset, however old: the used share only grows within a week, so it is a lower bound and the forecast starts from it
+  now; the verdict does not change while Claude is idle (the 5-hour window keeps its own 20-minute staleness). Without
+  a week forecast (no status line, a measurement of a week that has reset since, a short history, Claude on a key), or
+  without a burn to price the stretch, only the period's last 7 days are `SURPLUS`.
 - `TIGHT` — at this pace they come down to the reserve before the period ends: use them only while Claude is `TIGHT`.
 - neither (`keep them for the TIGHT Claude week expected from …`) — use them only while Claude is `TIGHT`; then they
   come before Codex and DeepSeek, and the Claude `TIGHT` advice names them.
@@ -322,10 +326,13 @@ other; a run that cannot write its entry does not start. `--force` bypasses none
 progress stops (exit 75 `SPEND_LIMIT`) when the runs on the key from every session, its own cost included, reach the
 reserve, or (exit 75 `RUN_CAP`) at its own `--max-usd`. A run whose `orch` was killed while its executor ran on
 (POSIX: the executor has a process group of its own) counts as running while that recorded process does, and the
-sweep, or a reserve stop of another run, stops that process group, recognised by its start time, never by name. With under 15% left and a Console figure over an hour old (or none), or runs spending on one over six
-hours old, the block, the status line (`Console figure?`) and Telegram ask for a fresh one: `→ read the Console's
-figure and type it in: orch balance claude-sdk@credits --set AMOUNT`. Ask the operator for it. The provider's "credit
-balance is too low" remains the last line of defence.
+sweep, or a reserve stop of another run, stops that process group: SIGTERM, the adapter's stop grace, then SIGKILL to
+the group, members that ignore SIGTERM included. It stops only a process whose creation time matches the recorded
+start, never one found by name; where the creation time cannot be read (macOS) the process is left running and its run
+is logged once quiet. With under 15% left and a Console figure over an hour old (or none), or runs spending on one
+over six hours old, the block, the status line (`Console figure?`) and Telegram ask for a fresh one: `→ read the
+Console's figure and type it in: orch balance claude-sdk@credits --set AMOUNT`. Ask the operator for it. The
+provider's "credit balance is too low" remains the last line of defence.
 
 ## Codex subscription limits
 

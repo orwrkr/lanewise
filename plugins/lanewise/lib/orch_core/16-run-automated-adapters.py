@@ -353,9 +353,10 @@ def orphan_candidates(runs_dir, t_now):
             last = max(times) if times else (run_dir / "meta.json").stat().st_mtime
             if adapter_alive(meta):
                 # its orch was killed (SIGKILL) while the adapter, in a group of its own, runs on and spends: stop it;
-                # it is logged once quiet, at a later sweep
-                stop_orphan_adapter(meta)
-                continue
+                # it is logged once quiet, at a later sweep. An adapter that cannot be recognised (no creation time:
+                # macOS) is left running, and its run is judged below like any other: logged once quiet
+                if IS_WINDOWS or orch_alive(meta) or stop_orphan_adapter(meta):
+                    continue
             if meta.get("pid") is not None:
                 if t_now - last < ORPHAN_QUIET_SECONDS or activity_pid_alive(meta["pid"], parse_iso(meta.get("started"))):
                     continue
@@ -449,27 +450,44 @@ def orch_alive(meta):
         meta["pid"], parse_iso(str(meta.get("started") or "")))
 
 
+def adapter_recognised(meta):
+    """True when the run's recorded adapter process is the one running under its id: its creation time is known and
+    within PID_START_TOLERANCE of adapter_started, either way (a process of another WSL distro's pid namespace, or one
+    older than the run, is not it). Without a creation time (macOS has no /proc) nothing is recognised."""
+    pid, started = meta.get("adapter_pid"), parse_iso(str(meta.get("adapter_started") or ""))
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or started is None or not orphan_pid_here(meta):
+        return False
+    alive, created = pid_created(pid)
+    return bool(alive and created is not None and abs(created - started.timestamp()) <= PID_START_TOLERANCE)
+
+
 def stop_orphan_adapter(meta):
     """Stop a run's adapter whose `orch run` is gone (POSIX: SIGKILLed with nothing to stop its group, which it led
-    from its start: start_new_session): SIGTERM to the recorded process group, a moment, then SIGKILL. Only that
-    recorded tree, recognised by its start time and as the leader of its own group, never by name. On Windows the
-    job object closes with orch and takes the tree with it. True when it sent the signals."""
+    from its start: start_new_session): SIGTERM to the recorded process group, up to the adapter's stop grace
+    (stop_grace of its `# orch-stop-grace:`, else STOP_GRACE) for its leader to end, then SIGKILL to the group
+    whatever the leader did, as kill_tree does: a member that ignores SIGTERM would spend on. Only that recorded tree,
+    recognised by its creation time (adapter_recognised) and as the leader of its own group, never by name; a process
+    that cannot be recognised is left alone, and the sweep logs its run once quiet. On Windows the job object closes
+    with orch and takes the tree with it. True when it sent the signals."""
     import signal
-    if IS_WINDOWS or orch_alive(meta) or not adapter_alive(meta):
+    if IS_WINDOWS or orch_alive(meta) or not adapter_recognised(meta):
         return False
     pid = meta["adapter_pid"]
+    adapter = meta.get("adapter")
+    grace = stop_grace(adapter_directives(adapter_head(adapter))) if adapter else STOP_GRACE
     try:
         if os.getpgid(pid) != pid:          # not the group the adapter led: another process has the id
             return False
         os.killpg(pid, signal.SIGTERM)
-        for _ in range(20):
-            time.sleep(0.1)
-            if not activity_pid_alive(pid):
-                break
-        else:
-            os.killpg(pid, signal.SIGKILL)
     except OSError:
         return False
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline and activity_pid_alive(pid):
+        time.sleep(0.1)
+    try:
+        os.killpg(pid, signal.SIGKILL)      # the group outlives its leader while a member does
+    except OSError:                         # ProcessLookupError: the whole group is gone already
+        pass
     return True
 
 
@@ -888,7 +906,8 @@ def cmd_run(a):
                             try:
                                 live = live_usage(run_dir, provider, cwd, prof)
                                 own = usage_cost(live, provider, model) if live else 0.0
-                                why = run_stop_reason(scope, cwd, run_id, own, spend_kill, cap, credits)
+                                why = run_stop_reason(scope, cwd, run_id, own, spend_kill, cap, credits,
+                                                      parse_iso(meta["started"]))
                             except Exception:
                                 continue      # a half-written usage_live.json / unreadable rollout skips one poll
                             if why:
@@ -1031,7 +1050,7 @@ def cmd_run(a):
         print("Model at capacity at the provider, not your limit; %s. Take a fallback or another model of the provider. "
               "Whatever the run already changed stays in its folder: check it before running the task again." % scope_note)
     if status in ("SPEND_LIMIT", "RUN_CAP"):
-        print(run_stop_text(spend_killed, scope, cwd, cap, run_id, spend_own))
+        print(run_stop_text(spend_killed, scope, cwd, cap, run_id, spend_own, parse_iso(meta["started"])))
     if a.private:
         # no answer text and no log: only the STATUS word it starts with, and why it failed in the adapter's own words
         if report:

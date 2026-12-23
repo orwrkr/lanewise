@@ -294,11 +294,46 @@ def run_host():
         return ""
 
 
+def run_where():
+    """Where this orch's pids live, for meta.json beside `host`: the pid namespace (a WSL distro has its own, on the
+    same host name) and the WSL distro's name, each only where it is known."""
+    out = {"pid_ns": proc_pid_ns(), "distro": os.environ.get("WSL_DISTRO_NAME") or None}
+    return {k: v for k, v in out.items() if v}
+
+
+def run_identity(pid):
+    """What tells the process `pid` from any other that later gets its id, for meta.json: this boot's id and the
+    process's start in clock ticks (proc_start_ticks). Empty without /proc (macOS, Windows): such a process is never
+    recognised, so never stopped by a sweep."""
+    boot, ticks = proc_boot_id(), proc_start_ticks(pid)
+    return {"boot_id": boot, "ticks": ticks} if boot and ticks is not None else {}
+
+
 def orphan_pid_here(meta):
-    """False for a run started on another machine or platform (a project folder shared by WSL and Windows): its pid
-    means nothing here, so it is swept where it was started. A run without these fields (an older orch) is judged here."""
+    """False for a run started on another machine or platform (a project folder shared by WSL and Windows), or in
+    another pid namespace or WSL distro of this one: its pid means nothing here, so it is neither judged nor stopped
+    here, but where it was started. The distro counts only where both sides know it. A run without these fields (an
+    older orch) is judged here."""
     host, platform = meta.get("host"), meta.get("platform")
-    return not ((host and host != run_host()) or (platform and platform != sys.platform))
+    if (host and host != run_host()) or (platform and platform != sys.platform):
+        return False
+    here = run_where()
+    if meta.get("pid_ns") and meta["pid_ns"] != here.get("pid_ns"):
+        return False
+    return not (meta.get("distro") and here.get("distro") and meta["distro"] != here["distro"])
+
+
+def proc_matches(pid, ticks, boot):
+    """True/False when the process `pid` is (or is not) the one recorded by run_identity: the same boot and the same
+    start in clock ticks, exactly; None when that cannot be told here (nothing recorded, no /proc)."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if isinstance(ticks, bool) or not isinstance(ticks, int) or not boot:
+        return None
+    here = proc_boot_id()
+    if here is None:
+        return None
+    return here == boot and proc_start_ticks(pid) == ticks
 
 
 def orphan_ledger_projects(days=ORPHAN_PROJECT_DAYS):
@@ -327,11 +362,14 @@ def orphan_ledger_projects(days=ORPHAN_PROJECT_DAYS):
         size *= 4
 
 
-def orphan_candidates(runs_dir, t_now):
+def orphan_candidates(runs_dir, t_now, stop=None):
     """[(run dir, meta, time of the last change)] of the runs under `runs_dir` that look killed with their `orch run`:
     no status, the process gone, and nothing written for a while. Reads no file of a run older than the horizon. A run
-    started on another machine or platform is not judged here (its pid is not ours to look up)."""
+    started on another machine, platform or pid namespace is not judged here (its pid is not ours to look up). The
+    meta of a run whose adapter runs on, recognised, after its `orch` was killed goes to `stop` (a list) instead, for
+    stop_orphan_groups; its run is logged once quiet, at a later sweep."""
     out = []
+    stop = [] if stop is None else stop
     try:
         entries = list(os.scandir(str(runs_dir)))
     except OSError:
@@ -353,9 +391,13 @@ def orphan_candidates(runs_dir, t_now):
             last = max(times) if times else (run_dir / "meta.json").stat().st_mtime
             if adapter_alive(meta):
                 # its orch was killed (SIGKILL) while the adapter, in a group of its own, runs on and spends: stop it;
-                # it is logged once quiet, at a later sweep. An adapter that cannot be recognised (no creation time:
-                # macOS) is left running, and its run is judged below like any other: logged once quiet
-                if IS_WINDOWS or orch_alive(meta) or stop_orphan_adapter(meta):
+                # it is logged once quiet, at a later sweep. An adapter that cannot be recognised (no identity
+                # recorded: macOS, an older orch) is left running, and its run is judged below like any other: logged
+                # once quiet
+                if IS_WINDOWS or orch_alive(meta):
+                    continue
+                if orphan_stoppable(meta) is not None:
+                    stop.append(meta)
                     continue
             if meta.get("pid") is not None:
                 if t_now - last < ORPHAN_QUIET_SECONDS or activity_pid_alive(meta["pid"], parse_iso(meta.get("started"))):
@@ -436,67 +478,99 @@ _live_runs_memo = {"at": None, "runs": None}
 
 def adapter_alive(meta):
     """True/False when the run's meta.json records its adapter process (adapter_pid, adapter_started) and it can be
-    judged here; None when it does not or cannot (another machine, an older orch). A process created more than a
-    minute after the adapter started is another one that got the id (activity_pid_alive)."""
+    judged here; None when it does not or cannot (another machine or pid namespace, an older orch). With its start in
+    clock ticks recorded (run_identity) the process must match it exactly; else one created more than a minute after
+    the adapter started is another one that got the id (activity_pid_alive)."""
     pid = meta.get("adapter_pid")
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or not orphan_pid_here(meta):
         return None
+    same = proc_matches(pid, meta.get("adapter_ticks"), meta.get("boot_id"))
+    if same is not None:
+        return same
     return activity_pid_alive(pid, parse_iso(str(meta.get("adapter_started") or "")))
 
 
 def orch_alive(meta):
-    """True while the `orch run` that started the run (meta pid) runs, judged here."""
-    return meta.get("pid") is not None and orphan_pid_here(meta) and activity_pid_alive(
-        meta["pid"], parse_iso(str(meta.get("started") or "")))
+    """True while the `orch run` that started the run (meta pid) runs, judged here: by its start in clock ticks when
+    recorded (a clock that stepped does not make it look gone), else by its creation time."""
+    if meta.get("pid") is None or not orphan_pid_here(meta):
+        return False
+    same = proc_matches(meta["pid"], meta.get("pid_ticks"), meta.get("boot_id"))
+    if same is not None:
+        return same
+    return activity_pid_alive(meta["pid"], parse_iso(str(meta.get("started") or "")))
 
 
 def adapter_recognised(meta):
-    """True when the run's recorded adapter process is the one running under its id: its creation time is known and
-    within PID_START_TOLERANCE of adapter_started, either way (a process of another WSL distro's pid namespace, or one
-    older than the run, is not it). Without a creation time (macOS has no /proc) nothing is recognised."""
-    pid, started = meta.get("adapter_pid"), parse_iso(str(meta.get("adapter_started") or ""))
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or started is None or not orphan_pid_here(meta):
+    """True when the run's recorded adapter process is the one running under its id: the same boot (boot_id) and the
+    same start in clock ticks (adapter_ticks), exactly, in this pid namespace (orphan_pid_here). A run that recorded no
+    such identity (an older orch; macOS has no /proc) is never recognised, so never stopped."""
+    if not orphan_pid_here(meta):
         return False
-    alive, created = pid_created(pid)
-    return bool(alive and created is not None and abs(created - started.timestamp()) <= PID_START_TOLERANCE)
+    return bool(proc_matches(meta.get("adapter_pid"), meta.get("adapter_ticks"), meta.get("boot_id")))
+
+
+ORPHAN_STOP_WAIT = 3       # seconds a sweep waits, in all, between SIGTERM to the orphaned groups and their SIGKILL
+
+
+def orphan_stoppable(meta):
+    """The process group to stop for a run whose `orch run` is gone while its adapter runs on (POSIX: orch SIGKILLed
+    with nothing to stop the group, which the adapter led from its start: start_new_session), or None: only that
+    recorded tree, recognised exactly (adapter_recognised) and still the leader of its own group, never by name. On
+    Windows the job object closes with orch and takes the tree with it."""
+    if IS_WINDOWS or orch_alive(meta) or not adapter_recognised(meta):
+        return None
+    pid = meta["adapter_pid"]
+    try:
+        return pid if os.getpgid(pid) == pid else None     # else not the group the adapter led: another has the id
+    except OSError:
+        return None
+
+
+def stop_orphan_groups(metas):
+    """Stop the orphaned adapters of these runs (orphan_stoppable) together: SIGTERM to every group first, one wait of
+    at most ORPHAN_STOP_WAIT seconds in all for their leaders to end, then SIGKILL to every one of those groups whatever
+    their leaders did, as kill_tree does: a member that ignores SIGTERM would spend on. Not the adapter's own stop grace:
+    a hook that sweeps must not wait for it, nor add one per orphan. A process that cannot be recognised is left alone,
+    and the sweep logs its run once quiet. → the groups signalled."""
+    import signal
+    groups = []
+    for meta in metas:
+        pid = orphan_stoppable(meta)
+        if pid is None or pid in groups:
+            continue
+        try:
+            os.killpg(pid, signal.SIGTERM)
+            groups.append(pid)
+        except OSError:
+            pass
+    deadline = time.monotonic() + ORPHAN_STOP_WAIT
+    while groups and time.monotonic() < deadline and any(activity_pid_alive(pid) for pid in groups):
+        time.sleep(0.1)
+    for pid in groups:
+        try:
+            os.killpg(pid, signal.SIGKILL)  # the group outlives its leader while a member does
+        except OSError:                     # ProcessLookupError: the whole group is gone already
+            pass
+    return groups
 
 
 def stop_orphan_adapter(meta):
-    """Stop a run's adapter whose `orch run` is gone (POSIX: SIGKILLed with nothing to stop its group, which it led
-    from its start: start_new_session): SIGTERM to the recorded process group, up to the adapter's stop grace
-    (stop_grace of its `# orch-stop-grace:`, else STOP_GRACE) for its leader to end, then SIGKILL to the group
-    whatever the leader did, as kill_tree does: a member that ignores SIGTERM would spend on. Only that recorded tree,
-    recognised by its creation time (adapter_recognised) and as the leader of its own group, never by name; a process
-    that cannot be recognised is left alone, and the sweep logs its run once quiet. On Windows the job object closes
-    with orch and takes the tree with it. True when it sent the signals."""
-    import signal
-    if IS_WINDOWS or orch_alive(meta) or not adapter_recognised(meta):
-        return False
-    pid = meta["adapter_pid"]
-    adapter = meta.get("adapter")
-    grace = stop_grace(adapter_directives(adapter_head(adapter))) if adapter else STOP_GRACE
-    try:
-        if os.getpgid(pid) != pid:          # not the group the adapter led: another process has the id
-            return False
-        os.killpg(pid, signal.SIGTERM)
-    except OSError:
-        return False
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline and activity_pid_alive(pid):
-        time.sleep(0.1)
-    try:
-        os.killpg(pid, signal.SIGKILL)      # the group outlives its leader while a member does
-    except OSError:                         # ProcessLookupError: the whole group is gone already
-        pass
-    return True
+    """stop_orphan_groups for one run. True when it sent the signals."""
+    return bool(stop_orphan_groups([meta]))
 
 
 def stop_orphan_adapters(scope, where):
-    """stop_orphan_adapter for each run in progress on `scope` (runs_live.json): the plan credits are at their reserve."""
+    """stop_orphan_groups for the runs in progress on `scope` (runs_live.json): the plan credits are at their reserve."""
+    metas = []
     for _, entry, _, _, _ in live_scope_runs(scope, where):
-        meta = read_json(Path(str(entry["dir"])) / "meta.json", None)
+        try:
+            meta = read_json(Path(str(entry["dir"])) / "meta.json", None)
+        except Exception:
+            continue
         if isinstance(meta, dict) and not meta.get("status"):
-            stop_orphan_adapter(meta)
+            metas.append(meta)
+    return stop_orphan_groups(metas)
 
 
 @locked("home")
@@ -513,13 +587,22 @@ def credits_claim(run_id, entry, scope, where, likely):
 
 
 def live_run_state(entry, t_now=None):
-    """'running', 'dead' (its process is gone, the run not logged yet) or None (over, gone, or not a run entry). A run
-    whose adapter process is recorded is running while that process is (its `orch` may be gone)."""
+    """'running', 'dead' (its process is gone, the run not logged yet), 'unknown' (its folder is there but its
+    meta.json cannot be read: the money checks count it at its likely cost, everything else leaves it out) or None
+    (over, gone, or not a run entry). A run whose adapter process is recorded is running while that process is (its
+    `orch` may be gone)."""
     if not isinstance(entry, dict) or not entry.get("dir"):
         return None
     t_now = time.time() if t_now is None else t_now
     run_dir = Path(str(entry["dir"]))
-    meta = read_json(run_dir / "meta.json", None)
+    try:
+        meta = read_json(run_dir / "meta.json", None)
+    except StateError:
+        meta = False
+    if not isinstance(meta, dict) and (meta is False or run_dir.is_dir()):
+        started = parse_iso(str(entry.get("started") or ""))
+        recent = started is not None and t_now - started.timestamp() <= LIVE_RUN_MAX_DAYS * 86400
+        return "unknown" if recent else None
     if not isinstance(meta, dict) or meta.get("status"):
         return None
     started = parse_iso(str(meta.get("started") or entry.get("started") or ""))
@@ -539,36 +622,92 @@ def live_run_state(entry, t_now=None):
     return "running" if times and t_now - max(times) < ORPHAN_NO_PID_SECONDS else "dead"
 
 
-def live_runs():
+class LiveRunsError(Exception):
+    """runs_live.json cannot be read, or was corrupt (then moved aside): a money check cannot count the runs in
+    progress, so it refuses the start."""
+
+
+def live_runs_strict_file():
+    """The runs of runs_live.json for a money check, failing closed: {} when there is no file; LiveRunsError when it
+    cannot be read, or when it is corrupt — moved aside first (preserve_corrupt, under the home lock), so the next start
+    finds it gone."""
+    try:
+        text = _read_text_retry(LIVE_RUNS_FILE)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        try:                    # every writer holds the home lock: read once more under it, so a replace racing a
+            with state_lock(ORCH_HOME / ".state.lock"):     # read on Windows is not taken for an unreadable file
+                text = _read_text_retry(LIVE_RUNS_FILE)
+        except FileNotFoundError:
+            return {}
+        except (OSError, StateError) as ex:
+            raise LiveRunsError("cannot read %s (%s)" % (LIVE_RUNS_FILE, ex))
+    try:
+        data = json.loads(text)
+        runs = data.get("runs", {}) if isinstance(data, dict) else None
+        if not isinstance(runs, dict):
+            raise ValueError("no object of runs in it")
+        return runs
+    except (ValueError, RecursionError) as ex:
+        problem = str(ex) or type(ex).__name__
+    try:
+        with state_lock(ORCH_HOME / ".state.lock"):
+            if _read_text_retry(LIVE_RUNS_FILE) != text:         # replaced meanwhile: this start reads it again
+                raise LiveRunsError("%s changed while it was read" % LIVE_RUNS_FILE)
+            backup = preserve_corrupt(LIVE_RUNS_FILE)
+    except (StateError, OSError) as ex:
+        raise LiveRunsError("%s is corrupt (%s) and could not be moved aside (%s)" % (LIVE_RUNS_FILE, problem, ex))
+    raise LiveRunsError("%s was corrupt (%s): moved aside to %s" % (LIVE_RUNS_FILE, problem, backup))
+
+
+def live_runs(strict=False):
     """[(run id, entry, state, usage or None, cost USD)] of the runs in progress on this machine, from every session
     (runs_live.json), each priced from its usage_live.json as a finished run is. Read once per process and second:
-    the status line asks for every scope. Never fails: no file or an odd one is no run."""
+    the status line asks for every scope. Never fails: no file or an odd one is no run, an entry that cannot be read is
+    left out. `strict`, for a money check that decides a start, fails closed instead: an unreadable or corrupt file
+    raises LiveRunsError (live_runs_strict_file), and an entry whose meta.json cannot be read is listed as 'unknown'
+    with no cost known (its likely cost is counted: live_pending)."""
     t_now = time.time()
-    if _live_runs_memo["at"] is not None and 0 <= t_now - _live_runs_memo["at"] < 1.0:
+    if not strict and _live_runs_memo["at"] is not None and 0 <= t_now - _live_runs_memo["at"] < 1.0:
         return _live_runs_memo["runs"]
     out = []
     try:
-        data = read_json(LIVE_RUNS_FILE, {})
-        runs = data.get("runs") if isinstance(data, dict) and isinstance(data.get("runs"), dict) else {}
+        if strict:
+            runs = live_runs_strict_file()
+        else:
+            data = read_json(LIVE_RUNS_FILE, {})
+            runs = data.get("runs") if isinstance(data, dict) and isinstance(data.get("runs"), dict) else {}
         for rid, entry in runs.items():
             try:
                 state = live_run_state(entry, t_now)
-                if state is None:
-                    continue
-                usage = read_json(Path(str(entry["dir"])) / "usage_live.json", None)
-                usage = usage if isinstance(usage, dict) and usage else None
-                cost = 0.0
-                if usage:
-                    try:
-                        cost = usage_cost(usage, str(entry.get("provider") or ""), usage.get("model") or entry.get("model"))
-                    except Exception:
-                        cost = 0.0
-                out.append((rid, entry, state, usage, cost))
             except Exception:
+                state = "unknown" if isinstance(entry, dict) else None
+            if state is None or (state == "unknown" and not strict):
                 continue
+            usage, cost = None, 0.0
+            if state != "unknown":
+                try:
+                    usage = read_json(Path(str(entry["dir"])) / "usage_live.json", None)
+                    usage = usage if isinstance(usage, dict) and usage else None
+                except Exception:
+                    if not strict:
+                        continue             # an entry that cannot be read is no run here, as before
+                    state = "unknown"        # its spend so far unknown: counted at its likely cost
+            if usage:
+                try:
+                    cost = usage_cost(usage, str(entry.get("provider") or ""), usage.get("model") or entry.get("model"))
+                except Exception:
+                    cost = 0.0
+            out.append((rid, entry, state, usage, cost))
+    except LiveRunsError:
+        raise
     except Exception:
+        if strict:
+            raise
         out = []
-    _live_runs_memo.update(at=t_now, runs=out)
+    if not strict:
+        _live_runs_memo.update(at=t_now, runs=out)
     return out
 
 
@@ -624,16 +763,22 @@ def sweep_orphan_runs():
                 dirs.append(base / state_dir_name(base))
             except Exception:
                 continue
-        seen = set()
+        seen, stop = set(), []
+        found = []
         for d in dirs:
             try:
                 key = os.path.normcase(str(Path(d).resolve()))
                 if key in seen or not (Path(d) / "runs").is_dir():
                     continue
                 seen.add(key)
-                candidates = orphan_candidates(Path(d) / "runs", t_now)
+                found.append(orphan_candidates(Path(d) / "runs", t_now, stop))
             except Exception:
                 continue
+        try:
+            stop_orphan_groups(stop)    # every orphaned adapter at once: one short wait in all, whatever their grace
+        except Exception:
+            pass
+        for candidates in found:
             for run_dir, meta, last in candidates:
                 try:
                     fields, record, finished, cost = orphan_entry(run_dir, meta, last)
@@ -801,6 +946,10 @@ def cmd_run(a):
             "session": session_id(), "cwd": str(cwd), "started": iso(now()), "adapter": str(adapter),
             "allow": a.allow or [], "pid": os.getpid(), "label": prof.label, "billing": billing, "handoff": handoff,
             "host": run_host(), "platform": sys.platform}      # where the pid lives: only that orch can judge it
+    meta.update(run_where())                    # its pid namespace and WSL distro, where known
+    ident = run_identity(os.getpid())           # which process the pid is: the boot and its start in clock ticks
+    if ident:
+        meta.update(boot_id=ident["boot_id"], pid_ticks=ident["ticks"])
     write_json(run_dir / "meta.json", meta)
     # a run in progress counts in the spend lines and the plan credits of every session
     live_entry = {"dir": str(run_dir), "label": prof.label, "provider": provider, "model": model,
@@ -871,6 +1020,9 @@ def cmd_run(a):
         job = win_job(proc) if IS_WINDOWS else None
         try:        # the adapter's own process (POSIX: its group): judged alive, and stopped, if this orch dies
             meta.update(adapter_pid=proc.pid, adapter_started=iso(now()))
+            ident = run_identity(proc.pid)      # recognised by this alone when a sweep finds it orphaned
+            if ident and ident["boot_id"] == meta.get("boot_id"):
+                meta["adapter_ticks"] = ident["ticks"]
             write_json(run_dir / "meta.json", meta)
         except Exception:
             pass
@@ -883,7 +1035,6 @@ def cmd_run(a):
                 signal.signal(getattr(signal, name), stop)
         deadline = (time.time() + timeout) if timeout else None
         spend_killed = None             # why a spend check stopped the run: cap, limit or reserve (run_stop_reason)
-        spend_own = 0.0                 # the run's own cost then
         try:
             while True:
                 heartbeat_session(meta["session"])     # at most one write a minute; a busy lock skips this beat
@@ -913,8 +1064,10 @@ def cmd_run(a):
                             if why:
                                 kill_tree(proc, job, grace)
                                 rc = EXIT_QUOTA
-                                spend_killed, spend_own = why, own
+                                spend_killed = why
                                 log.write("\n[orch] killed: %s (%s)\n" % (RUN_STOP_WORDS[why], scope or provider))
+                                if why == "reserve":     # its own run first: nothing else would stop the orphans
+                                    quietly(stop_orphan_adapters, scope, cwd)
                                 break
                     except KeyboardInterrupt:      # a Ctrl-C during the poll must stop the run, not escape the handler
                         kill_tree(proc, job, grace)
@@ -1050,7 +1203,7 @@ def cmd_run(a):
         print("Model at capacity at the provider, not your limit; %s. Take a fallback or another model of the provider. "
               "Whatever the run already changed stays in its folder: check it before running the task again." % scope_note)
     if status in ("SPEND_LIMIT", "RUN_CAP"):
-        print(run_stop_text(spend_killed, scope, cwd, cap, run_id, spend_own, parse_iso(meta["started"])))
+        print(run_stop_text(spend_killed, scope, cwd, cap, run_id))     # the ledger has its cost now: not again
     if a.private:
         # no answer text and no log: only the STATUS word it starts with, and why it failed in the adapter's own words
         if report:

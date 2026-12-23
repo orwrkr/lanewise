@@ -152,6 +152,24 @@ def promo_planned(provider):
     return out
 
 
+def promo_planned_passed(provider, since, until=None):
+    """The latest planned use of a free limit reset of the provider (`orch promo reset --plan`) that has passed after
+    `since` (a measurement taken before it) and before `until` (the natural reset): the forecast assumes the reset was
+    used then. A reset marked used at or before `since` is left out: the measurement already shows it. None without
+    one."""
+    base, t, out = promo_base(provider), now(), None
+    for p, _, e in promo_data()[1]:
+        planned = parse_iso(str(e.get("planned") or ""))
+        used = parse_iso(str(e.get("used") or ""))
+        if p != base or planned is None or not since < planned <= t or (until is not None and planned >= until):
+            continue
+        if used is not None and used <= since:
+            continue
+        if out is None or planned > out:
+            out = planned
+    return out
+
+
 def promo_shown_windows(provider):
     """[(from, until, factor, in force)] of the windows in force or starting within PROMO_SOON_H hours."""
     t = now()

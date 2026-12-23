@@ -20,7 +20,7 @@ week with under 24 hours of samples (a new installation, a long break) there is 
 measurement time; projections are anchored to it and do not improve merely as the numbers age. A
 **reserve** is kept for sessions orch doesn't know about and as a safety margin: 10% of the 5-hour window, and for
 the week a reserve that shrinks with the time left to the reset — `reserve × (time left / 7 days)`, floored at
-1 point and never below a reserve of 0. So a 10% weekly reserve is 10 at the start of the week, 5 at mid-week,
+1 point and never below a reserve of 0 (to a planned free reset, while one ends the week: see below). So a 10% weekly reserve is 10 at the start of the week, 5 at mid-week,
 about 1.85 with 31 hours left, and 1 (the floor) in the last hour. The mode is in `orch status` / SessionStart, in the
 heading of the Claude block (`🔵 Claude subscription — SURPLUS`, `🟡 … — TIGHT`, `🟢 … — OK`; a window at 100% reads
 `🔴 … — TIGHT (exhausted)`, still TIGHT, and its `why` row names the window used up), with a row per window
@@ -98,15 +98,19 @@ last two hours' rise of the week and spend of the credits under what is needed; 
 only its last two hours count) is also a `💡` event, sent when the pace falls under 80% of what is needed and cleared
 once back at 100%, at most once in 3 hours per session, as is `at most` below; a block that appears or changes side is
 news at once, but one that went away (the credits crossed the $1 threshold) and returns on the same side within 3 hours
-is not. When more tasks would be needed than run at
-once (the `claude` profile's `--opt parallel=N`, default 4), both cannot be used: the row says `at most 4 at once`, and
-when the week is the bigger loss the advice is `→ stop drawing the plan credits (their reserve stays): give the
-remaining Claude work to Claude subagents, not to orch run claude-sdk`. Follow it; `orch` does not enforce it.
+is not. A limit reset within the last two hours does not hide the rise since it: the rises are summed, a drop adds
+nothing. When more tasks would be needed than run at once (the `claude` profile's `--opt parallel=N`, default 4), both
+cannot be used: the row says `at most 4 at once`, and when the week is the bigger loss the advice is `→ stop drawing the
+plan credits (their reserve stays): give the remaining Claude work to Claude subagents, not to orch run claude-sdk`.
+Follow it; `orch` does not enforce it.
 
 **Before the week ends.** 12 and 4 hours before the week ends (its reset, or a planned free reset), with 5% or more of
 it unused beyond the week reserve at the current pace, the subscription block's `expiring` row, the status line (`⏳ ≈19%
 of the week unused by 22:00`), Telegram and a `💡` hook event (once per mark) say so, with the pace that would use it:
-`≈19% of the week would expire unused at the reset 22:00 (in 10h): ≈5 more parallel Claude tasks would use it`.
+`≈19% of the week would expire unused at the reset 22:00 (in 10h): ≈5 more parallel Claude tasks would use it`. A mark
+is sent once per end: a reset time that moves by up to an hour is the same end, while the natural reset after a planned
+free reset is another one, with its own reminders. The parallel tasks come from a burn of a task kept within the last
+day; an older one is estimated again first (never under a lock).
 
 - **The week's loss** is its unused share × the **value of a week point**: the Claude subscription's use at API rates,
   as `orch usage --daily` estimates it (API-key use left out), divided by the week points consumed over the same days,
@@ -182,8 +186,11 @@ reports one, record it, with the announcement's own time zone, and show them the
 - `orch promo reset claude --by 2026-12-24T23:59-08:00` for each free reset; `--used [--at WHEN]` marks it used,
   `--remove` drops it. `--plan "2026-12-25 09:30"` records when the operator means to use it (`--unplan` clears it,
   `--used` too): until then the forecast treats that moment as the week's end (the projection, what would expire, the
-  plan credits' forecast, the reminders), the block adds `week end  the week ends at the planned reset Fri 09:30`, the
-  status line `↺ free reset planned Fri 09:30`.
+  plan credits' forecast, the reminders, and the week reserve, which shrinks toward it), the block adds `week end  the
+  week ends at the planned reset Fri 09:30`, the status line `↺ free reset planned Fri 09:30`. Once the moment has
+  passed, a measurement from before it no longer says where the week stands: until one after it arrives, the forecast
+  assumes the reset was used then and counts the week from 0% at that time at the usual pace (`week  0% from Fri 09:30
+  (assumed), …`, a row `week reset  assumed, not measured: …`, `↺ reset assumed Fri 09:30` on the status line).
 
 **The factor in the forecast.** A rise measured while usage counted half is twice the work, and the time ahead counts
 at the factor it will have: the pace before the offer is not projected into it at the full rate, nor the halved one
@@ -322,14 +329,22 @@ runs in progress of every session likely still spend (exit 75 `CREDITS_RESERVE`)
 `--max-usd`, else the average of the model's last 10 runs on the key in 30 days, else (no such run) twice the reserve
 (at least $6): give `--max-usd` to say less. A run in progress likely still spends that less what it has spent. The
 check and the run's entry in `runs_live.json` are one step under the home lock, so runs started together see each
-other; a run that cannot write its entry does not start. `--force` bypasses none of this: it is money. A run in
-progress stops (exit 75 `SPEND_LIMIT`) when the runs on the key from every session, its own cost included, reach the
-reserve, or (exit 75 `RUN_CAP`) at its own `--max-usd`. A run whose `orch` was killed while its executor ran on
-(POSIX: the executor has a process group of its own) counts as running while that recorded process does, and the
-sweep, or a reserve stop of another run, stops that process group: SIGTERM, the adapter's stop grace, then SIGKILL to
-the group, members that ignore SIGTERM included. It stops only a process whose creation time matches the recorded
-start, never one found by name; where the creation time cannot be read (macOS) the process is left running and its run
-is logged once quiet. With under 15% left and a Console figure over an hour old (or none), or runs spending on one
+other; a run that cannot write its entry does not start. The check fails closed: a `runs_live.json` that cannot be read
+refuses the start (exit 75, with the reason), a corrupt one is moved aside (`runs_live.json.corrupt`) and that start is
+refused naming it, and a run in progress whose `meta.json` cannot be read counts at its likely cost; the status line
+and the hooks stay silent about it. `--force` bypasses none of this: it is money. Credits at their reserve, used up or
+blocked count as exhausted for the profile's `fallback`, which then takes over (a refusal names it only then; a run
+that merely does not fit is no reason to move). A run in progress stops (exit 75 `SPEND_LIMIT`) when the runs on the
+key from every session, its own cost included, reach the reserve, or (exit 75 `RUN_CAP`) at its own `--max-usd`. A run
+whose `orch` was killed while its executor ran on (POSIX: the executor has a process group of its own) counts as
+running while that recorded process does, and the sweep, or a reserve stop of another run (after its own), stops those
+process groups together: SIGTERM to each, one wait of at most 3 seconds in all, then SIGKILL to each group, members
+that ignore SIGTERM included (the adapter's own stop grace is for `orch`'s stop of its own run). It stops only a process
+recognised exactly by what its run recorded at launch, the boot's id and the process's start in clock ticks (which no
+clock step moves), in the same pid namespace and WSL distro, never one found by name; a run of another distro is left
+to that distro's own sweep, and where nothing was recorded (macOS has no `/proc`, an older `orch`) the process is left
+running and its run logged once quiet. A child that left the group (`setsid`) is not stopped. An `orch` that is a zombie
+counts as gone. With under 15% left and a Console figure over an hour old (or none), or runs spending on one
 over six hours old, the block, the status line (`Console figure?`) and Telegram ask for a fresh one: `→ read the
 Console's figure and type it in: orch balance claude-sdk@credits --set AMOUNT`. Ask the operator for it. The
 provider's "credit balance is too low" remains the last line of defence.

@@ -294,8 +294,9 @@ _exhaustion_memo = {}   # a hook or status line resolves a profile many times ov
 
 def profile_exhaustion(prof, where):
     """Why a profile counts as exhausted → "limit" (its spend scope is at its limit under stop/evaluate), "exhausted"
-    or "disabled" (an availability entry on the profile's own key, deepseek@work), else None. `low`, an entry on the
-    whole provider, a `continue` mode and an unreadable limits file are not exhaustion."""
+    or "disabled" (an availability entry on the profile's own key, deepseek@work), "reserve" or "exhausted" (plan
+    credits no run may start on: at their reserve, used up or blocked), else None. `low`, an entry on the whole
+    provider, a `continue` mode and an unreadable limits file are not exhaustion."""
     key = (prof.label, str(where))
     hit = _exhaustion_memo.get(key)
     if hit and 0 <= time.time() - hit[0] < EXHAUSTION_MEMO_SECONDS:
@@ -315,6 +316,12 @@ def _profile_exhaustion(prof, where):
     scope = profile_api_scope(prof, prof.provider, where)
     if not scope:
         return None
+    if scope_credits(scope)[0] is not None:
+        # plan credits that no run may start on (at their reserve, exhausted, blocked: credits_start refuses them) are
+        # exhausted for the fallback, which takes over then; a run that only does not fit is no exhaustion
+        f = credits_forecast(scope, where, past=False)
+        if f["state"] == "used":
+            return "reserve" if f.get("cause") == "reserve" else "exhausted"
     config, err = load_spend_limits()
     if err:
         return None
@@ -327,7 +334,7 @@ def _profile_exhaustion(prof, where):
 
 def fallback_cause_words(cause):
     """'at its limit' | 'exhausted' | 'disabled'."""
-    return {"limit": "at its limit", "floor": "at its balance floor",
+    return {"limit": "at its limit", "floor": "at its balance floor", "reserve": "at its plan credits' reserve",
             "session-hard": "at its hard session budget", "session-soft": "over its session budget"}.get(cause, str(cause))
 
 

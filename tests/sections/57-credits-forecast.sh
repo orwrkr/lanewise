@@ -224,7 +224,68 @@ def past_reset():
     assert f["state"] == "keep", "past=False asks no Claude forecast"
 
 
+def assumed_reset():
+    """The Dec 25 shape: 85% measured 10 hours ago, a free reset planned 3 hours ago, Claude idle since. The
+    measurement is from before the reset: the forecast counts the week from 0% at the planned time, at the usual pace,
+    and says the reset is assumed; a measurement after it ends the assumption."""
+    clear(m.PROMO_FILE)
+    snapshot(used=85, reset=H(40), at=H(-10), five=10)
+    promo([(H(20), H(-3))])
+    with mock.patch.object(m, "now", return_value=M), mock.patch.object(m, "week_rate", rate(95)):
+        snap = m.read_json(m.USAGE_SNAPSHOT, {})
+        assert m.week_assumed(85.0, H(40), H(-10)) == (0.0, H(-3), H(-3))
+        assert m.claude_tight_stretches(H(100), PROJ) == ([], True), "not TIGHT before the week's end from 85%"
+        near(m.window_projection(snap, "seven_day", 7), 95 / 168.0 * 43, 1e-6)
+        mode, block = m.claude_block(PROJ)
+        text = flat(m.status_text([block], width=None))
+        assert mode != "tight", text
+        assert "week 0% from 09:00 (assumed), ≈24% by Fri 04:00" in text, text
+        assert "week reset assumed, not measured: the free reset planned for 09:00 counts as used then; the last " \
+            "measurement (85%, 10h ago) is from before it" in text, text
+        for line in m.status_html([block]).split("\n"):
+            assert line.startswith("→") or len(line.replace("<b>", "").replace("</b>", "")) <= 40, line
+        line = m.claude_status_line(PROJ, "Claude")
+        assert "week 0%" in line and "↺ reset assumed 09:00" in line, line
+        snapshot(used=5, reset=H(40), at=H(-1), five=10)                # measured after the reset: no assumption
+        assert m.week_assumed(5.0, H(40), H(-1)) == (5.0, H(-1), None)
+        assert "assumed" not in m.status_text([m.claude_block(PROJ)[1]], width=None)
+        snapshot(used=85, reset=H(40), at=H(-10), five=10)              # marked used before the measurement: shown
+        data = m.read_json(m.PROMO_FILE, {})
+        data["resets"][0]["used"] = m.promo_iso(H(-12))
+        m.write_json(m.PROMO_FILE, data)
+        assert m.week_assumed(85.0, H(40), H(-10))[2] is None
+    clear(m.PROMO_FILE, m.USAGE_SNAPSHOT)
+
+
+def planned_reserve():
+    """The week reserve shrinks toward the forecast's end: 85% used, the natural reset in 48 h, a free reset planned
+    in 10 h, a 10% reserve, 1.3%/h, the credits ending in 72 h. Toward the planned end the reserve is 1 point and 98%
+    stays under the cap: no TIGHT Claude before the credits end, so they are SURPLUS now; the block shows the reserve
+    the expiring share used."""
+    clear(m.PROMO_FILE)
+    snapshot(used=85, reset=H(48), five=10)
+    promo([(H(30), H(10))])
+    records = [record(240, 10.0)]
+    with mock.patch.object(m, "week_rate", lambda *a, **k: (1.3 / 60.0, "the last 7 d")), \
+            mock.patch.object(m, "next_cycle_start", lambda day: H(72)), \
+            mock.patch.object(m, "cycle_start", lambda day: H(-27 * 24)):
+        stretches = fixed(lambda: m.claude_tight_stretches(H(72), PROJ))
+        f = fixed(lambda: m.credits_forecast(SCOPE, PROJ), records)
+        unused = fixed(lambda: m.week_unused_share(m.read_json(m.USAGE_SNAPSHOT, {}), CFG))
+        text = flat(fixed(lambda: m.status_text([m.claude_block(PROJ)[1]], width=None)))
+    kept = m.week_reserve(10, H(10), M)
+    assert kept == 1.0, kept
+    assert stretches == ([], True), stretches
+    assert f["state"] == "surplus" and f["cause"] == "past", f
+    near(unused[0], 100 - kept - (85 + 1.3 * 10), 1e-6)
+    assert "reserve " + m.week_reserve_text(10, kept) in text and "reserve 1% (10% at the start of the week)" in text, text
+    clear(m.PROMO_FILE, m.USAGE_SNAPSHOT)
+
+
 check("the Claude week expected TIGHT before a moment: this week, after a planned reset, the weeks after", tight_before)
+check("a planned free reset that has passed since the measurement: the week from 0% then, assumed and said so",
+      assumed_reset)
+check("the week reserve toward a planned reset's end, in the TIGHT forecast and the block alike", planned_reserve)
 check("plan credits: SURPLUS now when no TIGHT Claude is expected before they expire, else kept for it, and why", past_reset)
 
 
@@ -286,18 +347,24 @@ def dead_pid():
 
 
 def fake_run(rid, tokens, pid=None, status=None, label=SCOPE, provider="claude-sdk", project=None, started=None,
-             cap=None, adapter=None):
+             cap=None, adapter=None, extra=None):
     """A run folder with meta.json and usage_live.json, listed in runs_live.json; tokens of Sonnet input ($2 a 1M).
-    `adapter`: (pid, started) of its adapter process."""
+    `adapter`: (pid, started[, start ticks]) of its adapter process, recorded as orch records it (the boot's id and the
+    process's start in clock ticks, its own unless given). `extra`: more meta fields."""
     run_dir = PROJ / ".lanewise" / "runs" / rid
     run_dir.mkdir(parents=True, exist_ok=True)
     meta = {"id": rid, "provider": provider, "label": label, "billing": "api", "pid": os.getpid() if pid is None else pid,
             "started": m.iso(started or real_now()), "host": m.run_host(), "platform": sys.platform,
             "cwd": str(PROJ), "model": "sonnet", "session": "s-other"}
+    meta.update(m.run_where())
     if status:
         meta["status"] = status
     if adapter:
         meta.update(adapter_pid=adapter[0], adapter_started=m.iso(adapter[1]))
+        ident = m.run_identity(adapter[0])
+        if ident:
+            meta.update(boot_id=ident["boot_id"], adapter_ticks=adapter[2] if len(adapter) > 2 else ident["ticks"])
+    meta.update(extra or {})
     m.write_json(run_dir / "meta.json", meta)
     m.write_json(run_dir / "usage_live.json", {"input_tokens": tokens, "output_tokens": 0, "model": "claude-sonnet-5-5"})
     data = m.read_json(m.LIVE_RUNS_FILE, {}) or {}
@@ -484,19 +551,100 @@ def own_spend():
         f = fixed(lambda: m.credits_forecast(SCOPE, PROJ, past=False, exclude="run-unlisted", own=4.0,
                                              own_started=H(-0.5)))
         near(f["left"], 5.0 - 4.0)                                 # begun after it: all of it
+        # the check returns first: the caller stops its own run, then the orphans (stop_orphan_adapters)
+        calls = []
+        with mock.patch.object(m, "stop_orphan_adapters", lambda *a: calls.append(a)):
+            assert fixed(lambda: m.run_stop_reason(SCOPE, PROJ, "run-unlisted", 4.0, None, None, True)) == "reserve"
+        assert calls == [], calls
+
+
+def credits_fallback():
+    """Plan credits no run may start on (at the reserve, used up, blocked) are exhausted for the profile's fallback,
+    which takes over; a refusal names the fallback only then, not when a run merely does not fit."""
+    saved = (HOME / "profiles.json").read_text(encoding="utf-8") if (HOME / "profiles.json").exists() else None
+    m.write_json(HOME / "profiles.json", {"version": 1, "providers": {"claude-sdk": {"default": "credits", "profiles": {
+        "credits": {"key": "ANTHROPIC_CREDITS_KEY", "credits": 100, "cycle_day": 1, "fallback": "spare"},
+        "spare": {"key": "ANTHROPIC_SPARE_KEY"}}}}})
+    try:
+        for state, cause, name in (("used", "reserve", "spare"), ("used", "exhausted", "spare"),
+                                   ("used", "blocked", "spare"), ("keep", None, "credits"), ("tight", None, "credits")):
+            m._exhaustion_memo.clear()
+            with mock.patch.object(m, "credits_forecast", lambda *a, **k: {"state": state, "cause": cause}):
+                prof = m.resolve_profile("claude-sdk", PROJ)
+            assert prof.name == name, (state, cause, prof.name)
+            if name == "spare":
+                assert prof.fallback_from == "credits" and prof.fallback_cause == (
+                    "reserve" if cause == "reserve" else "exhausted"), (cause, prof.fallback_cause)
+        assert m.fallback_cause_text("credits", "reserve") == "credits is at its plan credits' reserve"
+        m._exhaustion_memo.clear()
+        clear(m.LIVE_RUNS_FILE)
+        m._live_runs_memo.update(at=None, runs=None)
+        note = "Without --profile, Claude SDK@spare (its fallback) takes over."
+        for amount, likely, named in ((2.5, (1.0, "its cap"), True), (30.0, (40.0, "its cap"), False)):
+            cache = {SCOPE: {"amount": amount, "currency": "USD", "source": "manual", "at": H(-1).isoformat()}}
+            with mock.patch.object(m, "balance_cache", lambda: cache):
+                refusal = fixed(lambda: m.credits_start(SCOPE, PROJ, likely))
+            assert refusal and (note in refusal) == named, refusal
+    finally:
+        if saved is None:
+            clear(HOME / "profiles.json")
+        else:
+            (HOME / "profiles.json").write_text(saved, encoding="utf-8")
+        m._exhaustion_memo.clear()
+
+
+def live_fail_closed():
+    """A start's check counts the runs in progress failing closed: runs_live.json that cannot be read refuses it, a
+    corrupt one is moved aside and that start refused naming it, a run whose meta.json cannot be read counts at its
+    likely cost. The status line's reading stays silent."""
+    clear(m.LIVE_RUNS_FILE)
+    m._live_runs_memo.update(at=None, runs=None)
+    with mock.patch.object(m, "balance_cache", lambda: {}):
+        m.LIVE_RUNS_FILE.mkdir()                                  # a file that cannot be read
+        try:
+            refusal = fixed(lambda: m.credits_start(SCOPE, PROJ, (1.0, "its cap")))
+            assert refusal and refusal.startswith("CREDITS_RESERVE") and "cannot read " + str(m.LIVE_RUNS_FILE) in \
+                refusal and "the runs in progress cannot be counted" in refusal, refusal
+            m._live_runs_memo.update(at=None, runs=None)
+            assert m.live_runs() == [], "the status line's reading stays silent"
+        finally:
+            m.LIVE_RUNS_FILE.rmdir()
+        m.LIVE_RUNS_FILE.write_text("{oops", encoding="utf-8")
+        backup = Path(str(m.LIVE_RUNS_FILE) + ".corrupt")
+        clear(backup)
+        with mock.patch.object(m, "_quiet_state", True):          # its warning on stderr: not in the test's output
+            refusal = fixed(lambda: m.credits_start(SCOPE, PROJ, (1.0, "its cap")))
+        assert refusal and "was corrupt" in refusal and str(backup) in refusal, refusal
+        assert backup.exists() and not m.LIVE_RUNS_FILE.exists(), "moved aside"
+        assert fixed(lambda: m.credits_start(SCOPE, PROJ, (1.0, "its cap"))) is None, "the next start goes on"
+        clear(backup)
+        fake_run("run-u", 0, cap=4.0)                              # alive, its meta.json then unreadable
+        (PROJ / ".lanewise" / "runs" / "run-u" / "meta.json").write_text("{bad", encoding="utf-8")
+        m._live_runs_memo.update(at=None, runs=None)
+        with mock.patch.object(m, "scope_credits", lambda s: (100.0, 1) if s == SCOPE else (None, None)):
+            assert m.live_pending(SCOPE, PROJ, 3.0, strict=True) == (4.0, 1)
+            assert m.live_pending(SCOPE, PROJ, 3.0) == (0.0, 0) and m.live_runs() == [], "left out elsewhere"
+            near(m.live_spend(SCOPE, PROJ, strict=True)[0], 0.0)
+        refusal = fixed(lambda: m.credits_start(SCOPE, PROJ, (95.0, "its cap")))
+        assert refusal and "the 1 run in progress likely spends ≈$4.00 more" in refusal, refusal
+        m.live_runs_note("run-other-end")
+        assert "run-u" in m.read_json(m.LIVE_RUNS_FILE, {})["runs"], "kept while it may still spend"
+    clear(m.LIVE_RUNS_FILE)
+    m._live_runs_memo.update(at=None, runs=None)
 
 
 def orphan_adapter():
     """POSIX: an adapter whose orch was SIGKILLed runs on in a group of its own; it counts as running, and the sweep
     stops that recorded group (only it), then logs the run once quiet."""
-    if m.IS_WINDOWS:
-        return                                                    # the job object closes with orch and takes the tree
+    if m.IS_WINDOWS or m.proc_boot_id() is None:
+        return                      # the job object closes with orch and takes the tree; without /proc nothing is stopped
     clear(m.LIVE_RUNS_FILE)
     adapter = subprocess.Popen(["sleep", "120"], start_new_session=True)
     bystander = subprocess.Popen(["sleep", "120"])
     try:
         fake_run("run-orphan", 1000000, pid=dead_pid(), adapter=(adapter.pid, real_now()))
-        fake_run("run-reused", 1000000, pid=dead_pid(), adapter=(bystander.pid, real_now() - dt.timedelta(hours=2)))
+        fake_run("run-reused", 1000000, pid=dead_pid(), adapter=(bystander.pid, real_now() - dt.timedelta(hours=2),
+                                                                 m.proc_start_ticks(bystander.pid) - 1))
         states = {r[0]: r[2] for r in m.live_runs()}
         assert states == {"run-orphan": "running", "run-reused": "dead"}, states     # a reused id is not the adapter
         m.sweep_orphan_runs()
@@ -535,10 +683,20 @@ time.sleep(120)
 '''
 
 
+def orphan_meta(pid, **fields):
+    """meta.json of a run whose orch is gone and whose adapter is `pid`, recorded as orch records it."""
+    ident = m.run_identity(pid)
+    meta = dict({"pid": dead_pid(), "started": m.iso(real_now()), "adapter_pid": pid, "adapter_started": m.iso(real_now()),
+                 "host": m.run_host(), "platform": sys.platform, "boot_id": ident.get("boot_id"),
+                 "adapter_ticks": ident.get("ticks")}, **m.run_where())
+    meta.update(fields)
+    return meta
+
+
 def orphan_group():
     """The adapter leads its group and dies at SIGTERM at once (no handler); a member of the group that ignores
-    SIGTERM is gone after the stop too: the group gets SIGKILL after the grace whatever its leader did."""
-    if m.IS_WINDOWS:
+    SIGTERM is gone after the stop too: the group gets SIGKILL after the wait whatever its leader did."""
+    if m.IS_WINDOWS or m.proc_boot_id() is None:
         return
     import threading
     leader = subprocess.Popen([sys.executable, "-c", GROUP], start_new_session=True, stdout=subprocess.PIPE)
@@ -546,9 +704,7 @@ def orphan_group():
     try:
         member = int(leader.stdout.readline())
         threading.Thread(target=leader.wait, daemon=True).start()   # reaped at once, as init reaps an orphan's
-        meta = {"pid": dead_pid(), "started": m.iso(real_now()), "adapter_pid": leader.pid,
-                "adapter_started": m.iso(real_now()), "host": m.run_host(), "platform": sys.platform}
-        assert m.stop_orphan_adapter(meta)
+        assert m.stop_orphan_adapter(orphan_meta(leader.pid))
         for _ in range(100):
             if not alive_pid(member):
                 break
@@ -563,29 +719,47 @@ def orphan_group():
 
 
 def orphan_unrecognised():
-    """Only a process recognised by its creation time is stopped: one older than the run's recorded adapter start (a
-    reused id, another WSL distro's) is not, nor one without a creation time (macOS), whose run the sweep logs once
-    quiet while the process is left."""
-    if m.IS_WINDOWS:
+    """Only a process recognised exactly is stopped: the boot's id and its start in clock ticks as recorded at launch.
+    Another tick (a reused id) or another boot is not it, a run that recorded neither (an older orch) or a system with
+    no /proc (macOS) stops nothing, and the sweep logs such a run once quiet while the process is left. A run of another
+    pid namespace or WSL distro is neither judged nor stopped here. A creation time off by hours (a stepped clock) does
+    not matter."""
+    if m.IS_WINDOWS or m.proc_boot_id() is None:
         return
     proc = subprocess.Popen(["sleep", "120"], start_new_session=True)
-    real_created = m.pid_created
     try:
-        base = {"pid": dead_pid(), "started": m.iso(real_now()), "adapter_pid": proc.pid, "host": m.run_host(),
-                "platform": sys.platform}
-        older = dict(base, adapter_started=m.iso(real_now() + dt.timedelta(hours=2)))
-        assert m.adapter_alive(older) and not m.stop_orphan_adapter(older), "created before the run: not its adapter"
+        ticks = m.proc_start_ticks(proc.pid)
+        assert ticks is not None and m.adapter_recognised(orphan_meta(proc.pid)), "the recorded process"
+        stepped = orphan_meta(proc.pid, adapter_started=m.iso(real_now() - dt.timedelta(hours=3)))
+        assert m.adapter_recognised(stepped) and m.adapter_alive(stepped), "a stepped clock changes nothing"
+        for name, meta in (("another tick", orphan_meta(proc.pid, adapter_ticks=ticks + 1)),
+                           ("another boot", orphan_meta(proc.pid, boot_id="00000000-0000-0000-0000-000000000000")),
+                           ("nothing recorded", {k: v for k, v in orphan_meta(proc.pid).items()
+                                                 if k not in ("adapter_ticks", "boot_id")}),
+                           ("another pid namespace", orphan_meta(proc.pid, pid_ns="pid:[1]")),
+                           ("another WSL distro", dict(orphan_meta(proc.pid), distro="Other-Distro"))):
+            env = {"WSL_DISTRO_NAME": "This-Distro"} if name == "another WSL distro" else {}
+            with mock.patch.dict(os.environ, env):
+                assert not m.adapter_recognised(meta) and not m.stop_orphan_adapter(meta), name
+        assert m.adapter_alive(orphan_meta(proc.pid, adapter_ticks=ticks + 1)) is False, "a reused id is not alive"
+        with mock.patch.object(m, "proc_boot_id", lambda: None):
+            assert not m.stop_orphan_adapter(orphan_meta(proc.pid)), "no /proc: never stopped"
         time.sleep(0.3)
         assert proc.poll() is None
-        with mock.patch.object(m, "pid_created", lambda pid: (True, None) if pid == proc.pid else real_created(pid)):
-            assert not m.stop_orphan_adapter(dict(base, adapter_started=m.iso(real_now()))), "no creation time"
-            clear(m.LIVE_RUNS_FILE)
-            fake_run("run-mac", 1000000, pid=dead_pid(), adapter=(proc.pid, real_now()))
-            old = time.time() - 600
+        clear(m.LIVE_RUNS_FILE)
+        fake_run("run-old", 1000000, pid=dead_pid(), adapter=(proc.pid, real_now()))     # an older orch: no identity
+        meta = m.read_json(PROJ / ".lanewise" / "runs" / "run-old" / "meta.json", {})
+        for k in ("adapter_ticks", "boot_id"):
+            meta.pop(k, None)
+        m.write_json(PROJ / ".lanewise" / "runs" / "run-old" / "meta.json", meta)
+        fake_run("run-ns", 1000000, pid=dead_pid(), extra={"pid_ns": "pid:[1]"})    # another distro's run, dead too
+        old = time.time() - 600
+        for rid in ("run-old", "run-ns"):
             for name in ("meta.json", "usage_live.json"):
-                os.utime(str(PROJ / ".lanewise" / "runs" / "run-mac" / name), (old, old))
-            swept = [r for r, _ in m.sweep_orphan_runs()]
-            assert "run-mac" in swept, swept
+                os.utime(str(PROJ / ".lanewise" / "runs" / rid / name), (old, old))
+        swept = [r for r, _ in m.sweep_orphan_runs()]
+        assert "run-old" in swept and "run-ns" not in swept, swept
+        assert not m.read_json(PROJ / ".lanewise" / "runs" / "run-ns" / "meta.json", {}).get("status"), "not judged"
         time.sleep(0.3)
         assert proc.poll() is None, "the process is left running"
     finally:
@@ -596,14 +770,81 @@ def orphan_unrecognised():
         m._live_runs_memo.update(at=None, runs=None)
 
 
+IGNORE_TERM = ("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); "
+               "time.sleep(120)")
+
+
+def sweep_wait():
+    """The sweep stops every orphaned group at once and does not wait for an adapter's stop grace (the local adapter
+    asks for 45 s): two orphans, one whose leader ignores SIGTERM, one whose member does; it returns in about 3 s and
+    both groups are gone."""
+    if m.IS_WINDOWS or m.proc_boot_id() is None:
+        return
+    import threading
+    clear(m.LIVE_RUNS_FILE)
+    stubborn = subprocess.Popen([sys.executable, "-c", IGNORE_TERM], start_new_session=True, stdout=subprocess.PIPE)
+    leader = subprocess.Popen([sys.executable, "-c", GROUP], start_new_session=True, stdout=subprocess.PIPE)
+    member = None
+    try:
+        stubborn.stdout.readline()
+        member = int(leader.stdout.readline())
+        for p in (stubborn, leader):
+            threading.Thread(target=p.wait, daemon=True).start()     # reaped at once, as init reaps an orphan's
+        local = str(Path(ORCH).resolve().parent.parent / "adapters" / "local")
+        assert m.stop_grace(m.adapter_directives(m.adapter_head(local))) >= 30, "the local adapter's long grace"
+        for rid, p in (("run-stubborn", stubborn), ("run-group", leader)):
+            fake_run(rid, 1000, pid=dead_pid(), adapter=(p.pid, real_now()), extra={"adapter": local})
+        t0 = time.monotonic()
+        m.sweep_orphan_runs()
+        took = time.monotonic() - t0
+        for _ in range(50):
+            if not any(alive_pid(pid) for pid in (stubborn.pid, leader.pid, member)):
+                break
+            time.sleep(0.1)
+        assert not any(alive_pid(pid) for pid in (stubborn.pid, leader.pid, member)), "a group survived the sweep"
+        assert 2.5 <= took < 20, took                            # ≈3 s, far from the adapter's 45 s grace
+    finally:
+        for pid in (stubborn.pid, leader.pid, member):
+            if pid and alive_pid(pid):
+                os.kill(pid, 9)
+        clear(m.LIVE_RUNS_FILE)
+        m._live_runs_memo.update(at=None, runs=None)
+
+
+def zombie():
+    """A process that has ended but not been collected (a zombie) is not alive: an orch run in that state counts as
+    gone, so its orphaned adapter can be stopped."""
+    if m.IS_WINDOWS or m.proc_boot_id() is None:
+        return
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        for _ in range(100):
+            stat = m.proc_stat(p.pid)
+            if stat and stat[0] == "Z":
+                break
+            time.sleep(0.05)
+        assert m.proc_stat(p.pid)[0] == "Z", m.proc_stat(p.pid)
+        assert m.pid_created(p.pid) == (False, None) and not m.activity_pid_alive(p.pid)
+        assert not m.orch_alive({"pid": p.pid, "started": m.iso(real_now()), "host": m.run_host(),
+                                 "platform": sys.platform}), "a zombie orch is gone"
+    finally:
+        p.wait()
+
+
 check("never below zero: at the reserve, exhausted, blocked (no estimate shown as money), the Console asked", reserve_states)
 check("a run's likely cost: its cap, the model's recent average on the key, else twice the reserve; what runs in "
       "progress still spend", likely)
 check("a run's own cost counts in its reserve check, listed in runs_live.json or not", own_spend)
+check("plan credits at the reserve, used up or blocked: the profile's fallback takes over, and only then is it named",
+      credits_fallback)
+check("a start's check of the runs in progress fails closed: unreadable, corrupt (moved aside), an unreadable run",
+      live_fail_closed)
 check("an adapter whose orch is gone counts as running and the sweep stops its group, nothing else", orphan_adapter)
-check("an orphaned adapter's group: a member that ignores SIGTERM is killed after the grace", orphan_group)
-check("an orphaned adapter is stopped only when its creation time matches; else left, its run logged once quiet",
-      orphan_unrecognised)
+check("an orphaned adapter's group: a member that ignores SIGTERM is killed after the wait", orphan_group)
+check("an orphaned adapter is stopped only when its boot and start ticks match, in this pid namespace and distro; "
+      "else left, its run logged once quiet (another namespace's not judged)", orphan_unrecognised)
+check("the sweep stops all orphaned groups within ~3 s, whatever the adapter's stop grace", sweep_wait)
+check("a zombie process is not alive: a zombie orch counts as gone", zombie)
 
 
 # ── both expiring: the pace ─────────────────────────────────────────────────────────────────────────────────────────
@@ -736,7 +977,20 @@ def both_return():
     assert news(side="credits", at=13.5), "away for 3 hours with no hook between: news"
 
 
+def short_pace_reset():
+    """The last hours' pace after a limit reset within them: the rises are summed (85% three hours ago, 5% after the
+    reset, 15% now: 10 points in 3 hours), not the difference from before the reset (none)."""
+    clear(m.PROMO_FILE)
+    snap = snapshot([(-30, 40, RW), (-3, 85, RW), (-1, 5, RW)], used=15)
+    with mock.patch.object(m, "now", return_value=M):
+        near(m.week_short_pace(snap, 2), 10 / 3.0)
+        snap = snapshot([(-30, 40, RW), (-3, 50, RW), (-1, 52, RW)], used=56)
+        near(m.week_short_pace(snap, 2), 6 / 3.0)
+    clear(m.USAGE_SNAPSHOT)
+
+
 check("both expiring: the pace in parallel tasks, behind it, both cannot be used → stop drawing the credits", pace)
+check("both expiring: the recent pace of the week sums the rises across a limit reset", short_pace_reset)
 check("both expiring: a 💡 event when the pace falls behind, not on every toggle", pace_event)
 check("both expiring: behind with hysteresis, both cannot be used, a cooldown of 3 hours", pace_news)
 check("both expiring: a block that goes away and comes back within 3 hours on the same side is no news", both_return)
@@ -813,8 +1067,73 @@ def reminder_locks():
     clear(m.USAGE_SNAPSHOT)
 
 
+def reminder_kinds():
+    """The marks sent belong to one end of one kind: a reset time moved by a second keeps them; the natural reset 15
+    hours after a planned free reset whose marks were sent gets its own reminders, and so does an end of an older
+    record (no kind: natural) more than an hour away."""
+    clear(m.PROMO_FILE, m.USAGE_SNAPSHOT)
+    with mock.patch.object(m, "now", return_value=M), mock.patch.object(m, "week_rate", rate(2 * 168)):
+        for seen, sent in (({"end": m.iso(H(10) + dt.timedelta(seconds=1)), "kind": "natural", "marks": [12]}, False),
+                           ({"end": m.iso(H(-5)), "kind": "planned", "marks": [12, 4]}, True),
+                           ({"end": m.iso(H(10)), "kind": "planned", "marks": [12]}, True),
+                           ({"end": m.iso(H(8)), "marks": [12]}, True)):
+            snap = snapshot(used=60, reset=H(10), five=10, value=(5.0, 2.0))
+            snap["week_reminded"] = seen
+            m.write_json(m.USAGE_SNAPSHOT, snap)
+            events = m.week_remind_event()
+            assert bool(events) == sent, (seen, events)
+            if sent:
+                kept = m.read_json(m.USAGE_SNAPSHOT, {})["week_reminded"]
+                assert kept == {"end": m.iso(H(10)), "kind": "natural", "marks": [12]}, kept
+    clear(m.USAGE_SNAPSHOT)
+
+
+def reminder_burn_age():
+    """The pace of the reminder is not priced with an old burn: a kept one older than a day counts as none and is
+    estimated again (outside a lock), and before the hook's lock one older than the hourly estimate is refreshed."""
+    clear(m.PROMO_FILE, m.USAGE_SNAPSHOT)
+    with mock.patch.object(m, "now", return_value=M), mock.patch.object(m, "week_rate", rate(2 * 168)), \
+            mock.patch.object(m, "week_value_estimate", lambda snap: 10.0), \
+            mock.patch.object(m, "task_burn_estimate", lambda: 8.0):
+        snap = snapshot(used=60, reset=H(10), five=10, value=(5.0, 2.0))
+        snap["week_value"]["at"] = m.iso(H(-25))
+        m.write_json(m.USAGE_SNAPSHOT, snap)
+        hours = m.promo_seconds(M, H(10), "claude") / 3600.0
+        near(m.week_tasks(snap, 19, H(10), M), 19 / (8.0 / 10.0 * hours))
+        with m.state_lock(m.ORCH_HOME / ".state.lock"):            # under a lock: no estimate, and the old one is none
+            assert m.week_tasks(dict(snap, week_value={"at": m.iso(H(-25)), "usd": 5.0, "task_usd_h": 2.0}), 19,
+                                H(10), M) is None
+        snap = snapshot(used=60, reset=H(10), five=10, value=(5.0, 2.0))
+        snap["week_value"]["at"] = m.iso(H(-2))                     # past the hourly estimate, within the day
+        m.write_json(m.USAGE_SNAPSHOT, snap)
+        assert m.week_burn_ahead(PROJ) == (10.0, 8.0), m.week_burn_ahead(PROJ)
+    clear(m.USAGE_SNAPSHOT)
+
+
+def budget_command():
+    """`orch budget` prices the reminder's parallel tasks like the hook: estimated before its lock."""
+    import io
+    import types
+    from contextlib import redirect_stdout
+    clear(m.PROMO_FILE, m.USAGE_SNAPSHOT)
+    with mock.patch.object(m, "now", return_value=M), mock.patch.object(m, "week_rate", rate(2 * 168)), \
+            mock.patch.object(m, "week_value_estimate", lambda snap: 5.0), \
+            mock.patch.object(m, "task_burn_estimate", lambda: 2.0):
+        snapshot(used=60, reset=H(10), five=10)                         # the reminder due, no burn kept
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            assert m.cmd_budget(types.SimpleNamespace(action=None)) == 0
+    assert "≈5 more parallel Claude tasks would use it" in flat(buf.getvalue()), buf.getvalue()
+    clear(m.USAGE_SNAPSHOT)
+
+
 check("12 h and 4 h before the week ends (a planned reset too): the reminder with the pace, in the block and line", reminders)
 check("the week reminder estimates the pace before the home lock, never under a lock", reminder_locks)
+check("the week reminder's marks: one end of one kind, a planned reset's marks are not the natural reset's",
+      reminder_kinds)
+check("the week reminder's pace: a burn kept over a day ago is none, one past the hourly estimate is refreshed",
+      reminder_burn_age)
+check("orch budget gives the reminder's parallel tasks, estimated before its lock", budget_command)
 
 
 # ── the commands, on the real clock ─────────────────────────────────────────────────────────────────────────────────
@@ -871,6 +1190,12 @@ def profile_commands():
 
 def run_refusals():
     clear(m.USAGE_FILE, m.LIVE_RUNS_FILE, m.BALANCE_FILE)
+    m.LIVE_RUNS_FILE.mkdir()                                       # the runs in progress cannot be read: no start
+    try:
+        expect(75, "CREDITS_RESERVE Claude SDK@credits — cannot read", "run", "claude-sdk", "--model", "sonnet",
+               "--max-usd", "1", "x")
+    finally:
+        m.LIVE_RUNS_FILE.rmdir()
     expect(0, "Saved", "balance", SCOPE, "--set", "2.50")
     out = expect(75, "CREDITS_RESERVE Claude SDK@credits — ≈$2.50 of $100 left by orch's estimate, the reserve is $3: "
                  "no run starts on them until", "run", "claude-sdk", "--model", "sonnet", "x")
@@ -945,8 +1270,17 @@ def run_stops():
                                         "model": "claude-sonnet-5-5", "cost_usd": 1.0, "project": m.canon_path(PROJ),
                                         "ts": m.iso(real_now() - dt.timedelta(days=2))}) + "\n", encoding="utf-8")
     m.balance_store_manual(SCOPE, 5.0, real_now())            # $5 left, reserve $3: a run spending $2.40 stops
-    rc, out = run({"FAKE_IN": "400000", "FAKE_STEPS": "6", "FAKE_SLEEP": "1"})
+    import re
+    stopped = []
+    with mock.patch.object(m, "stop_orphan_adapters", lambda *a: stopped.append(a)):
+        rc, out = run({"FAKE_IN": "400000", "FAKE_STEPS": "6", "FAKE_SLEEP": "1"})
     assert rc == 75 and "[SPEND_LIMIT]" in out and "came down to their reserve (Claude SDK@credits" in out, (rc, out)
+    assert len(stopped) == 1 and stopped[0][0] == SCOPE, "the orphans after its own run: %s" % stopped
+    # the figure left counts the run's cost once: the ledger has it when the message is written
+    cost = [r for r in (json.loads(l) for l in m.USAGE_FILE.read_text(encoding="utf-8").splitlines() if l.strip())
+            if r.get("status") == "SPEND_LIMIT"][-1]["cost_usd"]
+    left = float(re.search(r"≈\$([0-9.]+) left, reserve", out).group(1))
+    assert cost > 2.0 and abs(left - (5.0 - cost)) <= 0.011, (left, cost, out)
     rc, out = run({"FAKE_IN": "400000", "FAKE_STEPS": "6", "FAKE_SLEEP": "1"})
     assert rc == 75 and "CREDITS_RESERVE" in out, (rc, out)
     m.balance_store_manual(SCOPE, 90.0, real_now())

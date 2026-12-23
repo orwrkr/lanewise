@@ -538,24 +538,29 @@ def current_spend(scope, where, records=None):
     return _spend_from(config, scope, where, records, counter_start(config, scope, where))
 
 
-def live_spend(scope, where, exclude=None, config=None, since=None):
+def live_spend(scope, where, exclude=None, config=None, since=None, strict=False):
     """(USD, runs, of them running) of `scope`'s runs in progress that its counter in `where` counts (runs_live.json,
     every session): what they have spent so far, before the ledger hears of it. A run whose process is gone but which
     is not logged yet still counts its spend, not as running. `exclude`: a run id left out (the caller's own run).
-    `since`: only the share of a run's cost after that moment, spread evenly over its time so far (share_after)."""
+    `since`: only the share of a run's cost after that moment, spread evenly over its time so far (share_after).
+    `strict`: a money check that decides a start (live_runs strict); a run whose spend is unknown counts here as none,
+    live_pending counts it at its likely cost."""
     usd, n, running, t = 0.0, 0, 0, now()
-    for rid, entry, state, _, cost in live_scope_runs(scope, where, config, exclude):
+    for rid, entry, state, _, cost in live_scope_runs(scope, where, config, exclude, strict):
+        if state == "unknown":
+            continue
         usd += cost * share_after(parse_iso(str(entry.get("started") or "")), t, since)
         n += 1
         running += state == "running"
     return usd, n, running
 
 
-def live_scope_runs(scope, where, config=None, exclude=None):
-    """live_runs() of `scope` that its counter in `where` counts, `exclude` (a run id) left out."""
+def live_scope_runs(scope, where, config=None, exclude=None, strict=False):
+    """live_runs() of `scope` that its counter in `where` counts, `exclude` (a run id) left out; `strict`: see
+    live_runs."""
     config = load_spend_limits()[0] if config is None else config
     key = counter_key(config, scope, spend_where(where))[0]
-    return [r for r in live_runs() if r[0] != exclude and r[1].get("label") == scope
+    return [r for r in live_runs(strict) if r[0] != exclude and r[1].get("label") == scope
             and counter_key(config, scope, str(r[1].get("project") or ""))[0] == key]
 
 

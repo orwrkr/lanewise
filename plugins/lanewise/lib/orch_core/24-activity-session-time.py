@@ -582,9 +582,59 @@ def activity_tr_save(cache, path, fh, st):
 PID_START_TOLERANCE = 60     # seconds between a process's creation time and the start recorded for it
 
 
+def proc_stat(pid):
+    """The fields of /proc/<pid>/stat after the command name, its state first; None without them (no /proc: macOS,
+    Windows; the process gone)."""
+    if IS_WINDOWS:
+        return None
+    try:
+        return Path("/proc/%d/stat" % int(pid)).read_text().rsplit(")", 1)[1].split()
+    except Exception:
+        return None
+
+
+def proc_start_ticks(pid):
+    """A running process's start in clock ticks after the boot (field 22 of /proc/<pid>/stat): unlike a time of day it
+    never moves with the clock (WSL steps it after the host sleeps). None without /proc, or for a process that is gone
+    or a zombie."""
+    stat = proc_stat(pid)
+    if not stat or len(stat) < 20 or stat[0] in ("Z", "X"):
+        return None
+    try:
+        return int(stat[19])
+    except ValueError:
+        return None
+
+
+_proc_ids = {}
+
+
+def proc_boot_id():
+    """This boot's id (/proc/sys/kernel/random/boot_id): start ticks compare only within one boot. None without /proc."""
+    if "boot" not in _proc_ids:
+        try:
+            _proc_ids["boot"] = None if IS_WINDOWS else (
+                Path("/proc/sys/kernel/random/boot_id").read_text().strip() or None)
+        except Exception:
+            _proc_ids["boot"] = None
+    return _proc_ids["boot"]
+
+
+def proc_pid_ns():
+    """This process's pid namespace ('pid:[4026531836]'): each WSL distro has its own, so a pid means something only
+    in the namespace it was taken in. None without /proc."""
+    if "ns" not in _proc_ids:
+        try:
+            _proc_ids["ns"] = None if IS_WINDOWS else (os.readlink("/proc/self/ns/pid") or None)
+        except Exception:
+            _proc_ids["ns"] = None
+    return _proc_ids["ns"]
+
+
 def pid_created(pid):
     """(alive, creation time as Unix time or None) of a process (POSIX: signal 0 and /proc; Windows: its exit code is
-    still STILL_ACTIVE, GetProcessTimes). The creation time is None where it cannot be read (macOS has no /proc)."""
+    still STILL_ACTIVE, GetProcessTimes). The creation time is None where it cannot be read (macOS has no /proc). A
+    zombie (state Z or X in /proc) is not alive: it has ended, only its exit status is left to collect."""
     try:
         pid = int(pid)
     except (TypeError, ValueError):
@@ -617,8 +667,10 @@ def pid_created(pid):
             pass
         except OSError:
             return False, None
+        stat = proc_stat(pid)
+        if stat and stat[0] in ("Z", "X"):
+            return False, None
         try:
-            stat = Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()
             btime = next(int(x.split()[1]) for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime"))
             created = btime + int(stat[19]) / os.sysconf("SC_CLK_TCK")
         except Exception:

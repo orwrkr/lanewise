@@ -549,10 +549,14 @@ def claude_status_line(where, name):
     end = week_end(snap, week[1])[0] if week and week[1] else None     # a planned free reset ends the week
     remind = quietly(week_reminder, snap, budget_settings(where)) if week else None
     marks = ["⏳ ≈%d%% of the week unused by %s" % (pct(remind[1]), status_when(remind[2]))] if remind else []
+    # a planned free reset that has passed since the measurement: the week counts from 0% then, assumed
+    used, _, assumed = week_assumed(week[0], week[1], measured_at(snap, "seven_day")) if week else (None, None, None)
+    if assumed is not None:
+        marks.append("↺ reset assumed %s" % status_when(assumed))
     return provider_line(
         name,
         (five[0], five[1]) if five and five[1] else None,
-        (week[0], end or week[1]) if week else None,
+        (used, end or week[1]) if week else None,
         short_mode(mode, budget_line, where, week_shown=week_projection is not None),
         measured,
         sessions=n,

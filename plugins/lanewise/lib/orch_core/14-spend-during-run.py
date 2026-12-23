@@ -153,7 +153,8 @@ def _blocked_now(scope):
     return False
 
 
-def credits_forecast(scope, where, records=None, spent=None, past=True, exclude=None, own=0.0, own_started=None):
+def credits_forecast(scope, where, records=None, spent=None, past=True, exclude=None, own=0.0, own_started=None,
+                     strict=False):
     """The period of a plan-credit scope at the current pace: {limit, spent, left, end, pace (USD a day, counted from the
     first use in the period, not from its start), expire (USD left over at the end), reserve, live, runs, running,
     state, cause, tight_at, blocked, console, ask}. What the runs in progress of every session have spent so far counts
@@ -173,7 +174,8 @@ def credits_forecast(scope, where, records=None, spent=None, past=True, exclude=
     are still read, from the cache, for the first use. `past=False` skips the Claude forecast (a check during a run
     needs only what is left). `exclude` and `own`: a run checking itself passes its id and its own cost so far, which
     then counts whatever runs_live.json says of it (its entry is best effort); `own_started`, its start: against a
-    Console figure read while it ran, only the share of its cost after that counts, as for the other runs."""
+    Console figure read while it ran, only the share of its cost after that counts, as for the other runs. `strict`:
+    for a check that decides a start, the runs in progress are read failing closed (live_runs: LiveRunsError)."""
     config = load_spend_limits()[0]
     credits, day = scope_credits(scope)
     limit = _limit_number(resolve_spend(config, scope, where))
@@ -191,14 +193,14 @@ def credits_forecast(scope, where, records=None, spent=None, past=True, exclude=
         records, _ = spend_cache_update()
     if spent is None:
         spent = current_spend(scope, where, records)
-    live, runs, running = live_spend(scope, where, exclude=exclude, config=config)
+    live, runs, running = live_spend(scope, where, exclude=exclude, config=config, strict=strict)
     live += own
     spent += live
     console = manual_balance(balance_cache().get(scope))
     left = None
     if console and period <= console[1] <= t:           # the Console's figure of this period, less orch's runs since
         # a run already going when the figure was read had spent part of its cost in it: only its share after counts
-        live_after = live_spend(scope, where, exclude=exclude, config=config, since=console[1])[0] + \
+        live_after = live_spend(scope, where, exclude=exclude, config=config, since=console[1], strict=strict)[0] + \
             own * share_after(own_started, t, console[1])
         left = min(max(console[0] - spend_since(scope, where, console[1], records) - live_after, 0.0), limit)
         spent = max(credits - left, 0.0)
@@ -532,12 +534,13 @@ def run_likely(scope, model, cap, reserve):
             "no recent run%s to go by: %d× the reserve" % (" on %s" % model if model else "", RUN_UNKNOWN_RESERVES))
 
 
-def live_pending(scope, where, reserve, exclude=None):
+def live_pending(scope, where, reserve, exclude=None, strict=False):
     """(USD, runs) the runs in progress on `scope` (every session) likely still spend: for each running one, what it
-    likely costs (its cap, else run_likely) less what it has spent so far, never below 0."""
+    likely costs (its cap, else run_likely) less what it has spent so far, never below 0. `strict` (a start's check,
+    live_runs): a run whose meta.json cannot be read counts at its whole likely cost."""
     memo, total, n = {}, 0.0, 0
-    for _, entry, state, _, cost in live_scope_runs(scope, where, exclude=exclude):
-        if state != "running":
+    for _, entry, state, _, cost in live_scope_runs(scope, where, exclude=exclude, strict=strict):
+        if state not in ("running", "unknown"):
             continue
         cap = entry.get("cap")
         if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0:
@@ -556,8 +559,15 @@ def credits_start(scope, where, likely=None, exclude=None):
     """The refusal of a new run on plan credits, or None: they are used (exhausted, blocked or down to the reserve:
     exit 75, as for an exhausted balance), or the run's likely cost ((USD, basis): run_likely) does not fit above the
     reserve beside what the runs in progress of every session likely still spend (live_pending). `exclude`: the run's
-    own id once it is listed in runs_live.json."""
-    f = credits_forecast(scope, where, past=False, exclude=exclude)
+    own id once it is listed in runs_live.json. The runs in progress are read failing closed: runs_live.json that
+    cannot be read, or is corrupt (moved aside then), refuses the start. Only a refusal for credits that are used names
+    the profile's fallback: resolution moves to it then (_profile_exhaustion), not for a run that does not fit."""
+    try:
+        f = credits_forecast(scope, where, past=False, exclude=exclude, strict=True)
+        pending, n = live_pending(scope, where, f["reserve"], exclude, strict=True)
+    except LiveRunsError as ex:
+        return ("CREDITS_RESERVE %s — %s: the runs in progress cannot be counted, so no run starts on the plan credits. "
+                "Retry; if it stays so, fix or remove that file." % (scope_name(scope), ex))
     running = " (%s)" % credits_runs_text(f).replace(", counted above", "") if f.get("runs") else ""
     left = "≈$%.2f of %s left by orch's estimate%s" % (cents_down(f["left"]), limit_text(f["limit"]), running)
     way = "until %s, or after a fresh Console figure (orch balance %s --set AMOUNT)" % (
@@ -568,14 +578,13 @@ def credits_start(scope, where, likely=None, exclude=None):
         else:
             why = "%s, the reserve is %s: no run starts on them %s" % (left, limit_text(f["reserve"]), way)
         return "CREDITS_RESERVE %s — %s.%s" % (scope_name(scope), why, scope_fallback_note(scope))
-    pending, n = live_pending(scope, where, f["reserve"], exclude)
     if likely and f["left"] - pending - likely[0] < f["reserve"]:
         others = ("; the %d run%s in progress likely spend%s ≈$%.2f more" % (n, "" if n == 1 else "s",
                                                                           "s" if n == 1 else "", pending)) if n else ""
         return ("CREDITS_RESERVE %s — %s%s; this run likely costs ≈$%.2f (%s), which does not fit above the %s "
-                "reserve. Give it a smaller --max-usd%s, or the work to the subscription or another provider.%s" % (
+                "reserve. Give it a smaller --max-usd%s, or the work to the subscription or another provider." % (
                     scope_name(scope), left, others, likely[0], likely[1], limit_text(f["reserve"]),
-                    ", wait for the runs in progress" if n else "", scope_fallback_note(scope)))
+                    ", wait for the runs in progress" if n else ""))
     return None
 
 
@@ -588,7 +597,8 @@ def run_stop_reason(scope, where, run_id, own, kill_at, cap, credits, started=No
     run in progress of every session counted reached the stop threshold), `reserve` (what is left of the plan
     credits, every run in progress counted, came down to their reserve). `own` is the run's own cost so far, counted
     here whatever runs_live.json says of the run; `started`, the run's start (credits_forecast). At the reserve, the
-    adapters of runs whose `orch` is gone are stopped too (stop_orphan_adapters): nothing else would stop them."""
+    caller stops its own run first and then the adapters of runs whose `orch` is gone (stop_orphan_adapters): nothing
+    else would stop them."""
     if cap is not None and own >= cap:
         return "cap"
     if scope and kill_at is not None:
@@ -597,17 +607,17 @@ def run_stop_reason(scope, where, run_id, own, kill_at, cap, credits, started=No
     if scope and credits:
         f = credits_forecast(scope, where, past=False, exclude=run_id, own=own, own_started=started)
         if f["left"] <= f["reserve"]:
-            quietly(stop_orphan_adapters, scope, where)
             return "reserve"
     return None
 
 
-def run_stop_text(why, scope, where, cap=None, run_id=None, own=0.0, started=None):
-    """What `orch run` says after a spend check stopped the run."""
+def run_stop_text(why, scope, where, cap=None, run_id=None):
+    """What `orch run` says after a spend check stopped the run, once the run is in the ledger: its own cost counts
+    there, and only there."""
     if why == "cap":
         return "The run's cost reached its cap ($%.2f, --max-usd) and it was stopped." % cap
     if why == "reserve":
-        f = credits_forecast(scope, where, past=False, exclude=run_id, own=own, own_started=started)
+        f = credits_forecast(scope, where, past=False, exclude=run_id)
         return ("The plan credits came down to their reserve (%s: ≈$%.2f left, reserve %s, every run in progress "
                 "counted) and the run was stopped; no run starts on them until %s or a fresh Console figure (orch "
                 "balance %s --set AMOUNT). Claude work goes to the subscription or other providers." % (
@@ -631,6 +641,7 @@ def both_pace(snap, cfg, sides, where):
         return None
     used, reset = week
     end, _ = week_end(snap, reset)
+    used, measured, _ = week_assumed(used, reset, measured)     # a planned free reset that has passed: from 0% then
     hours = promo_seconds(measured, end, "claude") / 3600.0
     if hours <= 0:
         return None
@@ -907,13 +918,16 @@ def fallback_event(announce=True):
                 if config is None:
                     config = load_spend_limits()[0]
                 way = _way_out(config, label, where)
+            elif quietly(scope_credits, label) and scope_credits(label)[0] is not None:
+                # plan credits no run may start on: a fresh Console figure or the next period; a block is cleared
+                way = "a fresh Console figure: orch balance %s --set AMOUNT, or its next credit period%s" % (
+                    label, "" if prof.fallback_cause == "reserve" else "; a block: orch quota clear " + label)
             else:
                 way = "orch quota clear " + label
             events.append("💡 %s is %s — %s in this project moved to its fallback %s: that profile's key, limits and "
                           "routing apply instead. It returns by itself when %s is usable again (%s)" % (
-                              scope_name(label), "at its limit" if prof.fallback_cause == "limit"
-                              else prof.fallback_cause, shown, scope_name(provider + "@" + prof.name),
-                              scope_name(label), way))
+                              scope_name(label), fallback_cause_words(prof.fallback_cause), shown,
+                              scope_name(provider + "@" + prof.name), scope_name(label), way))
         elif was:
             del seen[key]
             changed = True

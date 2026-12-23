@@ -18,9 +18,11 @@
   sweep logs it as `KILLED`, which now also covers runs listed there, and no longer shows as a running Claude executor.
   A run records its executor's process: on POSIX, where the executor has a process group of its own, a run whose `orch`
   was killed counts as running while the executor runs on, and the sweep (or a reserve stop of another run) stops that
-  recorded group: SIGTERM, the adapter's stop grace, then SIGKILL to the whole group, so a member that ignores SIGTERM
-  goes too. Only a process whose creation time matches the recorded start is stopped, never one found by name; where
-  the creation time cannot be read (macOS) the process is left and its run logged once quiet. With a Console figure, a
+  recorded group, all such groups together: SIGTERM, one wait of at most 3 seconds in all, then SIGKILL to each whole
+  group, so a member that ignores SIGTERM goes too. Only a process recognised exactly by the boot's id and its start in
+  clock ticks, recorded at launch, in the same pid namespace and WSL distro, is stopped, never one found by name; where
+  nothing was recorded (macOS, an older `orch`) the process is left and its run logged once quiet, and a run of another
+  WSL distro is left to that distro. A zombie `orch` counts as gone. With a Console figure, a
   run already going when it was read counts only the share of its cost after it (spread over its time), the run
   checking itself included, as does the recent pace of both expiring.
   "Every session" is every session of one `~/.lanewise` (Windows and WSL keep their own); a Codex run on a key counts
@@ -29,7 +31,10 @@
   $3). A run whose likely cost (the new `orch run --max-usd` cap, else the model's recent average on the key, else twice
   the reserve) does not fit above it, beside what the runs in progress still likely spend, is refused with exit 75
   `CREDITS_RESERVE`; runs started together check and list themselves one at a time, and one that cannot list itself
-  does not start. `--force` bypasses none of it, nor a provider block of the credits: it is money. A running one stops
+  does not start; a `runs_live.json` that cannot be read refuses the start, a corrupt one is moved aside and that start
+  refused, and a run whose `meta.json` cannot be read counts at its likely cost. `--force` bypasses none of it, nor a
+  provider block of the credits: it is money. Credits at the reserve, used up or blocked count as exhausted for the
+  profile's `fallback`, which takes over. A running one stops
   (`SPEND_LIMIT`) when the key's runs from all sessions, its own cost included, reach it, or (`RUN_CAP`, a status of its
   own) at its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the
   period's end instead of an estimated amount left. With under 15% left, or runs spending on an old Console figure,
@@ -43,12 +48,15 @@
 - **Reminders before the week ends.** 12 and 4 hours before the Claude week ends (its reset or a planned free reset)
   with 5% or more unused, the subscription block, the status line (`⏳ ≈19% of the week unused by 22:00`), a `💡` hook
   event and Telegram say so, with the parallel tasks that would use it (the burn of a task estimated for it where it is
-  missing, before the hook takes its lock, never under a lock or by the status line); once per mark and week, a reset time reported a little differently included;
-  none with `week_surplus` off or the `claude` profile off.
+  missing or over a day old, before the hook or `orch budget` takes its lock, never under a lock or by the status
+  line); once per mark and end, a reset time reported up to an hour differently included, while the natural reset
+  after a planned one gets its own; none with `week_surplus` off or the `claude` profile off.
 - **A planned free reset.** `orch promo reset claude --plan "2026-12-25 09:30"` records when you will use a promotion's
   free reset (`--unplan` or `--used` clear it); until then the forecast treats it as the week's end (`week end  the
-  week ends at the planned reset Fri 09:30`, `↺ free reset planned` on the status line). A plan after the reset's
-  deadline is refused.
+  week ends at the planned reset Fri 09:30`, `↺ free reset planned` on the status line), its week reserve shrinking
+  toward it. A plan after the reset's deadline is refused. Once the planned moment has passed with no measurement
+  since, the forecast assumes the reset was used then: the week counts from 0% at that time (`week reset  assumed, not
+  measured`, `↺ reset assumed` on the status line) until a measurement after it arrives.
 - **Status words.** Plan credits used up or at their reserve read `🔴 Claude plan credits — TIGHT (exhausted)`, blocked
   by the provider `— TIGHT (blocked)`: still `TIGHT`, the word the routing reads.
 

@@ -339,20 +339,27 @@ def _read_json(path, default, recover_corrupt, object_required):
         raise StateError("cannot read %s: %s" % (path, ex))
     except ValueError as ex:
         if recover_corrupt:
-            backup = Path(str(path) + ".corrupt")
-            n = 1
-            while backup.exists():
-                backup = Path(str(path) + ".corrupt.%d" % n)
-                n += 1
-            try:
-                Path(path).rename(backup)
-            except OSError as rename_error:
-                raise StateError("cannot preserve %s: %s" % (path, rename_error))
-            warn_state(path, "corrupt state preserved as %s; starting fresh" % backup)
+            preserve_corrupt(path)
             return default
         raise StateError("cannot read %s: %s" % (path, ex))
     except OSError as ex:
         raise StateError("cannot read %s: %s" % (path, ex))
+
+
+def preserve_corrupt(path):
+    """Move a corrupt state file aside as <name>.corrupt (or .corrupt.N), with a warning; → where it went. The caller
+    holds the file's lock. StateError when it cannot be moved."""
+    backup = Path(str(path) + ".corrupt")
+    n = 1
+    while backup.exists():
+        backup = Path(str(path) + ".corrupt.%d" % n)
+        n += 1
+    try:
+        Path(path).rename(backup)
+    except OSError as rename_error:
+        raise StateError("cannot preserve %s: %s" % (path, rename_error))
+    warn_state(path, "corrupt state preserved as %s; starting fresh" % backup)
+    return backup
 
 
 def write_json(path, data, compact=False):

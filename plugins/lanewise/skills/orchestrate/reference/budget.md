@@ -22,7 +22,8 @@ measurement time; projections are anchored to it and do not improve merely as th
 the week a reserve that shrinks with the time left to the reset — `reserve × (time left / 7 days)`, floored at
 1 point and never below a reserve of 0. So a 10% weekly reserve is 10 at the start of the week, 5 at mid-week,
 about 1.85 with 31 hours left, and 1 (the floor) in the last hour. The mode is in `orch status` / SessionStart, in the
-heading of the Claude block (`🔵 Claude subscription — SURPLUS`, `🟡 … — TIGHT`, `🟢 … — OK`), with a row per window
+heading of the Claude block (`🔵 Claude subscription — SURPLUS`, `🟡 … — TIGHT`, `🟢 … — OK`; a window at 100% reads
+`🔴 … — TIGHT (exhausted)`, still TIGHT, and its `why` row names the window used up), with a row per window
 (`5-hour window   40% now, ≈70% by 18:00 (in 2h 10m)`, `week   60% now, ≈80% by Fri 18:00`) and the advice on a
 `→` line; it arrives as a `💡` event, the same block, when it changes. The `≈` figure is the share each window
 reaches at its reset at that pace — the same number the mode is decided on — left out while no projection can be
@@ -65,7 +66,7 @@ the run lasts, although it sends no hook events meanwhile; a run from a session 
 
 The week has a surplus signal of its own. At the week's projection above, `100 − week reserve − projected` is the
 share that would be unused at its reset; from the `claude` profile's `week_surplus` up (default 20, `off` disables it)
-the subscription line adds `week ≈35% would expire unused at the reset (Wed 06:00)`. It needs a projection (not the
+the Claude block adds a row `expiring   week ≈35% would expire unused at the reset (Wed 06:00)`. It needs a projection (not the
 thin first day) and a weekly measurement no older than 20 minutes. It changes no mode: the 5-hour window still decides
 SURPLUS and TIGHT, and its cap still binds.
 
@@ -213,21 +214,21 @@ A reserve time already in the past is replaced by a warning instead of an obsole
 **How current the numbers are.** Nothing fetches fresh numbers on its own: any request spends tokens and may open a
 new 5-hour window, and a session that has just started should start nothing until you write. So the numbers are those
 of the last measurement, which after a break can be hours old. Once a measurement is older than 20 minutes (or its
-time is missing), the status line, the subscription lines and the pause question say how old it is; where windows
+time is missing), the status line, the subscription blocks and the pause question say how old it is; where windows
 of different ages are shown together, the age is the older one's:
 
 - the status line appends `stale: 14h ago` (`stale: age unknown` without a time) to the Claude or Codex part,
   whichever windows it shows (the week alone too, once the 5-hour window has reset);
-- the `Claude subscription:` line (`orch status`, the session start, `orch budget`) ends in `measured 14h ago
-  (stale: the next Claude reply refreshes it)`, or `the next Claude reply or orch budget set refreshes it` for
-  numbers you reported. With the 5-hour window reset since, it still shows the week and says when that window reset,
-  since a new one may have opened unseen: `5-hour window: the last one reset at 09:10, week 45%; measured 14h ago
-  (…)`;
-- the `Codex subscription:` line gives the date and age: `(measured Nov 12 23:57, 1d 14h ago; stale: the next Codex
-  run refreshes it)`;
+- the Claude subscription block (`orch status`, the session start, `orch budget`) gets a row `measured   14h ago ·
+  stale: the next Claude reply refreshes it`, or `the next Claude reply or orch budget set refreshes it` for numbers
+  you reported. With the 5-hour window reset since, it still shows the week and says when that window reset, since a
+  new one may have opened unseen: `5-hour window   the last one reset at 09:10`;
+- the Codex subscription block gives the date and age: `measured   Nov 12 23:57, 1d 14h ago · stale: the next Codex
+  run refreshes it`;
 - the pause question and `orch watch` say it after the used share: `44% used (measured 14h ago)`.
 
-Account balances show their age as well (`checked 5m ago`, `, 3h ago`). The session start tries to refresh an old
+Account balances show their age as well: `account $0.47 (5m ago)` in the API keys block (on the phone only once it is
+older than 30 minutes), `, 3h ago` in the status line. The session start tries to refresh an old
 one in the background, a request to the provider's balance API that spends no tokens; `orch guide spend` says when
 it doesn't.
 
@@ -263,7 +264,10 @@ types in the Console's figure, and the block then reads `left   $91.02 of $100 �
 - `TIGHT` — at this pace they run out before the period ends: use them only while Claude is `TIGHT`.
 - neither (`keep them for a TIGHT Claude week`) — use them only while Claude is `TIGHT`; then they come before Codex
   and DeepSeek, and the Claude `TIGHT` advice names them.
-- `used up` / `blocked` — nothing until the next period.
+- `🔴 … — TIGHT (exhausted)`, `used up` / `blocked` — nothing until the next period.
+- At 80% of the limit (the credits, or a lower spend limit) the block adds `→ <scope> is at 85% of its limit: orch
+  spend`; its verdict stays the forecast's. A scope whose forecast cannot be computed still shows its spend, without a
+  verdict, and a credits profile that stands in for another says so (`fallback   for … (at its limit)`).
 
 ## Codex subscription limits
 
@@ -288,7 +292,8 @@ when a window's used share is at or above its cap, or its projection at reset is
 projection counts only after 24 h of the week and a five-hour projection only after 60 minutes of its window. Codex
 keeps its own `week_history` in its cached entry, so its weekly projection and the shrinking effective reserve work
 exactly as for Claude. Treat Codex as `low` then — offload to
-other providers. There is no SURPLUS mode for Codex. The line and its `💡` event only appear with current data and
+other providers; a window at 100% reads `🔴 Codex subscription — TIGHT (exhausted)` with a `why` row naming it. There
+is no SURPLUS mode for Codex. The block and its `💡` event only appear with current data and
 while the `codex` profile isn't `off`; `orch run codex` itself is not blocked by this (real exhaustion is still the
 adapter's exit 75).
 

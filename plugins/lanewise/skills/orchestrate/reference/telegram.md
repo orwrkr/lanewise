@@ -10,7 +10,7 @@ Two pieces share one bot and one chat:
 Lanewise's messages turn the session's Markdown into Telegram formatting: bold, italics, code, links and monospace
 tables. If Telegram refuses the formatting, the message goes as plain text. The status (pinned, on request, in a digest or a
 change) comes as the blocks of `orch status` in short lines for a phone: a bold heading with its verdict marker
-(`🔵 … — SURPLUS`, `🟡 … — TIGHT`, `🔴 … — EXHAUSTED`, `🟢 … — OK`), one fact per line, secondary details in
+(`🔵 … — SURPLUS`, `🟡 … — TIGHT`, `🔴 … — TIGHT (exhausted)`, `🟢 … — OK`), one fact per line, secondary details in
 italics and the advice after `→`.
 
 Lanewise is **off by default** and per project. It sends nothing until `orch telegram setup` turns it on, and

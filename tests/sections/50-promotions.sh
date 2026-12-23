@@ -566,7 +566,7 @@ def shown():
     m.write_json(m.USAGE_SNAPSHOT, {})
     promos([("claude", 0.5, real_now() - dt.timedelta(hours=1), real_now() + dt.timedelta(hours=300))],
            [("claude", real_now() + dt.timedelta(hours=60)), ("codex", real_now() + dt.timedelta(hours=60))])
-    expect(0, "Claude subscription numbers no current numbers offer usage counts ×0.5 until ", "status")
+    expect(0, "Claude subscription limits not measured yet offer usage counts ×0.5 until ", "status")
     out = expect(0, " · ×0.5 · ↺ free reset by ", "statusline", data=LINE)
     before = m.PROMO_FILE.read_bytes()
     assert out.startswith("Claude Opus 5.6 · 5h 20%") and "week 40%" in out, out
@@ -574,7 +574,7 @@ def shown():
     block = flat(next(b for b in out.split("\n\n") if "Claude subscription" in b.split("\n")[0]))
     assert "5-hour window 20% " in block and "offer usage counts ×0.5 until " in block, block
     assert "free limit reset available until " in block and " · claude.ai Settings > Usage" in block, block
-    assert "Codex subscription numbers no current numbers offer free limit reset" in flat(out), out
+    assert "Codex subscription limits not measured yet offer free limit reset" in flat(out), out
     expect(0, "offer usage counts ×0.5", "budget")
     assert m.PROMO_FILE.read_bytes() == before, "showing changes nothing"
     promos()

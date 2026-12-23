@@ -731,7 +731,7 @@ def _claude_block(where=None):
         else:
             value = "%d%% used%s" % (pct(used), ", resets " + when if when else "")
             short = "Week: %d%%%s" % (pct(used), ", resets " + when if when else "")
-        status_row(block, "week", value, note="reserve " + week_reserve_txt, phone=short)
+        status_row(block, "week", value, note="reserve " + week_reserve_txt, keep_note=True, phone=short)
 
     def expiring_row():
         if spare_week:
@@ -746,9 +746,11 @@ def _claude_block(where=None):
                    phone_note="measured " + measured_text(measured))
 
     def tight(why, short):
-        """The verdict, the reason and the advice of a tight Claude."""
-        full = (five and five[0] >= 100) or (week and week[0] >= 100)
-        block["verdict"] = "EXHAUSTED" if full else "TIGHT"
+        """The verdict, the reason and the advice of a tight Claude; a window at 100% is TIGHT (exhausted), and the
+        reason says which."""
+        full = status_used_up(five, week)
+        status_tight(block, exhausted=bool(full))
+        why, short = full or (why, short)
         status_row(block, "why", why, phone=short)
         status_advice(block, "treat Claude as low (conserve it; offload to %sCodex / DeepSeek)" % (
             "Claude plan credits (orch run claude-sdk), then " if credits_available(where or project_dir()) else ""),
@@ -766,7 +768,7 @@ def _claude_block(where=None):
         opened = (("%d%% used, reset time unknown" % pct(five[0])) if five
                   else five_absent_text(snap, is_stale(measured_at(snap, "seven_day"))))
         status_row(block, "5-hour window", opened, note=None if shared_reserve else "reserve " + reserve,
-                   phone="5h window: " + opened)
+                   keep_note=True, phone="5h window: " + opened)
         week_row()
         expiring_row()
         if is_stale(shown):
@@ -787,7 +789,8 @@ def _claude_block(where=None):
     else:
         value = "%d%% used, resets %s (%s)" % (pct(used), at, human_delta(reset))
         short = "5h window: %d%%, resets %s" % (pct(used), at)
-    status_row(block, "5-hour window", value, note=None if shared_reserve else "reserve " + reserve, phone=short)
+    status_row(block, "5-hour window", value, note=None if shared_reserve else "reserve " + reserve, keep_note=True,
+               phone=short)
     if week:
         week_row()
     if users:
@@ -822,6 +825,7 @@ def _claude_block(where=None):
                          "would expire" % (at, pct(spare)),
                   note="unused beyond the reserve at the current pace (%s); API-billed: DeepSeek, API-key profiles · "
                        "orch guide budget" % basis,
+                  keep_note="API-billed: DeepSeek, API-key profiles · orch guide budget",
                   phone="give subtasks to Claude: ≈%d%% of the window would expire" % pct(spare))
     exceptions = preferred_api_profiles(where)
     if exceptions:
@@ -1321,7 +1325,8 @@ def watch_question(risks):
     else:
         until = "until the balance is topped up" if target and target.get("kind") == "balance" else "until you continue"
     status_advice(block, "Ask the user (one question with these options), then record the answer:",
-                  phone="pause %s, or continue" % until)
+                  phone=["pause %s" % until, "continue, ask again later",
+                         "continue, don't ask again in this session"])
     for option in ("pause this session %s → `orch watch answer pause`" % until,
                    "continue, ask again later → `orch watch answer continue`",
                    "continue, don't ask again in this session → `orch watch answer continue-session`"):

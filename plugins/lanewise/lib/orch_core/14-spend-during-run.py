@@ -210,7 +210,7 @@ def credits_shown_spent(f, spent):
     return spent
 
 
-CREDITS_VERDICTS = {"used": "EXHAUSTED", "tight": "TIGHT", "surplus": "SURPLUS", "keep": "OK"}
+CREDITS_VERDICTS = {"used": "TIGHT", "tight": "TIGHT", "surplus": "SURPLUS", "keep": "OK"}    # used: (exhausted)
 
 
 def credits_blocks(where):
@@ -224,7 +224,10 @@ def credits_blocks(where):
             if records is None:
                 records, _ = spend_cache_update()
             f = credits_forecast(scope, where, records)
-        except Exception:                 # one unreadable scope must not cost orch status or SessionStart the rest
+        except Exception as e:            # one unreadable scope must not cost orch status or SessionStart the rest
+            block = quietly(credits_plain_block, scope, where, records, e)
+            if block:
+                out.append(block)
             continue
         block = status_block("Claude plan credits", CREDITS_VERDICTS[f["state"]], short="Plan credits",
                              tag=scope_name(scope))
@@ -238,6 +241,7 @@ def credits_blocks(where):
                 money(f["console"][0], "USD"), manual_at_text(f["console"][1])), detail=True, phone=False)
         pace = "$%.2f/day" % f["pace"]
         if f["state"] == "used":
+            status_tight(block, exhausted=True)
             state = "blocked (orch quota show)" if f["blocked"] else "used up"
             status_row(block, "state", state, phone=state)
             status_advice(block, "Claude work goes to the subscription or other providers",
@@ -256,7 +260,13 @@ def credits_blocks(where):
             status_advice(block, "keep them for a TIGHT Claude week%s" % (
                 " (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d") if surplus_from > now() else ""),
                 phone="keep for a TIGHT Claude week")
+        if f["state"] != "used" and f["limit"] > 0 and f["left"] <= f["limit"] * (1 - SPEND_WARN_PCT / 100.0):
+            # the spend limit's 80% warning, as the API keys block gives it for a key; the verdict stays the forecast's
+            share = 100.0 * (f["limit"] - f["left"]) / f["limit"]
+            status_advice(block, "%s is at %.0f%% of its limit: orch spend" % (scope_name(scope), share),
+                          phone="%.0f%% of the limit spent" % share)
         quietly(credits_detail_rows, block, scope, where, f, records)
+        quietly(credits_fallback_rows, block, scope, where)
         block["items"].sort(key=lambda i: i["kind"] == "advice")      # the advice last, after the details
         out.append(block)
     return out
@@ -272,6 +282,36 @@ def credits_detail_rows(block, scope, where, f, records):
     for prof, label in active_profiles(where):
         if label == scope and has_session_budget(prof):
             status_row(block, "session", session_budget_text(prof), detail=True, phone=False)
+
+
+def credits_fallback_rows(block, scope, where):
+    """While the credits' profile stands in for another (a fallback), say for which and why, and the configured
+    profile's session budget, as the API keys block does for a key."""
+    for prof, label in active_profiles(where):
+        if label != scope or not prof.fallback_from:
+            continue
+        status_row(block, "fallback", "for %s (%s)" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
+                                                       fallback_cause_words(prof.fallback_cause)),
+                   phone="fallback for %s" % scope_name("%s@%s" % (prof.provider, prof.fallback_from)))
+        configured = resolve_profile(prof.provider, where, follow=False)
+        if has_session_budget(configured):
+            status_row(block, scope_name(configured.label), "session: " + session_budget_text(configured),
+                       phone=False)
+
+
+def credits_plain_block(scope, where, records, error):
+    """A plan-credit scope whose forecast failed: still shown, with orch's own figures and no verdict."""
+    config = load_spend_limits()[0]
+    credits = scope_credits(scope)[0]
+    limit = _limit_number(resolve_spend(config, scope, where))
+    limit = credits if limit is None else min(limit, credits)
+    block = status_block("Claude plan credits", short="Plan credits", tag=scope_name(scope))
+    spent = current_spend(scope, where, records) if records is not None else current_spend(scope, where)
+    status_row(block, "spent", "$%.2f of %s (%s)" % (spent, limit_text(limit), counter_cover(config, scope, where)),
+               phone="$%.2f of %s spent" % (spent, limit_text(limit)))
+    status_row(block, "forecast", "unavailable (%s)" % (str(error) or type(error).__name__), phone=False)
+    quietly(credits_fallback_rows, block, scope, where)
+    return block
 
 
 def both_surplus(where):

@@ -6,20 +6,28 @@
   lines; they are now **blocks by source**, a blank line between them: the Claude subscription, the plan credits,
   Codex, the API keys, local models, private paths, availability restrictions, executor profiles, manual tasks.
 - **The heading carries the verdict** with a marker: `🔵 Claude subscription — SURPLUS` (spend it), `🟡 … — TIGHT`
-  (conserve), `🔴 … — EXHAUSTED`, `🟢 … — OK`; a block without a verdict (profiles, restrictions) has none.
-- **One fact per line**, `label   value`, the labels aligned within a block and wrapped at 100 columns under the value;
+  (conserve), `🔴 … — TIGHT (exhausted)` (a window, a key's limit or the credits used up: still `TIGHT`, the word the
+  routing reads, and the `why` row says what is used up), `🟢 … — OK`; a block without a verdict (profiles,
+  restrictions) has none.
+- **One fact per line**, `label   value`, the labels aligned within a block and wrapped under the value at the
+  terminal's width (100 columns at most);
   the advice on its own `→` line; where a figure comes from, its age or the guide to read after ` · `.
-  `orch status --brief` (the session start) keeps the verdicts, the main rows and the advice.
+  `orch status --brief` (the session start) keeps the verdicts, the main rows, the reserves and the advice (a
+  SURPLUS with its `API-billed: DeepSeek, API-key profiles` note).
 - **No near-duplicates.** Each API key is one entry with labelled parts (`month $5.30 of $6 limit (88%)` or `top-up
   ≈$0.48 left of $5.78 ($5.30 spent, 92%)`, then `account $0.47 (1m ago)`); the 80% warning, once a separate `API
   spend:` line, is the block's `🟡 API keys — TIGHT` and its `→` line. A Claude plan's API credits have their own
-  block and are no longer repeated under the API keys.
+  block and are no longer repeated under the API keys: it carries their 80% warning on a `→` line, a fallback's note
+  and session budget, and their plain figures when the forecast fails.
 - **Hook events** (`💡` budget, Codex and `Both would expire unused`, `⚠` limit watch) show only the block that changed,
   in the brief form.
 - **Telegram** gets the same blocks as HTML for a phone: a bold heading with the marker, short lines, secondary details
   in italics, the `→` advice. The pinned status, `orch telegram send --status`, the Claude block under a digest and the
   changes the hooks send all use it; the pinned status is no longer plain text (plain only if Telegram refuses the
-  HTML). The Claude Code status line (`orch statusline`) is unchanged.
+  HTML, then without any tag). A balance's age shows on the phone only past 30 minutes, so the pinned status does
+  not change every minute; a digest with the Claude block under it stays within Telegram's 4096 characters; a status
+  cut to that length closes its tags; the limit-watch question lists all three answers. The Claude Code status line
+  (`orch statusline`) is unchanged.
 - One block model, three renderers (terminal, brief, Telegram HTML), so a figure reads the same everywhere.
 
 ## 0.56.0

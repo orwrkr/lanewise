@@ -375,7 +375,10 @@ def codex_block(where=None):
         status_row(block, "measured", measured.astimezone().strftime("%H:%M"), detail=True, phone=False)
     block["verdict"] = "OK"
     if tight:
-        block["verdict"] = "EXHAUSTED" if any(w and w[0] >= 100 for w in (five, week)) else "TIGHT"
+        full = status_used_up(five, week)
+        status_tight(block, exhausted=bool(full))
+        if full:
+            status_row(block, "why", full[0], phone=full[1])
         status_advice(block, "treat Codex as low; offload to other providers", phone="treat Codex as low")
     return ("tight" if tight else "normal"), block
 

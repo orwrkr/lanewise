@@ -53,8 +53,10 @@ Default limit **10 USD**; `orch spend limit <scope> N` or `off`. Two modes per s
 | `continue` | warn only | warn only | warn only |
 
 - A refused or killed run exits **75** and the header/usage log say `SPEND_LIMIT`; a killed run still logs the
-  partial usage it spent. At **80%** the `API keys` block of `orch status` turns `🟡 … — TIGHT` with a `→` line naming the key, and a 💡 event fires once
-  per counter period (per month for `month`, per baseline for `manual`; again at 100%).
+  partial usage it spent. At **80%** the `API keys` block of `orch status` turns `🟡 … — TIGHT` with a `→` line naming the key (at 100%, or
+  blocked, `🔴 … — TIGHT (exhausted)`), and a 💡 event fires once per counter period (per month for `month`, per
+  baseline for `manual`; again at 100%). A Claude plan's credits are not in that block: their own block gets the same
+  `→` line, and its verdict stays the credits' forecast.
 - A run killed together with `orch run` (Claude Code stops background shells when memory runs low) is logged as
   `KILLED` with the usage it had reached, at the time of its last write, by `orch status`, the session start and the
   next `orch run`.

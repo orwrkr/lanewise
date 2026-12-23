@@ -560,17 +560,33 @@ def telegram_status_text(where, sid=None, transcript=None):
 
 def telegram_status_message(label, markup, token=None, root=None):
     """(HTML, plain text) of a status message: '<label>: ' before it, secrets masked, whole lines dropped from the end
-    past Telegram's limit (each line closes its own tags)."""
+    past Telegram's limit; a tag left open by the cut (a <pre> over several lines) is closed."""
     import html
     lines = telegram_mask(str(markup), token, root).split("\n")
     if label:
         lines[0] = "%s: %s" % (html.escape(label, quote=False), lines[0])
-    if len("\n".join(lines)) > TELEGRAM_MAX_CHARS:
-        while len(lines) > 1 and len("\n".join(lines)) > TELEGRAM_MAX_CHARS - 2:
-            lines.pop()
-        lines.append("…")
     text = "\n".join(lines)
+    if len(text) > TELEGRAM_MAX_CHARS:
+        while len(lines) > 1 and len("\n".join(lines)) > TELEGRAM_MAX_CHARS - 20:      # room for closing tags
+            lines.pop()
+        text = telegram_close_tags("\n".join(lines)) + "\n…"
     return text, status_plain(text)
+
+
+def telegram_close_tags(markup):
+    """`markup` with the tags it leaves open closed, innermost first. Our own HTML only: a literal < is escaped."""
+    stack = []
+    for m in re.finditer(r"<(/?)([a-z]+)[^>]*>", markup):
+        if not m.group(1):
+            stack.append(m.group(2))
+        elif m.group(2) in stack:
+            del stack[len(stack) - 1 - stack[::-1].index(m.group(2)):]
+    return markup + "".join("</%s>" % tag for tag in reversed(stack))
+
+
+def telegram_len(text):
+    """The length Telegram counts: UTF-16 code units (an emoji is two)."""
+    return len(text.encode("utf-16-le")) // 2
 
 
 # ───────────── queueing (hooks) ─────────────
@@ -888,8 +904,12 @@ def telegram_deliver(e, cfg, token, pinned):
             if line is None:
                 telegram_send(token, chat, text, html=True, label=label)
             else:
+                # the block's room comes off the digest: the two together must stay within Telegram's limit
+                tail = "\n\n" + status_plain(line)
+                text = telegram_cut(text, max(TELEGRAM_MAX_CHARS - telegram_len(tail) - (
+                    telegram_len(text) - len(text)), len(label) + 10))
                 markup = telegram_markdown(text, label) + "\n\n" + line
-                telegram_send(token, chat, text + "\n\n" + status_plain(line), formatted=markup)
+                telegram_send(token, chat, text + tail, formatted=markup)
             return {"result": "sent"}
         text, plain = telegram_status_message(label, telegram_status_text(where, e.get("sid"), e.get("transcript")),
                                               token, where)

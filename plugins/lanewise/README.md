@@ -363,7 +363,8 @@ You can also report limits without commands, in plain words: "Sol is out until 9
 A Claude subscription's 5-hour window expires at its reset, and whatever was not used is gone, while DeepSeek and
 other API-key executors cost money per token. Lanewise projects the window to its reset at the current pace. The
 status line shows it after the used share, with the reset it is heading for: `5h 40% → ≈70% by 18:00 · week 60% →
-≈80% by Wed`; the `Claude subscription:` line says `40% used (≈70% by the reset)`. It is the same number the mode is
+≈80% by Wed`; the Claude subscription block of `orch status` says `5-hour window   40% now, ≈70% by 18:00 (in 2h
+10m)`. It is the same number the mode is
 decided on, left out only while it cannot be computed (too early in the window) and never below the used share; an
 old measurement keeps it, followed by its age. The
 usage numbers are account-wide, so every session on the account is included. The pace is the higher of the window
@@ -400,7 +401,7 @@ gets an event, the same block, when it changes:
 
 `orch status` shows each source as such a block (plan credits, Codex, API keys, local models, private paths,
 restrictions, profiles, manual tasks), its verdict in the heading (`🔵 SURPLUS` spend it, `🟡 TIGHT` conserve,
-`🔴 EXHAUSTED`, `🟢 OK`), one fact per line and the advice after `→`; `orch status --brief` (the session start) the
+`🔴 TIGHT (exhausted)` a limit or the money used up, `🟢 OK`), one fact per line and the advice after `→`; `orch status --brief` (the session start) the
 same with less detail, and the Telegram status the same blocks in short lines for a phone. The numbers come from Claude Code itself, which passes them to the status line command (`rate_limits`). Set Lanewise's
 command as your status line once, in `~/.claude/settings.json`:
 
@@ -826,7 +827,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/usage.jsonl` | usage log: runs, manual tasks, session snapshots (`orch usage`) |
 | `~/.lanewise/daily_usage.json` | daily token totals per project, provider, model and account, the subscription limit points used and each day's first and last account balance, kept for 60 days (`orch usage --daily`) |
 | `~/.lanewise/claude_usage.json` | the Claude subscription's last known window usage and its recent history, for the budget mode (`orch budget`) |
-| `~/.lanewise/codex_usage.json` | the Codex account's last known limits, per `CODEX_HOME` (the `Codex subscription:` line) |
+| `~/.lanewise/codex_usage.json` | the Codex account's last known limits, per `CODEX_HOME` (the Codex subscription block) |
 | `~/.lanewise/session_tokens/<session>.json` | one session's offsets, token totals, `paid_via` (subscription or API) and daily buckets; after a day quiet, hooks/reports fold it and remove it only after the daily store update succeeds |
 | `~/.lanewise/activity/<session>.jsonl` | each session's activity record for `orch activity`: per hook event its time and kind, the kind of a turn's start (operator, background task, another session), the tool name and duration of a call, the running background tasks' ids, types, classes and descriptions (cut to 80 characters), your reasons and your corrections (`orch activity fix`: a span, a class, your words); never a prompt, a command or a reply; removed 60 days after its last line |
 | `~/.lanewise/activity/sleep.json` | the computer's sleep spans `orch activity` read from the system log (their start and end only), kept 60 days so they outlive the log's rotation |

@@ -370,17 +370,23 @@ def api_key_spend_fact(config, scope, where, spent, limit):
     return "top-up used up: $%.2f spent of %s%s" % (spent, limit_text(limit), share), cover
 
 
-def api_key_account_facts(scope, entry):
-    """What is known of the provider's figure for a key's account, one fact each."""
+def api_key_account_facts(scope, entry, phone=False):
+    """What is known of the provider's figure for a key's account, one fact each. `phone`: its age only once it is old
+    (BALANCE_FRESH_SECONDS), so the pinned status does not change with every minute of it."""
+    def age(at, fmt):
+        if phone and (at is None or (now() - at).total_seconds() <= BALANCE_FRESH_SECONDS):
+            return ""
+        return fmt % human_delta(at) if at else ""
+
     if scope.partition("@")[0] not in BALANCE_PROVIDERS:
         manual = manual_balance(entry)
         if manual:
-            return ["Console %s (read %s)" % (money(manual[0], "USD"), human_delta(manual[1]))]
+            return ["Console %s%s" % (money(manual[0], "USD"), age(manual[1], " (read %s)"))]
         return ["no balance API"]
     known = balance_known(entry)
     if known:
         at = parse_iso(str(entry.get("at") or ""))
-        facts = ["account " + money(*known) + (" (%s)" % human_delta(at) if at else "")]
+        facts = ["account " + money(*known) + age(at, " (%s)")]
     else:
         facts = ["account balance unknown" if isinstance(entry, dict) else "account balance not fetched yet"]
     err = entry.get("error") if isinstance(entry, dict) else None
@@ -414,11 +420,12 @@ def api_keys_block(where):
             label = prof.label
             if (label not in rows and label not in notes) or scope_credits(label)[0] is not None:
                 continue
-            name, facts, note = scope_name(label), [], None
+            name, facts, note, phone = scope_name(label), [], None, []
             if label in rows:
                 scope, spent, limit = rows[label]
                 fact, note = api_key_spend_fact(config, scope, where, spent, limit)
                 facts = [fact + (" · " + note if note else "")] + api_key_account_facts(scope, cache.get(scope))
+                phone = [fact] + api_key_account_facts(scope, cache.get(scope), phone=True)
                 ratio = spent / limit if limit else None
                 blocked = _blocked_now(scope)
                 if ratio is not None and ratio >= 1:
@@ -432,11 +439,14 @@ def api_keys_block(where):
                 if blocked:
                     level = 2
                     facts.append("blocked (orch quota show)")
+                    phone.append(facts[-1])
                 if has_session_budget(prof):
                     facts.append("session: " + session_budget_text(prof))
+                    phone.append(facts[-1])
             if label in notes:
                 facts.append(notes[label])
-            status_row(block, name, facts, phone=[name] + [api_key_phone_fact(f) for f in facts])
+                phone.append(facts[-1])
+            status_row(block, name, facts, phone=[name] + [api_key_phone_fact(f) for f in phone])
             if prof.fallback_from:
                 configured = resolve_profile(prof.provider, where, follow=False)
                 if has_session_budget(configured):
@@ -444,7 +454,10 @@ def api_keys_block(where):
                                phone=False)
         if not block["items"]:
             return None
-        block["verdict"] = ("OK", "TIGHT", "EXHAUSTED")[level]
+        if level:
+            status_tight(block, exhausted=level == 2)       # at the limit or blocked: TIGHT (exhausted)
+        else:
+            block["verdict"] = "OK"
         for text, phone in advice:
             status_advice(block, text, phone=phone)
         status_foot(block, API_KEYS_NOTE)

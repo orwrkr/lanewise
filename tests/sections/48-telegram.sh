@@ -480,7 +480,25 @@ reqs = requests()
 report(len(reqs) == 1 and reqs[0]["body"]["text"] == "proj: Turn with a line.\n\n<b>🟢 Claude — OK</b>\n"
        "5h window: 12%, resets 18:00\na &lt; b &amp; c" and reqs[0]["body"].get("parse_mode") == "HTML",
        "status=line: the Claude block under the digest, escaped, no pinned status")
-settings(status=None)
+# the longest digest with a block of five rows under it: Telegram counts the text without tags, in UTF-16 units
+settings(status="line", digest_max=4000)
+clear_outbox(); clear_log()
+stop("y" * 5000)
+for n in range(3):
+    m.status_row(line_block, "row%d" % n, "x", phone="🎁 a row of the Claude block with an emoji, number %d" % n)
+with mock.patch.object(m, "telegram_claude_block", lambda where: line_block):
+    m.telegram_flush()
+reqs = requests()
+sent = reqs[0]["body"]["text"] if reqs else ""
+seen = m.status_plain(sent)
+report(len(reqs) == 1 and m.telegram_len(seen) <= 4096 and seen.startswith("proj: yyy")
+       and seen.endswith("\n\n🟢 Claude — OK\n5h window: 12%, resets 18:00\na < b & c\n"
+                         "🎁 a row of the Claude block with an emoji, number 0\n"
+                         "🎁 a row of the Claude block with an emoji, number 1\n"
+                         "🎁 a row of the Claude block with an emoji, number 2"),
+       "status=line with digest_max=4000: the digest is cut to leave room for the block, within 4096 (%d)"
+       % m.telegram_len(seen))
+settings(status=None, digest_max=None)
 
 # waiting: a question dialog, a permission prompt (auto: only without the channel), an idle session
 clear_outbox()
@@ -639,6 +657,16 @@ flush_with("STATUS-D")
 reqs = requests()
 report([q["method"] for q in reqs] == ["editMessageText"] and outbox() == []
        and state()["projects"][KEY]["last"]["ok"], "\"message is not modified\" counts as success")
+backdate_pinned()
+clear_log()
+set_answers({"editMessageText": [{"status": 400, "description": "Bad Request: can't parse entities: unclosed start tag"}]})
+stop()
+flush_with('<b>🔵 Claude — SURPLUS</b>\n<pre><code class="language-py">a &lt; b')
+reqs = requests()
+report([q["method"] for q in reqs] == ["editMessageText", "editMessageText"]
+       and reqs[0]["body"].get("parse_mode") == "HTML" and "parse_mode" not in reqs[1]["body"]
+       and reqs[1]["body"]["text"] == "proj: 🔵 Claude — SURPLUS\na < b" and outbox() == [],
+       "a pinned status Telegram cannot parse is edited once more as plain text, without any tag")
 
 
 # a day-old pinned status: the next change goes into a new message, pinned, and the old one is unpinned

@@ -277,7 +277,7 @@ out=$($ORCH budget)
 contains "$(flat "$out")" "5-hour window the last one reset at [^·]*· reserve 10% week 10% now, ≈23% by .*measured 14h[ 0-9m]* ago · stale: the next Claude reply refreshes it" "budget line: the week, its projection and age, and when the recorded 5-hour window reset"
 lacks "$out" "No current Claude subscription numbers" "budget line: a current week counts as numbers"
 out=$(echo '{}' | $ORCH hook session-start)
-contains "$(flat "$out")" "Claude subscription 5-hour window the last one reset at [^·]* week 10% now, ≈23% by .*measured 14h" "session start: the week, its projection and age"
+contains "$(flat "$out")" "Claude subscription 5-hour window the last one reset at [^·]*· reserve 10% week 10% now, ≈23% by .*measured 14h" "session start: the week, its projection and age"
 out=$($ORCH watch)
 contains "$out" "Claude weekly limit: 10% used (measured 14h[ 0-9m]* ago)" "orch watch: an old weekly measurement says how old"
 claude_snap 14 95

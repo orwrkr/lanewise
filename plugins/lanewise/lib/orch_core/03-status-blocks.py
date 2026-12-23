@@ -5,19 +5,51 @@
 # Telegram HTML, so a figure reads the same wherever it appears. A block is {title, short (on the phone), verdict, tag,
 # heading, items}; the heading carries the verdict with its marker. The items, in order:
 #   row     label, value (a text, or a list of facts), note (secondary), detail (left out of the brief text),
-#           keep_note (the note shows in the brief text too), phone (None: "label: value"; False: not on the phone;
-#           a text or a list: those lines), phone_note (the phone's secondary line, in italics)
-#   advice  text (after "→ "), note, phone (as in a row)
+#           keep_note (True: the note shows in the brief text too; a text: the brief text's shorter note), phone (None:
+#           "label: value"; False: not on the phone; a text or a list: those lines), phone_note (the phone's
+#           secondary line, in italics)
+#   advice  text (after "→ "), note, keep_note, phone (as in a row)
 #   raw     a preformatted line (never wrapped)
 #   foot    a footnote: the full text only
 
-STATUS_MARKS = {"SURPLUS": "🔵", "OK": "🟢", "TIGHT": "🟡", "EXHAUSTED": "🔴", "BLOCKED": "🔴"}
-STATUS_WIDTH = 100             # terminal columns; continuation lines are indented under the value
+STATUS_MARKS = {"SURPLUS": "🔵", "OK": "🟢", "TIGHT": "🟡", "BLOCKED": "🔴"}
+STATUS_WIDTH = 100             # terminal columns at most; continuation lines are indented under the value
 STATUS_INDENT = "   "
 
 
 def status_block(title, verdict=None, short=None, tag=None, heading=None):
-    return {"title": title, "short": short or title, "verdict": verdict, "tag": tag, "heading": heading, "items": []}
+    return {"title": title, "short": short or title, "verdict": verdict, "tag": tag, "heading": heading, "items": [],
+            "exhausted": False}
+
+
+def status_tight(block, exhausted=False):
+    """A TIGHT block; `exhausted` (a limit or the money used up) marks it red, 'TIGHT (exhausted)', and the verdict
+    word stays TIGHT, the word the routing rules read."""
+    block["verdict"], block["exhausted"] = "TIGHT", bool(exhausted)
+
+
+def status_used_up(five, week):
+    """(why, phone) naming the subscription windows at 100%: 'the 5-hour window is used up'; None when neither is.
+    `five`, `week`: a window whose first item is its used share, or None."""
+    full = [(name, short) for name, short, w in (("the 5-hour window", "5h window", five), ("the week", "week", week))
+            if w and w[0] >= 100]
+    if not full:
+        return None
+    why = "%s %s used up" % (" and ".join(n for n, _ in full), "are" if len(full) > 1 else "is")
+    phone = " and ".join(s for _, s in full) + " used up"
+    return why, phone[0].upper() + phone[1:]
+
+
+def status_width():
+    """The width the terminal text wraps at: the terminal's own when stdout is one (at most STATUS_WIDTH), else
+    STATUS_WIDTH (hook text, pipes)."""
+    try:
+        if sys.stdout.isatty():
+            import shutil
+            return max(40, min(STATUS_WIDTH, shutil.get_terminal_size((STATUS_WIDTH, 24)).columns - 1))
+    except Exception:
+        pass
+    return STATUS_WIDTH
 
 
 def status_row(block, label, value, note=None, detail=False, keep_note=False, phone=None, phone_note=None):
@@ -25,8 +57,15 @@ def status_row(block, label, value, note=None, detail=False, keep_note=False, ph
                            "keep_note": keep_note, "phone": phone, "phone_note": phone_note})
 
 
-def status_advice(block, text, note=None, phone=None):
-    block["items"].append({"kind": "advice", "text": text, "note": note, "phone": phone})
+def status_advice(block, text, note=None, phone=None, keep_note=False):
+    block["items"].append({"kind": "advice", "text": text, "note": note, "phone": phone, "keep_note": keep_note})
+
+
+def status_note(item, brief):
+    """The note an item shows: all of it in the full text; in the brief text only a kept one, or its shorter form."""
+    if not item.get("note") or (brief and not item.get("keep_note")):
+        return None
+    return item["keep_note"] if brief and isinstance(item["keep_note"], str) else item["note"]
 
 
 def status_raw(block, text, detail=False, phone=None):
@@ -38,11 +77,16 @@ def status_foot(block, text):
 
 
 def status_heading(block, short=False):
-    """'🔵 Claude subscription — SURPLUS'; no marker and no verdict word where there is none."""
+    """'🔵 Claude subscription — SURPLUS', '🔴 … — TIGHT (exhausted)'; no marker and no verdict word where there is
+    none."""
     if block["heading"]:
         return block["heading"]
     title, verdict = block["short" if short else "title"], block["verdict"]
-    return "%s %s — %s" % (STATUS_MARKS[verdict], title, verdict) if verdict else title
+    if not verdict:
+        return title
+    if verdict == "TIGHT" and block.get("exhausted"):
+        return "🔴 %s — TIGHT (exhausted)" % title
+    return "%s %s — %s" % (STATUS_MARKS[verdict], title, verdict)
 
 
 def status_when(t):
@@ -70,8 +114,11 @@ def status_wrap(text, first, rest, width):
     return out
 
 
-def status_block_lines(block, brief=False, width=STATUS_WIDTH, prefix=""):
-    """The lines of one block in the terminal: the heading, then the items indented, the row labels aligned."""
+def status_block_lines(block, brief=False, width=-1, prefix=""):
+    """The lines of one block in the terminal: the heading, then the items indented, the row labels aligned. Width -1:
+    status_width(); None: unwrapped."""
+    if width == -1:
+        width = status_width()
     heading = status_heading(block) + (" · %s" % block["tag"] if block["tag"] else "")
     # a heading given whole (it names a path) stays on one line
     lines = status_wrap(heading, prefix, STATUS_INDENT, None if block["heading"] else width)
@@ -83,14 +130,15 @@ def status_block_lines(block, brief=False, width=STATUS_WIDTH, prefix=""):
             values = i["value"] if isinstance(i["value"], list) else [i["value"]]
             if brief and values:
                 values = [" · ".join(values)]
-            note = i["note"] if i["note"] and (not brief or i["keep_note"]) else None
+            note = status_note(i, brief)
             for n, value in enumerate(values):
                 if note and n == len(values) - 1:
                     value = "%s · %s" % (value, note)
                 label = i["label"] if n == 0 else ""
                 lines += status_wrap(value, STATUS_INDENT + label.ljust(pad), STATUS_INDENT + " " * pad, width)
         elif i["kind"] == "advice":
-            text = i["text"] + (" · %s" % i["note"] if i["note"] and not brief else "")
+            note = status_note(i, brief)
+            text = i["text"] + (" · %s" % note if note else "")
             lines += status_wrap(text, STATUS_INDENT + "→ ", STATUS_INDENT + "  ", width)
         elif i["kind"] == "raw":
             lines += [STATUS_INDENT + line for line in str(i["text"]).split("\n")]
@@ -99,9 +147,11 @@ def status_block_lines(block, brief=False, width=STATUS_WIDTH, prefix=""):
     return lines
 
 
-def status_text(blocks, brief=False, width=STATUS_WIDTH, prefix=""):
+def status_text(blocks, brief=False, width=-1, prefix=""):
     """The blocks as terminal text, a blank line between them; `brief`: what matters, for the session start and the
     hook events."""
+    if width == -1:
+        width = status_width()
     return "\n\n".join("\n".join(status_block_lines(b, brief, width, prefix)) for b in blocks if b)
 
 
@@ -150,9 +200,10 @@ def status_html(blocks, clean=None):
 
 
 def status_plain(markup):
-    """The text of status_html without its tags and escapes: what is sent when Telegram refuses the HTML."""
+    """The text of Telegram HTML without its tags and escapes: what is sent when Telegram refuses the HTML. Every tag
+    goes (a literal < is always escaped, so a '<' starts a tag), then the escapes."""
     import html
-    return html.unescape(re.sub(r"</?[bi]>", "", markup))
+    return html.unescape(re.sub(r"<[^>]*>", "", markup))
 
 
 class EventText(str):

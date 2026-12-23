@@ -170,7 +170,7 @@ def promo_block(provider, block):
         return block
     if block is None:
         block = status_block("%s subscription" % display_name(provider), short=display_name(provider))
-        status_row(block, "numbers", "no current numbers")
+        status_row(block, "limits", "not measured yet")
     for n, (text, where, phone) in enumerate(offers):
         status_row(block, "" if n else "offer", text, note=where, keep_note=True, phone=phone)
     return block

@@ -208,10 +208,12 @@ before=$(bal_count)
 sl_bal >/dev/null; sl_bal "$BB" >/dev/null
 [[ $(bal_count) -eq $before ]] && ok "the status line makes no request" || bad "the status line made a request"
 bal_age deepseek@client 10800
-bal_answers '{"sk-fake-client": {"total": "1.00", "sleep": 8}, "sk-fake-work": {"total": "110.00", "currency": "CNY"}}'
+# the server would answer after 20 s and the bound is 15 s: a fetch could not pass, while a loaded machine's slow start
+# (7 s and more seen) does; nothing is in flight afterwards, so bal_stop does not wait for the sleep
+bal_answers '{"sk-fake-client": {"total": "1.00", "sleep": 20}, "sk-fake-work": {"total": "110.00", "currency": "CNY"}}'
 t0=$(bal_ms); out=$(sl_bal); t1=$(bal_ms)
 contains "$out" "DeepSeek@client (est. .*account \$8.42, 3h ago)" "status line: an old figure says how old it is"
-[[ $((t1 - t0)) -lt 7000 ]] && ok "the status line does not wait for a slow provider ($((t1 - t0)) ms)" || bad "the status line took $((t1 - t0)) ms"
+[[ $((t1 - t0)) -lt 15000 ]] && ok "the status line does not wait for a slow provider ($((t1 - t0)) ms)" || bad "the status line took $((t1 - t0)) ms"
 [[ $(bal_count) -eq $before ]] && ok "an old figure makes the status line fetch nothing" || bad "the status line fetched an old figure"
 bal_stop
 out=$(sl_bal); contains "$out" "account \$8.42, 3h ago)" "status line: with the server stopped the cached amount still shows"

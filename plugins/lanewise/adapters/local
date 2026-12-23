@@ -65,19 +65,21 @@ LEAD_PLUGIN_TOKENS = 1500
 LEAD_ROOM_TOKENS = 16384
 # the variables a private session does not get: a name with such a part (not ..._TOKENS, nor the shell's PWD and
 # OLDPWD), a name with APIKEY, PASSWORD, PASSWD or PASSPHRASE anywhere in it (PGPASSWORD), the SSH agent's socket, the
-# OpenTelemetry exporter's headers, and a value that is a URL with a user name or a password in it (a token often
-# stands as the user name: https://<token>@host)
+# OpenTelemetry exporter's headers (OTEL_EXPORTER_OTLP_.*HEADERS: the traces', metrics' and logs' too), and a value
+# that is a URL with a user name or a password in it (a token often stands as the user name: https://<token>@host)
 KEY_PART = re.compile(r"(?:^|_)(?:KEY|TOKEN|SECRETS?|PASS|PWD|PAT|AUTH|CREDENTIALS?)(?:_|$)|APIKEY|PASSWORD|PASSWD|"
                       r"PASSPHRASE", re.I)
 KEY_KEEP = ("PWD", "OLDPWD", "ANTHROPIC_AUTH_TOKEN")
-KEY_VARS = ("SSH_AUTH_SOCK", "OTEL_EXPORTER_OTLP_HEADERS")
+KEY_VARS = re.compile(r"SSH_AUTH_SOCK|OTEL_EXPORTER_OTLP_.*HEADERS", re.I)
 URL_PASSWORD = re.compile(r"[a-z][a-z0-9+.-]*://[^/@\s]+@", re.I)
 # what a private session must not use: tools that reach the network; the plugin's Claude subagents, by their scoped and
 # their bare names (they would run on the local model anyway); and, as a second layer behind orch's own refusals, the
 # commands that start another lane, a manual task or another lead
 LEAD_DENY_TOOLS = ("WebFetch", "WebSearch")
-LEAD_DENY_COMMANDS = ("orch run claude", "orch run claude-sdk", "orch run codex", "orch run deepseek", "orch handoff",
-                      "orch launch deepseek", "codex", "claude")
+# (of the manual lane only what hands a task out: `orch handoff list|show|done` stay open)
+LEAD_DENY_COMMANDS = ("orch run claude", "orch run claude-sdk", "orch run codex", "orch run deepseek",
+                      "orch handoff new", "orch handoff offer", "orch handoff take", "orch launch deepseek", "codex",
+                      "claude")
 # the same commands with options before the provider (`orch run --task t claude …`), which a prefix rule misses: they
 # may also match a task's text that names the word, and still miss a lane's CLI called by path or inside `sh -c`
 LEAD_DENY_PROVIDERS = ("claude", "claude-sdk", "codex", "deepseek")
@@ -281,12 +283,17 @@ def left_file():
     return orch_home() / ".local-loaded.json"
 
 
-def remember_loaded(url, model_id, instance, ctx):
+def remember_loaded(url, model_id, instance, ctx, holder=None):
+    """Note the instance this process loaded. `holder` ([pid, start token]): the process that holds it now (a lead
+    session's launcher); while that one runs, no local run unloads the instance."""
     path = left_file()
     tmp = path.with_name(path.name + ".tmp")
+    note = {"url": url, "model": model_id, "instance": instance, "context": ctx, "pid": os.getpid(),
+            "at": round(time.time())}
+    if holder:
+        note["holder"] = holder
     try:
-        tmp.write_text(json.dumps({"url": url, "model": model_id, "instance": instance, "context": ctx,
-                                   "pid": os.getpid(), "at": round(time.time())}), encoding="utf-8")
+        tmp.write_text(json.dumps(note), encoding="utf-8")
         os.replace(str(tmp), str(path))
     except OSError:
         say("could not note the loaded instance in %s" % path.name)
@@ -302,9 +309,51 @@ def forget_loaded(instance):
         pass
 
 
+def hold_loaded(url, model_id, instance, ctx):
+    """A lead's launch hands the instance it loaded to the session: the note names the launcher (ORCH_LAUNCH_PID),
+    which unloads it when the session ends (--launch-release, which drops the note once it is unloaded); if the
+    launcher is killed, the first local run after it unloads it. Without a launcher to name, no note: a local run
+    meanwhile would unload the session's model."""
+    try:
+        pid = int(os.environ.get("ORCH_LAUNCH_PID") or 0)
+    except ValueError:
+        pid = 0
+    ident = S.process_identity(pid) if pid > 0 else None
+    if ident is None:
+        forget_loaded(instance)
+        return
+    try:
+        remember_loaded(url, model_id, instance, ctx, [pid, ident.token])
+    finally:
+        ident.close()
+
+
+def holder_alive(holder):
+    """Is the process a note names as its holder ([pid, start token]) still running?"""
+    if not (isinstance(holder, list) and len(holder) == 2 and isinstance(holder[0], int)) or holder[0] <= 0:
+        return False
+    ident = S.process_identity(holder[0])
+    if ident is None:
+        return False
+    try:
+        return ident.token == holder[1]
+    finally:
+        ident.close()
+
+
+def holder_alive_pid(pid):
+    """Is a process of this id running (no start time to compare: a reused id keeps a folder a while longer)?"""
+    ident = S.process_identity(pid) if pid > 0 else None
+    if ident is None:
+        return False
+    ident.close()
+    return True
+
+
 def sweep_left_loaded():
     """Unload the instance an earlier run noted and did not unload, if the model still has an instance of that id and
-    context. Called under the run lock, so that run has ended. Nothing answers there: it went with its server."""
+    context. Called under the run lock, so that run has ended; a lead session's instance is left while its launcher
+    runs. Nothing answers there: it went with its server."""
     path = left_file()
     try:
         mark = json.loads(path.read_text(encoding="utf-8"))
@@ -312,6 +361,8 @@ def sweep_left_loaded():
         return
     except (OSError, ValueError):
         mark = None
+    if isinstance(mark, dict) and holder_alive(mark.get("holder")):
+        return
     keep = False
     try:
         keep = not unload_noted(mark, "an earlier run loaded and could not unload")     # busy: the next run tries again
@@ -1187,8 +1238,8 @@ def lead_deny():
     (they would run on the local model anyway); no command that starts another lane, a manual task or another lead, for
     Bash and PowerShell, by prefix and with options before the provider (a second layer: orch refuses them itself); no
     Edit in the lead's folder (its settings, rules and config folder; an Edit rule covers all tools that write files);
-    no Read of a secrets.env (the personal folder's, the project's); and every deny rule of the project's own
-    (--setting-sources user skips the project's settings), a `/path` one made absolute."""
+    no Read of any secrets.env (and no command that names one); and every deny rule of the project's own
+    (--setting-sources user skips the project's settings), a `/path` one also made absolute."""
     deny = list(LEAD_DENY_TOOLS)
     for p in sorted((plugin_root() / "agents").glob("orch-*.md")):
         deny += ["Agent(%s:%s)" % (plugin_name(), p.stem), "Agent(%s)" % p.stem]
@@ -1196,8 +1247,12 @@ def lead_deny():
         deny += ["%s(%s:*)" % (tool, c) for c in LEAD_DENY_COMMANDS]
         deny += ["%s(%s)" % (tool, c) for c in LEAD_DENY_PATTERNS]
     deny += ["Edit(%s/**)" % folder for folder in rule_paths(lead_folder())]
+    # a secrets.env anywhere (any drive or root: a linked worktree's, a legacy state folder's), and the two known ones
+    # by their paths; a command that names one is denied by its text, best effort (a script can still read it)
+    deny += ["Read(//**/secrets.env)"]
     deny += ["Read(%s)" % path for path in rule_paths(orch_home() / "secrets.env",
                                                       project_root() / ".lanewise" / "secrets.env")]
+    deny += ["%s(*secrets.env*)" % tool for tool in LEAD_SHELL_TOOLS]
     deny += H.settings_deny(say, kinds=None)
     return list(dict.fromkeys(deny))
 
@@ -1219,62 +1274,157 @@ def lead_pinned(env, spec):
     return pinned
 
 
-def lead_settings(folder, write, pinned=None, model=None):
-    """The session's --settings file (`lead_deny`, the pinned variables, the one model it may use, orch's status line),
-    in the launch's folder. `write`: False for a check that writes nothing (the path is still given)."""
-    path = folder / "settings.json"
+def lead_settings(pinned=None, model=None):
+    """The bytes of the session's --settings file: `lead_deny`, the pinned variables, the one model it may use, orch's
+    status line."""
+    orch = plugin_root() / "bin" / "orch"
+    data = {"permissions": {"deny": lead_deny()}, "env": dict(pinned or {}),
+            "statusLine": {"type": "command",
+                           "command": '"%s" "%s" statusline' % (Path(sys.executable).as_posix(), orch.as_posix())}}
+    if model:           # the main model, the aliases' and the subagents': none but the launched one (no cloud model)
+        data["availableModels"] = [model]
+        data["availableModelsMatch"] = "exact"      # no id that extends it (<id>-cloud), where Claude Code reads this
+    return (json.dumps(data, indent=2) + "\n").encode("utf-8")
+
+
+def lead_files(settings, write):
+    """(--settings path, --append-system-prompt-file path or None): the settings bytes and the project rules (CLAUDE.md
+    and AGENTS.md, which user settings do not load; orch assembles them as ORCH_CONTEXT_FILE) in a folder of the
+    project's launches (ORCH_LEAD_DIR) named by a hash of both. Launches on other models, contexts or profiles get
+    folders of their own, so one never rewrites the files another session runs on; launches that would write the same
+    files share one. `write`: False for a check that writes nothing (the paths are still given)."""
+    import hashlib
+    source = os.environ.get("ORCH_CONTEXT_FILE")
+    rules = Path(source).read_bytes() if source and Path(source).is_file() else None
+    digest = hashlib.sha256(settings + b"\0" + (rules if rules is not None else b"-")).hexdigest()[:16]
+    folder = Path(os.environ.get("ORCH_LEAD_DIR") or lead_folder() / "launch" / "default") / digest
     if write:
-        orch = plugin_root() / "bin" / "orch"
-        data = {"permissions": {"deny": lead_deny()}, "env": dict(pinned or {}),
-                "statusLine": {"type": "command",
-                               "command": '"%s" "%s" statusline' % (Path(sys.executable).as_posix(), orch.as_posix())}}
-        if model:       # the main model, the aliases' and the subagents': none but the launched one (no cloud model)
-            data["availableModels"] = [model]
-        write_atomic(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
-    return path
+        write_atomic(folder / "settings.json", settings)
+        if rules is not None:
+            write_atomic(folder / "rules.md", rules)
+    return folder / "settings.json", (folder / "rules.md" if rules is not None else None)
+
+
+def lead_tmp(config_dir, create):
+    """The session's temporary folder, in its config folder (`tmp/<the launcher's pid>`), never the shared one. The
+    folders there of launchers that have ended are emptied first. `create`: False for a check that writes nothing."""
+    root = config_dir / "tmp"
+    holder = os.environ.get("ORCH_LAUNCH_PID") or str(os.getppid())
+    if create:
+        try:
+            entries = list(os.scandir(str(root)))
+        except OSError:
+            entries = []
+        for e in entries:
+            if e.name != holder and not (e.name.isdigit() and holder_alive_pid(int(e.name))):
+                if e.is_dir(follow_symlinks=False):
+                    shutil.rmtree(e.path, ignore_errors=True)
+                else:
+                    try:
+                        os.unlink(e.path)
+                    except OSError:
+                        pass
+        (root / holder).mkdir(parents=True, exist_ok=True)
+    return root / holder
 
 
 # what a lead's own user settings (its config folder's settings.json, which --setting-sources user loads) may not hold:
-# the managed settings' risky keys, and a list of models that would add to the one the launch allows (a `model` there,
-# which /model saves, is held to that list)
-LEAD_USER_RISKY = ("availableModels",)
+# the managed settings' risky keys, a list of models that would add to the one the launch allows (a `model` there,
+# which /model saves, is held to that list), plugins and marketplaces, and the permissions that would let the model act
+# unasked or outside the project: a mode other than asking, more folders, an allow rule of a whole tool
+LEAD_USER_RISKY = ("availableModels", "enabledPlugins", "extraKnownMarketplaces")
+LEAD_ALLOW_WHOLE = ("Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch")
+# the folders of user-level additions in a config folder: a file there is the operator's, not Claude Code's first run
+LEAD_USER_FOLDERS = ("agents", "skills", "commands")
+
+
+def whole_tool_rule(rule):
+    """Does an allow rule cover a whole tool: a bare name or a pattern of wildcards only (`Bash`, `Bash(*)`,
+    `Edit(//**)`, `WebFetch(domain:*)`), or a whole MCP server (`mcp__server`, `mcp__server__*`, `mcp__*`)?"""
+    rule = rule.strip()
+    if rule.startswith("mcp__"):
+        name = rule[len("mcp__"):]
+        return "__" not in name or name.endswith("*")
+    m = re.match(r"^([A-Za-z]+)(?:\((.*)\))?$", rule, re.S)
+    if not m or m.group(1) not in LEAD_ALLOW_WHOLE:
+        return False
+    inner = (m.group(2) or "").strip()
+    if inner.lower().startswith("domain:"):
+        inner = inner[len("domain:"):]
+    return re.fullmatch(r"[*/~.:\s]*", inner) is not None
+
+
+def lead_settings_risks(doc):
+    """The keys of a lead's user settings document it may not hold (see LEAD_USER_RISKY), as `key` or `key: value`."""
+    keys = risky_keys(doc)
+    if not isinstance(doc, dict):
+        return keys
+    keys += [k for k in LEAD_USER_RISKY if doc.get(k) not in (None, [], {}, "")]
+    perms = doc.get("permissions")
+    if perms is not None and not isinstance(perms, dict):
+        return keys + ["permissions"]
+    perms = perms or {}
+    mode = perms.get("defaultMode")
+    if mode is not None and mode not in ("default", "plan"):
+        keys.append("permissions.defaultMode")
+    if perms.get("additionalDirectories") not in (None, [], ""):
+        keys.append("permissions.additionalDirectories")
+    allow = perms.get("allow")
+    if allow is not None and not isinstance(allow, list):
+        keys.append("permissions.allow")
+    else:
+        keys += ["permissions.allow: %s" % r for r in allow or [] if not isinstance(r, str) or whole_tool_rule(r)]
+    return keys
+
+
+def folder_files(folder):
+    """Does a folder hold a file anywhere below it? A folder there that cannot be read counts as one that does."""
+    if not os.path.lexists(str(folder)):
+        return False
+    errors = []
+    for _, _, files in os.walk(str(folder), onerror=errors.append):
+        if files:
+            return True
+    return bool(errors)
+
+
+def installed_plugins(config_dir):
+    """The plugins Claude Code records as installed in a config folder (plugins/installed_plugins.json), or
+    ["unreadable"]. Its first run writes none: an empty record is no plugin."""
+    path = config_dir / "plugins" / "installed_plugins.json"
+    doc = read_document(path)
+    if doc is None:
+        return []
+    plugins = doc.get("plugins") if isinstance(doc, dict) else UNREADABLE
+    if plugins is UNREADABLE or not isinstance(plugins, (dict, list)):
+        return ["unreadable"]
+    return sorted(str(p) for p in plugins)
 
 
 def check_lead_user_settings(config_dir):
-    """The lead's config folder's user settings files hold nothing that could send a request away or change the model
-    (an `env`, `hooks`, a helper, another model), else the launch is refused (exit 75), naming the files and keys."""
+    """The lead's config folder holds nothing that could send a request away, change the model or let the model act
+    unasked: its user settings files (an `env`, `hooks`, a helper, another model, a plugin or marketplace, a permission
+    mode other than asking, more folders, an allow rule of a whole tool), user agents, skills or commands, installed
+    plugins. Else the launch is refused (exit 75), naming the files and keys."""
     found = []
     for name in ("settings.json", "settings.local.json"):
         doc = read_document(config_dir / name)
         if doc is None:
             continue
-        keys = risky_keys(doc)
-        if isinstance(doc, dict):
-            keys += [k for k in LEAD_USER_RISKY if doc.get(k) not in (None, [], "")]
+        keys = lead_settings_risks(doc)
         if keys:
             found.append("%s (%s)" % (config_dir / name, ", ".join(keys)))
+    for name in LEAD_USER_FOLDERS:
+        if folder_files(config_dir / name):
+            found.append("%s (files)" % (config_dir / name))
+    plugins = installed_plugins(config_dir)
+    if plugins:
+        found.append("%s (plugins: %s)" % (config_dir / "plugins" / "installed_plugins.json", ", ".join(plugins)))
     if found:
-        raise S.Unavailable("the lead's own user settings, which this session would load, may send requests off this "
-                            "machine or allow another model: %s. Remove those keys (the folder is the lead's, under "
-                            "~/.lanewise/lead), then launch again" % "; ".join(found))
-
-
-def lead_rules(folder, write):
-    """The project rules (CLAUDE.md and AGENTS.md, which user settings do not load) for --append-system-prompt-file:
-    orch assembles them into a temporary file (ORCH_CONTEXT_FILE), and a launch keeps a copy in its folder. → the path
-    to give, or None without rules."""
-    source = os.environ.get("ORCH_CONTEXT_FILE")
-    path = folder / "rules.md"
-    if not (source and Path(source).is_file()):
-        if write:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-        return None
-    if write:
-        write_atomic(path, Path(source).read_bytes())
-    return path
+        raise S.Unavailable("the lead's own config folder, which this session would load, may send requests off this "
+                            "machine, allow another model or let the model act unasked: %s. Remove those keys or "
+                            "files (the folder is the lead's, under ~/.lanewise/lead), then launch again"
+                            % "; ".join(found))
 
 
 def lead_ready(server, model, ctx, reserve, check_only):
@@ -1339,7 +1489,6 @@ def launch_env():
         raise S.Failed("claude CLI not found: the lead is an interactive Claude Code (or set ORCH_CLAUDE_BIN)")
     check_managed(True)
     check_lead_user_settings(lead_config_dir(False))
-    folder = Path(os.environ.get("ORCH_LEAD_DIR") or lead_folder() / "launch" / "default")
     with run_lock():                    # not while a local run loads or unloads
         sweep_left_loaded()
         server = S.backend(name, server_url(name))
@@ -1366,15 +1515,15 @@ def launch_env():
         try:                            # what the launch loaded is released, or stays noted, if anything below fails
             say("lead: %s with a context of %d%s" % (spec, loaded_ctx, " (checked, not loaded)" if check_only else ""))
             config_dir = lead_config_dir(not check_only)
-            env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir)
+            env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir,
+                            lead_tmp(config_dir, not check_only))
             env.update({"ORCH_TELEGRAM": "off", "ORCH_BALANCE": "off"})        # the plugin's own requests
-            for var in [k for k in env if k not in KEY_KEEP and (KEY_PART.search(k) or k in KEY_VARS or
+            for var in [k for k in env if k not in KEY_KEEP and (KEY_PART.search(k) or KEY_VARS.fullmatch(k) or
                                                                  URL_PASSWORD.search(env[k]))]:
                 del env[var]            # no credential of any cloud: the session's tools could read it
-            settings = lead_settings(folder, not check_only, lead_pinned(env, spec), request_model)
+            settings, rules = lead_files(lead_settings(lead_pinned(env, spec), request_model), not check_only)
             args = ["--model", request_model, "--strict-mcp-config", "--setting-sources", "user",
                     "--plugin-dir", str(plugin_root()), "--settings", str(settings)]
-            rules = lead_rules(folder, not check_only)
             if rules:
                 args += ["--append-system-prompt-file", str(rules)]
             out = {"set": {k: v for k, v in env.items() if os.environ.get(k) != v},
@@ -1384,7 +1533,7 @@ def launch_env():
             if release:
                 out["release"] = release
                 if name == "lmstudio":  # the session holds it now: --launch-release unloads it, not the next local run
-                    forget_loaded(request_model)
+                    hold_loaded(server.url, model["id"], request_model, loaded_ctx)
         except BaseException:
             if release:
                 with Shielded():

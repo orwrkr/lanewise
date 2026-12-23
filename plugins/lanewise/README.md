@@ -294,11 +294,12 @@ orch launch local --dry-run                # the checks, the command and the env
   managed settings check, no cloud model, LM Link off, none of your `ANTHROPIC_*`/`CLAUDE_*` variables and no key
   variable, Claude Code's background traffic off with a dead proxy for all but loopback, no MCP servers, no web tools,
   the `orch-*` subagents denied (they would run on the local model anyway), Telegram off. It has its own config folder
-  (`~/.lanewise/lead/local-<platform>/`; a launch is refused while its user settings there could send requests away)
-  and loads this plugin, not your other plugins, settings or project hooks; its settings file and project rules are
-  kept in `~/.lanewise/lead/launch/<project>/`, where its Edit tool (which covers every tool that writes a file) is
-  denied. The settings pin its endpoint, models and proxies above any user settings, allow no model but the launched
-  one, and deny a Read of `secrets.env`.
+  (`~/.lanewise/lead/local-<platform>/`, its temporary files in `tmp/` there; a launch is refused while that folder's
+  user settings could send requests away or let the model act unasked, or it holds plugins, user agents, skills or
+  commands) and loads this plugin, not your other plugins, settings or project hooks; its settings file and project
+  rules are kept in `~/.lanewise/lead/launch/<project>/<hash>/` (never in the shared temporary folder), where its Edit
+  tool (which covers every tool that writes a file) is denied. The settings pin its endpoint, models and proxies above
+  any user settings, allow no model but the launched one, and deny a Read of any `secrets.env`.
 - Inside it, `orch run` takes only the local lane, with every check of a `--private` run; other lanes, manual tasks
   and other leads answer `PRIVATE_LEAD` (exit 75). These refusals keep the model's own routing local; a command you
   approve can get around them. `orch status` and the status line say `… — private`.
@@ -810,7 +811,8 @@ The hooks record, for every interactive session, when it works and when it only 
 - `orch usage --daily` adds these sums for its days next to the tokens ([Daily totals](#usage-log-who-did-what-and-how-much-it-spent)).
 - A long session's transcript runs to hundreds of megabytes. What a report read from one of 1 MB or more is kept in
   `~/.lanewise/activity/transcripts/`, so the next report reads only the lines added since; a transcript that changed
-  otherwise is read again from its start.
+  otherwise is read again from its start. A private session's transcript (`orch launch local`) is never kept there,
+  nor any transcript read from inside one.
 - A session's record is removed 60 days after its last line. `ORCH_ACTIVITY=0` turns the record off.
 
 ## Telegram: what needs you, on the phone
@@ -915,9 +917,10 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/workers/deepseek-<platform>/` | isolated Claude Code config for the DeepSeek executor |
 | `~/.lanewise/workers/local-<platform>/` | isolated Claude Code config for the local lane's agent runs (a `--private` run uses one inside its run folder and removes it) |
 | `~/.lanewise/lead/local-<platform>/` | the Claude Code config folder of a local lead's sessions (`orch launch local`): their conversations and trust answers; no login, plugin or setting of yours. A private path for every other session; delete it to delete those conversations |
-| `~/.lanewise/lead/launch/<project hash>/` | a local lead's settings file (`settings.json`: denied tools and commands, the project's deny rules, the pinned variables, the one model it may use, the status line) and the project rules it is given (`rules.md`), rewritten at each `orch launch local` once its checks have passed |
+| `~/.lanewise/lead/local-<platform>/tmp/<pid>/` | a local lead's session's temporary files (Claude Code's and its tools'), one folder per launcher (`orch launch local`'s process); a launch removes those of launchers that have ended |
+| `~/.lanewise/lead/launch/<project hash>/<hash>/` | a local lead's settings file (`settings.json`: denied tools and commands, the project's deny rules, the pinned variables, the one model it may use, the status line) and the project rules it is given (`rules.md`), written at an `orch launch local` once its checks have passed; one folder per content, so launches on other models or contexts do not rewrite each other's. orch assembles the rules beside them first (`.rules-<pid>.md`, removed when the launch has read them) |
 | `~/.lanewise/lead/runs/<id>/` | the folder of an `orch run local` started from a local lead's session, `--private` or not (prompt, answer, log, tokens; an agent run's Claude Code folder while it runs): a private path for every other session, like the rest of `~/.lanewise/lead/` |
-| `~/.lanewise/.local-loaded.json` | the LM Studio instance a local run loaded (address, model, instance id, context), while it holds it: the next local run unloads it if a stop left it loaded |
+| `~/.lanewise/.local-loaded.json` | the LM Studio instance a local run or a local lead's launch loaded (address, model, instance id, context; for a lead, the launcher's process id and start), while it holds it: the next local run unloads it if a stop left it loaded, never while a lead's launcher runs |
 | `~/.lanewise/agent-sdk/` | the Claude Agent SDK for `claude-sdk`: its virtual environment (`venv/`, made by `orch agent-sdk install`) and the Claude config folder of its runs (`config/`) |
 | `<project>/.lanewise/runs/` | executor runs: prompt, role, project rules, response, log, tokens |
 | `<project>/.lanewise/secrets.env` | API keys for this project only, the same format as `~/.lanewise/secrets.env`; read by `orch` working in the project; the DeepSeek and Claude executors are denied reading it |

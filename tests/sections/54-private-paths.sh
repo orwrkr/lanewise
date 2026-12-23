@@ -180,13 +180,16 @@ guard Read "file_path=$PPN/secret/a.txt" >/dev/null; expect_rc 0 $? "a denial ex
 $PY -c 'import json
 h = json.load(open("'"$(native "$PLUGIN/hooks/hooks.json")"'", encoding="utf-8"))["hooks"]["PreToolUse"]
 g = [e for e in h if any("private-guard" in x["command"] for x in e["hooks"])]
-assert len(g) == 1 and len(h) == 2, h
-tools = set(g[0]["matcher"].split("|"))
+assert len(g) == 2 and len(h) == 3, h
+tools = [set(e["matcher"].split("|")) for e in g]
+assert not tools[0] & tools[1], tools
 assert {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "NotebookRead", "LSP", "Grep", "Glob", "Bash", "PowerShell",
-        "Monitor", "LS"} <= tools, tools
-x = g[0]["hooks"][0]
-assert x["timeout"] == 60 and x["command"].endswith("run.sh\" private-guard") and x["onFailure"] == "block", x' \
-  && ok "hooks.json: a second PreToolUse entry for the file and shell tools, 60 s, blocking on failure" || bad "hooks.json entry"
+        "Monitor", "LS"} <= tools[0] | tools[1], tools
+for e, tail in zip(g, ("run.sh\" private-guard quick", "run.sh\" private-guard")):
+    x = e["hooks"][0]
+    assert x["timeout"] == 60 and x["command"].endswith(tail) and x["onFailure"] == "block", x
+assert tools[0] == {"Read", "NotebookRead", "LSP"}, tools' \
+  && ok "hooks.json: PreToolUse entries for the reading tools (quick) and the other file and shell tools, 60 s, blocking on failure" || bad "hooks.json entry"
 
 gdeny "Read of a private file" Read "file_path=$PPN/secret/a.txt"
 gallow "Read of a public file" Read "file_path=$PPN/pub/c.txt"

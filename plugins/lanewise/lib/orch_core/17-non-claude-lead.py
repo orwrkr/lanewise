@@ -330,7 +330,6 @@ def start_lead(a):
     """Start an interactive Claude Code session whose every model request goes to another provider (the lead)."""
     import shutil
     import subprocess
-    import tempfile
     if os.environ.get("ORCH_WORKER"):
         raise SystemExit("orch: you are an executor (ORCH_WORKER=%s) — an executor does not start lead sessions"
                          % os.environ["ORCH_WORKER"])
@@ -399,11 +398,13 @@ def start_lead(a):
     env.update(secret_env)
     env.update({"ORCH_MODEL": model or "", "ORCH_PROFILE": prof.name if prof.explicit else "",
                 "ORCH_HOME": str(ORCH_HOME)})
-    tmp = tempfile.mkdtemp(prefix="orch-lead-") if private else None
+    built = None                                 # a private lead's rules, built in its folder for the adapter
     try:
         if private:
-            env.update(private_lead_files(cwd, tmp))
+            files, built = private_lead_files(cwd)
+            env.update(files)
             env["ORCH_LEAD_LABEL"] = prof.label          # the adapter pins it in the session's settings
+            env["ORCH_LAUNCH_PID"] = str(os.getpid())   # the process that holds the session (and the model it loads)
             # a dry run, or the check before a window, loads and writes nothing: the window's own launch does
             env.update({"ORCH_LAUNCH_CHECK_ONLY": "1" if a.dry_run or a.window else "", "ORCH_TIMEOUT": "600"})
         r = subprocess.run(adapter_command(adapter, head) + ["--launch-env"], env=env, stdin=subprocess.DEVNULL,
@@ -411,13 +412,14 @@ def start_lead(a):
     except (OSError, subprocess.TimeoutExpired) as ex:
         raise SystemExit("orch: %s --launch-env failed: %s" % (adapter, ex))
     finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+        if built:
+            private_lead_files_done(*built)
     spec = launch_spec(r.stdout) if r.returncode == 0 else None
     # the model a launch loaded for the session: released after the session, and also when the session never starts
     # (read before anything else can fail: the adapter has handed it over and no longer notes it)
     release = spec.get("release") if private and isinstance(spec, dict) and isinstance(spec.get("release"), dict) \
         else None
+    hung_up = []                                 # a signal ended the launcher: its terminal may be gone
     try:
         if not isinstance(spec, dict) or not isinstance(spec.get("set"), dict):
             print(redacted((r.stdout + r.stderr).decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed]))
@@ -508,6 +510,8 @@ def start_lead(a):
         try:
             if not IS_WINDOWS and not a.hold and not release:
                 os.execve(cmd[0], cmd, lead)            # the session replaces orch
+            if not IS_WINDOWS and release:
+                release_on_signal(hung_up)
             proc = subprocess.Popen(cmd, env=lead)
         except OSError as ex:
             raise SystemExit("orch: cannot start %s: %s" % (cmd[0], ex))
@@ -520,11 +524,33 @@ def start_lead(a):
         return rc
     finally:
         if release:
+            quiet = subprocess.DEVNULL if hung_up else None     # a closed terminal: nothing to print to
+            if not IS_WINDOWS:
+                import signal
+                for name in ("SIGHUP", "SIGTERM"):              # a second signal does not cut the release short
+                    signal.signal(getattr(signal, name), signal.SIG_IGN)
             try:
                 subprocess.run(adapter_command(adapter, head) + ["--launch-release"], stdin=subprocess.DEVNULL,
-                               timeout=60, env=dict(env, ORCH_LAUNCH_RELEASE=json.dumps(release)))
+                               stdout=quiet, stderr=quiet, timeout=60,
+                               env=dict(env, ORCH_LAUNCH_RELEASE=json.dumps(release)))
             except (OSError, subprocess.TimeoutExpired) as ex:
-                print("orch: could not unload the session's model: %s" % ex)
+                try:
+                    print("orch: could not unload the session's model: %s" % ex)
+                except OSError:
+                    pass
+
+
+def release_on_signal(hung_up):
+    """POSIX: SIGHUP (its terminal closed) and SIGTERM end the launcher of a session whose model it loaded through
+    SystemExit, as Ctrl+C would not, so its `finally` still unloads the model. `hung_up` (a list) gets a mark."""
+    import signal
+
+    def on_signal(signum, frame):
+        hung_up.append(signum)
+        raise SystemExit(128 + signum)
+
+    for name in ("SIGHUP", "SIGTERM"):
+        signal.signal(getattr(signal, name), on_signal)
 
 
 def launch_spec(stdout):
@@ -541,17 +567,34 @@ def launch_spec(stdout):
     return None
 
 
-def private_lead_files(cwd, tmp):
-    """A private lead's files, as the adapter's environment: the project rules (CLAUDE.md and AGENTS.md, which the
-    session's user settings do not load), assembled into the temporary folder `tmp`, and the launch's own folder in the
-    personal folder, out of the project and of the session's file-writing tools, where the adapter keeps them and its
-    settings file once every check has passed (a dry run or a refused launch writes nothing there)."""
+def private_lead_files(cwd):
+    """A private lead's files, as the adapter's environment, and what private_lead_files_done removes: the project's
+    folder of launches in the local lead's folder (`lead/launch/<project>`), out of the project and of the session's
+    file-writing tools, never in the shared temporary folder; the project rules (CLAUDE.md and AGENTS.md, which the
+    session's user settings do not load), assembled there in a file of this launch's own. The adapter keeps its copy
+    of them and the settings file in a folder below, once every check has passed (a dry run or a refused launch keeps
+    nothing there)."""
     import hashlib
-    rules = Path(tmp) / "rules.md"
-    if not build_context(cwd, [], rules):
-        rules = None
     key = hashlib.sha256(canon_path(cwd).encode("utf-8", "replace")).hexdigest()[:16]
-    return {"ORCH_LEAD_DIR": str(ORCH_HOME / "lead" / "launch" / key), "ORCH_CWD": str(cwd),
-            "ORCH_PLUGIN_ROOT": str(PLUGIN_ROOT), "ORCH_CONTEXT_FILE": str(rules) if rules else ""}
+    folder = ORCH_HOME / "lead" / "launch" / key
+    created = [p for p in (folder, folder.parent, folder.parent.parent) if not p.exists()]
+    folder.mkdir(parents=True, exist_ok=True)
+    rules = folder / (".rules-%d.md" % os.getpid())
+    built = build_context(cwd, [], rules)
+    return ({"ORCH_LEAD_DIR": str(folder), "ORCH_CWD": str(cwd), "ORCH_PLUGIN_ROOT": str(PLUGIN_ROOT),
+             "ORCH_CONTEXT_FILE": str(rules) if built else ""}, (rules, created))
+
+
+def private_lead_files_done(rules, created):
+    """Remove the launch's own rules file, and the folders private_lead_files created that are left empty."""
+    try:
+        rules.unlink()
+    except OSError:
+        pass
+    for folder in created:                      # the deepest first
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
 
 

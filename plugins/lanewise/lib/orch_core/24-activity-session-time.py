@@ -532,9 +532,13 @@ def activity_tr_read(fh, st):
 
 def activity_tr_cache(path):
     """The file that keeps what a transcript of ACTIVITY_TR_CACHE_BYTES or more gave, or None: a smaller one, an id
-    that is not a plain name, or the record switched off (ORCH_ACTIVITY=0)."""
+    that is not a plain name, or the record switched off (ORCH_ACTIVITY=0). Never for a private session's transcript
+    (orch launch local), nor for any transcript read from inside one: the kept state holds the title and the events'
+    descriptions, and nothing of a private session is written outside ~/.lanewise/lead."""
     p = Path(path)
     if not activity_enabled() or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", p.stem):
+        return None
+    if private_lead() or local_transcript(p):
         return None
     try:
         if p.stat().st_size < ACTIVITY_TR_CACHE_BYTES:

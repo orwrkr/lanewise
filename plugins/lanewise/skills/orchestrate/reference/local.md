@@ -171,8 +171,11 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
 - **Loading**: the launch loads the model with `lead_ctx` unless an instance with enough context is there, and unloads
   what it loaded when the session ends, or when the session cannot start, if it is still as the launch left it (the
   same LM Studio instance, or the Ollama model with the same context; a busy LM Studio gets it noted for the next local
-  run). Not when the launcher is killed (its window closed on Windows, say): then the model stays loaded. Ollama may unload an idle model and load it again on the next request, with the same context but
-  no new memory check. **Two leads on one model**: the second uses the instance the first loaded, and the first one's
+  run). On POSIX a launcher that gets SIGHUP (its terminal closed) or SIGTERM unloads it too. While the session runs,
+  the LM Studio instance's note (`.local-loaded.json`) names the launcher, so a local run meanwhile leaves it loaded;
+  the note goes once the instance is unloaded, and if the launcher is killed outright (SIGKILL, its window closed on
+  Windows) the first local run after it unloads the instance. Ollama may unload an idle model and load it again on
+  the next request, with the same context but no new memory check. **Two leads on one model**: the second uses the instance the first loaded, and the first one's
   end unloads it; the second's next request then makes LM Studio load it again, maybe with less context, and Ollama
   load it with the server's default. Run one lead per model, or load the model yourself first (a model the launch did
   not load is never unloaded by it).
@@ -183,30 +186,46 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   included) and `--setting-sources user` (no project settings, so the project's hooks do not run). Besides:
   - its own config folder `~/.lanewise/lead/local-<platform>/`: its conversations and trust answers, no login, plugin or
     setting of yours; the plugin comes from `--plugin-dir`. Its user settings there (`settings.json`,
-    `settings.local.json`) are checked like managed settings, `availableModels` too: a launch is refused while they hold
-    such a key, naming the file and the key;
+    `settings.local.json`) are checked like managed settings, and also for `availableModels`, `enabledPlugins`,
+    `extraKnownMarketplaces`, a `permissions.defaultMode` other than `default` or `plan`,
+    `permissions.additionalDirectories`, and an allow rule of a whole tool (`Bash`, `Bash(*)`, `PowerShell`, `Edit`,
+    `Write(//**)`, `WebFetch(domain:*)`, …) or MCP server (`mcp__server`, `mcp__server__*`); a specific allow rule
+    you approved stays. A launch is also refused while the folder holds files in `agents/`, `skills/` or `commands/`,
+    or a plugin in `plugins/installed_plugins.json` (an empty record, as a first run leaves, is fine). The refusal
+    names the file and the key;
+  - its temporary files (`CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP`, `TEMP`) in `tmp/<the launcher's pid>/` of that folder,
+    never the shared temporary folder; a launch removes the folders there of launchers that have ended;
   - its settings file (`--settings`) and the project rules (`--append-system-prompt-file`: the project's `CLAUDE.md` and
-    `AGENTS.md`, which user settings alone do not load) in `~/.lanewise/lead/launch/<project>/`, out of the project,
-    written once every check has passed (each launch rewrites them whole, through a rename). The settings deny
+    `AGENTS.md`, which user settings alone do not load; orch assembles them in that folder, not in the shared temporary
+    one) in `~/.lanewise/lead/launch/<project>/<hash of both>/`, out of the project, written once every check has
+    passed, through a rename: a launch on another model, context or profile gets another folder and never rewrites the
+    files a running session uses, and launches that would write the same files share one. The settings deny
     `WebFetch` and `WebSearch`; the `orch-*` subagents, by their scoped and bare names (`Agent(lanewise:orch-…)`,
     `Agent(orch-…)`: they would run on the local model anyway); in `Bash` and `PowerShell`, `orch run claude:*`,
-    `claude-sdk`, `codex`, `deepseek`, `orch handoff:*`, `orch launch deepseek:*`, `codex:*`, `claude:*`, and the same
+    `claude-sdk`, `codex`, `deepseek`, `orch handoff new:*`, `offer`, `take` (not `list`, `show` or `done`; `orch
+    handoff` takes no option before them), `orch launch deepseek:*`, `codex:*`, `claude:*`, and the same
     with options before the provider (`orch run * claude *`, `orch run * claude`, …, `orch launch * deepseek*`), which
     may also catch a task's text that names the word and still miss a lane's CLI called by its path or inside `sh -c`;
     `Edit` in `~/.lanewise/lead/` (these files and the config folder, by the path given and the real one; an `Edit`
-    rule covers every tool that writes a file, and a `Write` rule matches nothing); `Read` of `secrets.env` in the
-    personal folder and the project; and every deny rule of the project's own, a `/path` one made absolute at the
-    project's root (`//<root>/path`: in a `--settings` file `/path` would be read from the settings' folder). Their
+    rule covers every tool that writes a file, and a `Write` rule matches nothing); `Read` of any `secrets.env`
+    (`Read(//**/secrets.env)`, on every drive or root, and the personal folder's and the project's by their paths), and
+    `Bash(*secrets.env*)`, `PowerShell(*secrets.env*)`, judged on the command's text only (a script can still read
+    one); and every deny rule of the project's own, a `/path` one kept as it is and made absolute at the project's
+    root (`//<root>/path`: in a `--settings` file `/path` would be read from the settings' folder), by the path given
+    and by the real one (a `subst` drive, a junction, a link); a root with glob characters (`*`, `?`, `[`) in its path
+    is matched as a pattern. Their
     `env` sets again the endpoint, the token's placeholder, every model variable, the traffic switches, the proxies
     (`ALL_PROXY` empty) and `ORCH_LEAD`, `ORCH_LEAD_PRIVATE`, `ORCH_LEAD_MODEL`, which outranks a user settings' `env`;
     `availableModels` is the launched model alone, which holds `/model`, a subagent's `model:` and the alias variables
-    to it. Claude Code also lets through an id that extends an allowed one by a segment (`<id>-cloud`), so a launch on
-    Ollama warns when Ollama lists cloud models: remove those you do not need, or sign Ollama out. The status line is
+    to it. Claude Code also lets through an id that extends an allowed one by a segment (`<id>-cloud`); the settings
+    set `availableModelsMatch: "exact"`, which Claude Code may read only from managed settings, so a launch on Ollama
+    still warns when Ollama lists cloud models: remove those you do not need, or sign Ollama out. The status line is
     orch's;
   - no variable whose name is in `secrets.env` or a profile's `key`, or that has a KEY, TOKEN, SECRET, SECRETS, PASS,
     PWD, PAT, AUTH or CREDENTIALS part or APIKEY, PASSWORD, PASSWD or PASSPHRASE anywhere in it, or holds a URL with a
-    user name or a password, nor `SSH_AUTH_SOCK` or `OTEL_EXPORTER_OTLP_HEADERS` (`GITHUB_TOKEN`,
-    `AWS_SECRET_ACCESS_KEY`, `MYSQL_PWD`, `PGPASSWORD`, `GITHUB_PAT`, `NPM_AUTH`; not `PWD` or `OLDPWD`);
+    user name or a password, nor `SSH_AUTH_SOCK` or the OpenTelemetry headers (`OTEL_EXPORTER_OTLP_.*HEADERS`)
+    (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `MYSQL_PWD`, `PGPASSWORD`, `GITHUB_PAT`, `NPM_AUTH`; not `PWD` or
+    `OLDPWD`);
     `ORCH_TELEGRAM=off` and `ORCH_BALANCE=off`.
 - **Inside it** `orch run` refuses every lane but `local`, and so do `orch handoff new|offer|take` and `orch launch` of
   another provider (exit 75, `PRIVATE_LEAD`). Every `orch run local` gets all the checks of a `--private` run (LM Link
@@ -217,15 +236,18 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   private-path guard holds for this session as for any other: work on those files with `orch run local --private`.
 - **Its conversations** (transcripts, `history.jsonl`, file history) are plain files under `~/.lanewise/lead/`, and so
   are the folders of its `orch run local` runs, `--private` or not (`runs/<id>/`, an agent run's Claude Code folder
-  inside). Every other Claude Code session that loads this plugin's hooks treats that folder as a private path, list
-  or not, by its real path too; the private sessions themselves are not kept from it. The hook launcher reads each call
-  itself and lets a file tool (`Read`, `Edit`, `Write`, …) whose input does not say `lead` pass without Python, so a
-  file tool that reaches the folder through a link made outside Claude Code is not caught; commands, searches and any
-  call that names it go to the guard. Codex, manual agents, Claude Code without the plugin and other programs of the
+  inside; the sweep of runs killed with their `orch` looks there too). Every other Claude Code session that loads this
+  plugin's hooks treats that folder as a private path, list or not, by its real path too; the private sessions
+  themselves (both `ORCH_LEAD` and `ORCH_LEAD_PRIVATE=1`) are not kept from it. For the reading tools (`Read`,
+  `NotebookRead`, `LSP`, whose inputs are small) the hook launcher reads the call itself and lets one whose input says
+  neither `lead` nor `/proc/` pass without Python, so a reading tool that reaches the folder through any link or alias
+  of it made outside the guard is not caught; every other tool (`Edit`, `Write`, commands, searches) goes to the guard,
+  which also expands a command's wildcards (`l?ad`) against the files there. Codex, manual agents, Claude Code without the plugin and other programs of the
   account read it freely; delete a conversation under `local-<platform>/projects/`, or the whole folder.
 - **What it leaves outside that folder is numbers only**: its usage snapshot (`usage.jsonl`) has `private session` for
   its title and its subagents' tasks; its activity file keeps times and classes, no task description, waiting
-  command's words, note or error; a run it starts is logged with the task `private session`.
+  command's words, note or error; a run it starts is logged with the task `private session`; `orch activity` keeps no
+  reading state of its transcripts, nor of any transcript it reads from inside a private session.
 - **What the refusals are for**: they keep the model's own routing on this machine. The session is marked private by
   its environment (`ORCH_LEAD`, `ORCH_LEAD_PRIVATE`), and a command the operator approves can change that (`env -u
   ORCH_LEAD_PRIVATE … orch run claude …`) or call a program by a path the deny rules do not name: the deny rules are a
@@ -241,8 +263,13 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   refuses `orch run claude …`, `orch run --task t claude …` (Bash and PowerShell) and `Edit` of a file in
   `~/.lanewise/lead/` by its deny rules (the `Bash(…:*)`, wildcard and `//`-path forms, on Windows too); applies the
   settings file's `env` over a user settings' `env`; holds `/model <other id>` and a subagent's `model:` to
-  `availableModels` from a `--settings` file; reads a forwarded `//<root>/path` rule as the project's path; and opens
-  no connection but loopback (`netstat -ano` / `ss -tnp`, or a firewall log).
+  `availableModels` from a `--settings` file, and whether it reads `availableModelsMatch: "exact"` there (`/model
+  <id>-cloud`); reads a forwarded `//<root>/path` rule as the project's path, and `Read(//**/secrets.env)` as any
+  `secrets.env` (Windows too); denies `Bash(*secrets.env*)` and `orch handoff new` but runs `orch handoff list`;
+  writes its temporary files in `tmp/` of its config folder; leaves a fresh config folder without user agents,
+  skills, commands or installed plugins (so a second launch is not refused); runs the plugin's two guard entries
+  (`private-guard quick` for `Read`, `NotebookRead`, `LSP`); unloads the model when its terminal is closed (POSIX);
+  and opens no connection but loopback (`netstat -ano` / `ss -tnp`, or a firewall log).
 
 ## Private paths
 

@@ -133,22 +133,38 @@ def rule_path(path):
     return "/" + text if text.startswith("/") else text
 
 
-def anchored_rule(rule, root):
-    """A project's path rule with a `/path` anchor, made absolute (`//<root>/path`): forwarded in a --settings file or
-    on the command line, `/path` would be read from another folder. `//`, `~/` and relative forms are kept."""
+def anchored_rules(rule, roots):
+    """A project's path rule with a `/path` anchor → the rule as it is, and made absolute at each of `roots`
+    (`//<root>/path`): forwarded in a --settings file or on the command line, `/path` would be read from another
+    folder, and the root by the path given and by its real one (a `subst` drive, a junction, a link) reaches the same
+    files. Extra deny rules cannot loosen anything. A root's own glob characters (`*`, `?`, `[`) are matched as a
+    pattern, as Claude Code reads the rule. `//`, `~/` and relative forms are kept as they are."""
     m = re.match(r"^\s*([A-Za-z]+)\((/(?!/).*)\)\s*$", rule, re.S)
     if not m or m.group(1) not in PATH_RULE_TOOLS:
-        return rule
-    return "%s(%s%s)" % (m.group(1), rule_path(root).rstrip("/"), m.group(2))
+        return [rule]
+    return list(dict.fromkeys([rule] + ["%s(%s%s)" % (m.group(1), rule_path(root).rstrip("/"), m.group(2))
+                                        for root in roots]))
 
 
 def settings_deny(say, kinds=("Read", "Bash")):
     """The target project's permissions.deny rules of these tools (every one with `kinds=None`: a local lead's).
     `--setting-sources user` skips the project's settings, so orch forwards the deny rules the worker would otherwise
-    lose, a `/path` one made absolute (anchored_rule)."""
+    lose, a `/path` one kept and made absolute at the folder by its path given and its real one (anchored_rules)."""
     deny = []
-    d = Path(os.environ.get("ORCH_CWD") or ".").resolve()
-    for _ in range(8):
+    given = Path(os.path.abspath(os.environ.get("ORCH_CWD") or "."))
+    d = given.resolve()
+    walk = [d]
+    for _ in range(7):
+        if (d / ".git").exists() or any((d / name).exists() for name in STATE_DIR_NAMES) or d.parent == d:
+            break
+        d = d.parent
+        walk.append(d)
+    for i, d in enumerate(walk):
+        # the folder by the path given: the start, and its parents as far as they resolve to the same folders
+        alias = given
+        for _ in range(i):
+            alias = alias.parent
+        roots = [d] + ([alias] if alias != d and same_folder(alias, d) else [])
         for name in ("settings.json", "settings.local.json"):
             p = d / ".claude" / name
             try:
@@ -163,13 +179,16 @@ def settings_deny(say, kinds=("Read", "Bash")):
             if isinstance(rules, list):
                 for rule in rules:
                     if isinstance(rule, str) and rule.strip() and (kinds is None or rule.split("(", 1)[0] in kinds):
-                        deny.append(anchored_rule(rule, d))
-        if (d / ".git").exists() or any((d / name).exists() for name in STATE_DIR_NAMES):
-            break
-        if d.parent == d:
-            break
-        d = d.parent
+                        deny += anchored_rules(rule, roots[::-1])
     return list(dict.fromkeys(deny))
+
+
+def same_folder(a, b):
+    """Do the two paths name one folder (through a link, a junction or a `subst` drive)?"""
+    try:
+        return os.path.samefile(str(a), str(b))
+    except (OSError, ValueError):
+        return False
 
 
 def disallowed_tools(say):

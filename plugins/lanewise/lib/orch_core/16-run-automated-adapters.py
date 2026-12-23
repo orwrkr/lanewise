@@ -746,7 +746,8 @@ def live_run_dirs():
 
 def sweep_orphan_runs():
     """Log the runs killed together with their `orch run` (see above): the current project's, those of every project
-    with a run in the ledger in the last 14 days and those runs_live.json lists. → [(run id, cost USD)] of the runs
+    with a run in the ledger in the last 14 days, those runs_live.json lists, and the private sessions' runs in
+    ~/.lanewise/lead/runs (a neutral task in their meta.json). → [(run id, cost USD)] of the runs
     logged now. Never raises (a hook must not crash), takes the lock only for a run it is about to log, and is not
     called from the status line."""
     logged = []
@@ -756,6 +757,7 @@ def sweep_orphan_runs():
         t_now = time.time()
         here = project_dir()
         dirs = [here / state_dir_name(here), project_root(here) / state_dir_name(project_root(here))]
+        dirs.append(ORCH_HOME / "lead")         # the runs of private sessions (orch launch local): lead/runs/<id>
         dirs += live_run_dirs()
         for p in orphan_ledger_projects():
             try:

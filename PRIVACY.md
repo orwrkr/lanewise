@@ -88,15 +88,18 @@ and `orch migrate` moves it to the new name.
 - **A local lead** (`orch launch local`) is a whole interactive Claude Code session on the local server, set up as a
   `--private` agent run (the same managed settings check, environment, switches and dead proxy), so what you type, the
   project rules and the files the session reads go to that server and nowhere else. It has its own Claude Code folder
-  (`~/.lanewise/lead/local-<platform>/`, holding its conversations), loads this plugin but none of your other plugins,
-  settings, hooks or MCP servers (your project's deny rules are carried over, its hooks do not run), has no web tools,
+  (`~/.lanewise/lead/local-<platform>/`, holding its conversations and its temporary files), loads this plugin but none
+  of your other plugins, settings, hooks or MCP servers (your project's deny rules are carried over, its hooks do not
+  run; a launch is refused while that folder holds plugins, user agents, skills or commands, or settings that would let
+  the model act unasked), has no web tools,
   and gets no variable whose name is in `secrets.env` or a profile's `key`, or that has a KEY, TOKEN, SECRET, SECRETS,
   PASS, PWD, PAT, AUTH or CREDENTIALS part or APIKEY, PASSWORD, PASSWD or PASSPHRASE anywhere in it, or holds a URL with
-  a user name or a password, nor `SSH_AUTH_SOCK` or `OTEL_EXPORTER_OTLP_HEADERS`; its settings file sets the endpoint,
-  the models, the switches and the proxies again above any user settings, allows no other model, and denies a Read of
-  `secrets.env`; and the plugin sends nothing to Telegram and asks no provider for a balance from it. Inside it, `orch
-  run` starts no executor but the local one, every local run gets the checks of a `--private` one, and `orch handoff`
-  hands out no task. These refusals guard against the model's own routing, not against a command you approve: the
+  a user name or a password, nor `SSH_AUTH_SOCK` or the OpenTelemetry headers (`OTEL_EXPORTER_OTLP_.*HEADERS`); its
+  settings file sets the endpoint, the models, the switches and the proxies again above any user settings, allows no
+  other model, and denies a Read of any `secrets.env`; its settings and the project rules are kept in
+  `~/.lanewise/lead/launch/`, never in the shared temporary folder; and the plugin sends nothing to Telegram and asks
+  no provider for a balance from it. Inside it, `orch run` starts no executor but the local one, every local run gets the checks of a
+  `--private` one, and `orch handoff` hands out no task. These refusals guard against the model's own routing, not against a command you approve: the
   session is marked private by its environment, which a command can change (`env -u …`), and the deny rules on such
   commands in its settings file are a second layer, not a wall. The same limits apply as above: it is not a sandbox, so
   a command you allow can still open its own connection, and Claude Code features that need Anthropic's servers do not
@@ -105,13 +108,15 @@ and `orch migrate` moves it to the new name.
 - **The local lead's conversations are plain files** in `~/.lanewise/lead/` (transcripts, prompt history, file
   history), and so are the folders of every `orch run local` started from such a session (`~/.lanewise/lead/runs/`,
   with or without `--private`). Every other Claude Code session that loads this plugin's hooks treats that folder as a
-  private path (its tools are denied it, as for `orch private add`; a file tool reaching it through a link made outside
-  Claude Code is not caught). Codex, manual agents, Claude Code without the plugin and other programs of your account
+  private path (its tools are denied it, as for `orch private add`; a reading tool that reaches it through a link or
+  alias of it made outside the guard is not caught). Codex, manual agents, Claude Code without the plugin and other programs of your account
   read it freely. Delete a conversation with its files under `~/.lanewise/lead/local-<platform>/projects/`, or all of
   them with the folder `~/.lanewise/lead/`.
 - **Outside that folder a private session leaves numbers only**: its usage snapshot in `usage.jsonl` keeps tokens,
   models and times with `private session` for its title and its subagents' tasks; its activity file keeps times and
-  classes, no description, command words, note or error; the usage log names its runs' task `private session`.
+  classes, no description, command words, note or error; the usage log names its runs' task `private session`, also
+  when a run was killed with its `orch`; and `orch activity` keeps no reading state of its transcripts (nor of any
+  transcript read from inside it) in `~/.lanewise/activity/transcripts/`.
 - **What the servers do themselves** is theirs, under their own terms, and the plugin does not control it:
   - Ollama checks for updates, and serves cloud models through the same local address. The plugin refuses a cloud
     model, and a server it starts has `OLLAMA_NO_CLOUD=1`. For a server you run yourself, set it there.

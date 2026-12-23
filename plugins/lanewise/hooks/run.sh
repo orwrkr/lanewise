@@ -7,10 +7,11 @@
 # can be searched and neither $ORCH_HOME/private_paths.json nor $ORCH_HOME/lead (a local lead's folder, private without
 # a list) is there (most sessions have no private paths, and no Python starts; a folder that cannot be searched is not
 # "no list"), and, unlike every other hook, it fails closed: with the list present and no Python 3.8+ it prints a
-# denial instead of staying silent. With the lead's folder and no list it reads the call with shell builtins only and
-# lets a file tool (Read, Edit, Write, …) whose input does not say `lead` (in any case) pass without Python: such a call
-# can reach the folder only through a link made outside Claude Code (orch guide local). Everything else goes to Python
-# with what was read.
+# denial instead of staying silent. With the lead's folder and no list, the reading tools' entry (`private-guard quick`:
+# Read, NotebookRead, LSP, whose inputs are small) reads the call with shell builtins only and lets one whose input
+# says neither `lead` (in any case) nor `/proc/` pass without Python: such a call can reach the folder only through a
+# link or alias of it made outside the guard (orch guide local). Everything else goes to Python with what was read; the
+# other tools' entry (Edit, Write, … whose inputs can be large, a shell read of them slow) goes to Python unread.
 # The interpreter that passed the check is cached in $ORCH_HOME/.hook-python-<platform> (one line, sys.executable;
 # per platform, since WSL and Git Bash may share ORCH_HOME), so the usual run starts a single process: in Git Bash
 # `python3` is often the Microsoft Store alias, whose redirect costs ~0.2 s, and every process start is slow. The
@@ -52,24 +53,29 @@ fi
 GUARD_PIPED=""      # the guard's input, read below, is in GUARD_IN and no longer on stdin
 GUARD_IN=""
 LIST_THERE=""
+QUICK=""
 if [ "${1:-}" = private-guard ]; then
+  [ "${2:-}" = quick ] && QUICK=1
+  set -- private-guard
   # `-e` is false for "no such file" and for "cannot look": the fast exit needs a folder that can be searched
   if [ ! -d "$HOME_DIR" ]; then exit 0; fi
   if [ -e "$HOME_DIR/private_paths.json" ] || [ -L "$HOME_DIR/private_paths.json" ]; then LIST_THERE=1; fi
   # no list, and no local lead's folder (orch launch local), which is private without a list in every session but its
   # own private ones
   if [ -x "$HOME_DIR" ] && [ -z "$LIST_THERE" ]; then
-    if [ ! -e "$HOME_DIR/lead" ] || [ "${ORCH_LEAD_PRIVATE:-}" = 1 ]; then exit 0; fi
-    # only the lead's folder: a file tool whose input does not name it passes here, with no process started
-    NL='
+    # a private session (both marks, as orch's private_lead() reads them) is not kept from its own folder
+    if [ ! -e "$HOME_DIR/lead" ] || { [ "${ORCH_LEAD_PRIVATE:-}" = 1 ] && [ -n "${ORCH_LEAD:-}" ]; }; then exit 0; fi
+    # only the lead's folder: a reading tool whose input does not name it passes here, with no process started
+    if [ -n "$QUICK" ]; then
+      NL='
 '
-    [ -t 0 ] || while IFS= read -r LINE || [ -n "$LINE" ]; do GUARD_IN="$GUARD_IN$LINE$NL"; LINE=""; done
-    GUARD_PIPED=1
-    case "$GUARD_IN" in
-      *[Ll][Ee][Aa][Dd]*) ;;
-      *'"tool_name":"Read"'* | *'"tool_name":"Edit"'* | *'"tool_name":"Write"'* | *'"tool_name":"MultiEdit"'* | \
-        *'"tool_name":"NotebookEdit"'* | *'"tool_name":"NotebookRead"'* | *'"tool_name":"LSP"'*) exit 0 ;;
-    esac
+      [ -t 0 ] || while IFS= read -r LINE || [ -n "$LINE" ]; do GUARD_IN="$GUARD_IN$LINE$NL"; LINE=""; done
+      GUARD_PIPED=1
+      case "$GUARD_IN" in
+        *[Ll][Ee][Aa][Dd]* | */proc/*) ;;
+        *'"tool_name":"Read"'* | *'"tool_name":"NotebookRead"'* | *'"tool_name":"LSP"'*) exit 0 ;;
+      esac
+    fi
   fi
 fi
 guard_exec() {      # the guard on the interpreter $1, given the input read above

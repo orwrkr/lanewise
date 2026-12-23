@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.58.0
+
+- **Plan credits: a forecast past the Claude week's reset.** The credits were `SURPLUS` only in their period's last
+  week. Now the forecast asks whether a `TIGHT` Claude week is expected before they expire (the week's own pace carried
+  over the following weeks): if not, they have no use after the reset and are `SURPLUS` now, and the block, the status
+  line and Telegram say why (`no TIGHT Claude expected before Dec 27`); if so, they are kept for that week. Without a
+  week forecast the old rule holds.
+- **Runs in progress count.** Every `orch run` lists itself in `~/.lanewise/runs_live.json` while it runs; the spend
+  lines, the credits' balance and forecast, `orch spend` and the mid-run stop add the live usage of every session's
+  runs (`running  2 runs, ≈$3.10 so far`, `(1 running)` on the status line). A run whose process died counts until the
+  sweep logs it as `KILLED`, which now also covers runs listed there, and no longer shows as a running Claude executor.
+- **Never below zero.** Plan credits keep a reserve (`orch profile set claude-sdk <name> --credits-reserve 5`, default
+  $3). A run whose likely cost (the model's recent average on the key, or the new `orch run --max-usd` cap) does not fit
+  above it is refused with exit 75 `CREDITS_RESERVE`; a running one stops (`SPEND_LIMIT`) when the key's runs from all
+  sessions reach it, or at its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the
+  period's end instead of an estimated amount left. With under 15% left, or runs spending on an old Console figure,
+  the status line, `orch status` and Telegram ask for a fresh one (`Console figure?`).
+- **Both expiring: the pace.** The `Both would expire unused` block adds the pace that uses both, in parallel Claude
+  tasks from the recent burn of a task, says when the last two hours fell `behind` it (a `💡` event too), and, when
+  more tasks would be needed than run at once (`claude` profile `--opt parallel=N`, default 4) and the week weighs more,
+  advises to stop drawing the plan credits, their reserve kept.
+- **Reminders before the week ends.** 12 and 4 hours before the Claude week ends (its reset or a planned free reset)
+  with 5% or more unused, the subscription block, the status line (`⏳ ≈19% of the week unused by 22:00`), a `💡` hook
+  event and Telegram say so, with the parallel tasks that would use it.
+- **A planned free reset.** `orch promo reset claude --plan "2026-12-25 09:30"` records when you will use a promotion's
+  free reset (`--unplan` or `--used` clear it); until then the forecast treats it as the week's end (`week end  the
+  week ends at the planned reset Fri 09:30`, `↺ free reset planned` on the status line).
+
 ## 0.57.0
 
 - **A readable status.** `orch status`, the session start, the hook events and the Telegram status were long run-on

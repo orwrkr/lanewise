@@ -58,7 +58,8 @@ steps wait on it), the **files** it changes, **dependencies**. With ≥ 3 subtas
    with a key): what stays unused at a reset is lost, a balance is money. A subscription that is `TIGHT` or `low` goes
    after them. **Plan credits** (`Claude plan credits` in `orch status`; slots `claude-sdk/*`) are used only while
    Claude is `TIGHT` — then first for Claude work — or while they say `SURPLUS` (they would expire unused); else skip
-   them; `Both would expire unused` in `orch status` — spend the side it names first. `prefer for:` and required
+   them; `Both would expire unused` in `orch status` — spend the side it names first, at the pace it names (or stop
+   drawing the credits when it says so). `prefer for:` and required
    cross-review outrank this order. Then the **cheapest slot that can handle the difficulty**; on a tie — the pool
    less loaded in this session.
 4. Effort — the minimum sufficient: 1 → low, 2 → low/medium, 3 → medium/high, 4 → high, 5 → xhigh/max or the main
@@ -103,7 +104,8 @@ the project rules (CLAUDE.md, AGENTS.md) itself — put only the task in the pro
    `log.txt`. On timeout or a spend limit `orch` stops the executor's whole process tree.
 6. Exit 75: limit/balance/capacity — take the fallback; `orch quota` records the block (a profile has its own key,
    `deepseek@work`) — go straight to the fallback. `SPEND_LIMIT` — the scope hit its USD cap (`orch spend`,
-   `orch guide spend`): route to a lane that doesn't bill that key. `SESSION_BUDGET` — the account's session budget
+   `orch guide spend`): route to a lane that doesn't bill that key; `CREDITS_RESERVE` likewise (plan credits at their
+   reserve). `SESSION_BUDGET` — the account's session budget
    or no fresh balance: take the fallback, don't work around it. `PROFILE_OFF` / `PROFILE_DENIED` — the profile
    doesn't allow it: pick an allowed slot, don't work around it.
 7. **Always verify** the result (diff, tests, build), then cross-review if the code is significant.

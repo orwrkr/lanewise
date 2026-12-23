@@ -26,7 +26,10 @@ quietly crowd out the product, and this rule keeps it in view.
   Claude would be TIGHT before they expire, not by today's pace alone: if the next Claude week covers the work, the
   credits have no use after its reset and count as SURPLUS now. Keep a reserve (a profile setting): below it no new
   run starts on the credits and running ones stop, as at a spend cap; a run whose likely cost does not fit above it is
-  refused; near the end orch asks the operator for a fresh Console figure.
+  refused; near the end orch asks the operator for a fresh Console figure. When both the Claude week and the credits
+  would expire, name the pace that uses both (parallel tasks) and whether it falls behind, stop drawing the credits
+  when both cannot be used, remind 12 and 4 hours before the week ends, and let a planned use of a promotion's free
+  reset (`orch promo reset claude --plan`) end the week for the forecast. In progress as 0.58.0.
 
 ## Parked
 

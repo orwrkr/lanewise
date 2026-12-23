@@ -197,9 +197,25 @@ used for Claude Code: `orch` refuses it for a `claude` profile, for `orch run cl
 `orch status` forecasts the credits at this period's pace: what is left, until when, and what would expire. The pace
 is counted from the first use in the period (the first recorded run, or the time of the Console's figure, whichever is
 earlier; at least one day), not from the period's start: credits are often first used mid-period and in bursts.
-`SURPLUS` (credits would expire unused within the period's last week) sends Claude work to them; otherwise they are
-kept for a week when the Claude subscription is `TIGHT`, and the `TIGHT` advice then names them first. The status line
-shows the same state next to the key's spend, the Telegram status the same block as `orch status`.
+The forecast looks past the Claude week's next reset: when no `TIGHT` Claude week is expected before the credits expire
+(the week's own pace, carried over the following weeks), they are `SURPLUS` now and Claude work goes to them (`why  no
+TIGHT Claude expected before Dec 27`); when one is, they are kept for it and the block says from when. Without a week
+forecast (no status line, a short history, Claude on a key) the old rule holds: `SURPLUS` only within the period's last
+week. The status line shows the same state next to the key's spend, the Telegram status the same block as `orch status`.
+
+Runs in progress count: every `orch run` lists itself in `~/.lanewise/runs_live.json` while it runs, so the spend
+lines, the credits' balance and the forecast of every session add what its `usage_live.json` reports (`running  2 runs,
+≈$3.10 so far, counted above`). A run whose process died is counted until the sweep logs it as `KILLED`, and is no
+longer counted as a running Claude executor.
+
+The credits never go below zero: a **reserve** (default $3, `--credits-reserve 5` on the profile) stays untouched. A
+run that would not fit above it is refused (exit 75 `CREDITS_RESERVE`): its likely cost is the average of the model's
+last ten runs on the key in 30 days, or the cap `orch run --max-usd 2` gives it. A run in progress stops (exit 75
+`SPEND_LIMIT`) when the runs on the key, from every session, bring the credits down to the reserve, or when it reaches
+its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the period's end
+(`left  none: blocked until Dec 27`) instead of an estimate. With under 15% left, or runs spending on an old or missing
+Console figure, the status line, `orch status` and Telegram ask for a fresh one (`Console figure?`). The provider's
+"credit balance is too low" stays the last line of defence.
 
 Anthropic offers no balance API for an ordinary key, and the credits are also spent outside `orch` (the Console's
 Workbench, other programs on the same key), while the forecast only sees `orch`'s own finished runs. So type in what
@@ -418,7 +434,11 @@ count while the run lasts; a run from a session Lanewise has not seen creates no
 `claude` profile: `--opt reserve=25` (keep more for other
 sessions), `week_reserve=15`, `surplus=50`, or `surplus=off` to switch the mode off; `week_surplus=20` (default) — the
 status line of the Claude subscription says when that much of the week would expire unused at its reset, and when the
-plan credits would expire too, `orch status` names the one with more to lose, to spend first (`orch guide budget`).
+plan credits would expire too, `orch status` names the one with more to lose, to spend first, and the pace that uses
+both: `pace needed  ≈3 parallel Claude tasks` from the recent burn of a task, `behind` when the last two hours fell
+short, and, when more would be needed than run at once (`--opt parallel=4`, default 4), to stop drawing the credits.
+12 and 4 hours before the week ends (its reset or a planned free reset) with 5% or more still unused, the status line,
+`orch status`, a hook event and Telegram remind you, with the pace needed (`orch guide budget`).
 Lanewise also watches the orchestrator's own limits: before a five-hour window would run out at its reset, or a
 week, spend limit or balance would run out within two hours or with under 5% left, the hooks ask one question in
 each session — pause this session until the reset, continue and ask again later (after an hour or ten points of
@@ -437,6 +457,7 @@ record it yourself; the forecast, the modes and the limit watch then reckon with
 ```bash
 orch promo add claude --factor 0.5 --from 2026-12-21T11:00-08:00 --until 2027-01-03T16:00-08:00   # usage counts half
 orch promo reset claude --by 2026-12-24T23:59-08:00                                               # one free limit reset
+orch promo reset claude --plan "2026-12-25 09:30"                                                 # when you will use it
 orch promo                                                                                        # what is recorded
 orch promo remove claude --index 1                                                                # drop a window
 ```
@@ -446,7 +467,9 @@ claude.ai Settings > Usage` in its `offer` rows, the Telegram status `🎁 usage
 reset until Dec 25 10:59`, and the status line `×0.5 · ↺ free reset by Fri`. You use the reset,
 in claude.ai; Lanewise reminds you 24 and 3 hours before it expires, names it in the pause question, and marks it used
 when it sees the week drop by 10 points or more with its reset time unchanged (or `orch promo reset claude --used`).
-Codex offers work the same way (`orch promo add codex …`) — `orch guide budget`.
+A planned use (`--plan`, cleared by `--unplan` or `--used`) ends the week for the forecast until then: `week end  the
+week ends at the planned reset Fri 09:30`, and what would expire, the plan credits' forecast and the reminders count
+to it. Codex offers work the same way (`orch promo add codex …`) — `orch guide budget`.
 
 A project whose Claude or Codex profile has an API `key` is API-billed instead: no subscription block, no mode, and the
 session doesn't write its numbers into the shared snapshot.
@@ -597,6 +620,7 @@ Project rules are private requirements for the orchestrator, independent of prof
 | `small`, `medium`, `max_ctx`, `max_output`, `ram_reserve_gb`, `ollama_url`, `lmstudio_url`, `ollama_models`, `rules` | `local` only, set with `--opt`: the two models (`ollama:<id>` or `lmstudio:<id>`), context and answer limits, RAM left free, loopback server addresses, the Ollama model folder, whether the project rules are sent. See `orch guide local` | `orch` |
 | `agent_ctx`, `agent_tools`, `agent_full_prompt`, `agent_turn_timeout` | `local` agent runs, set with `--opt`: the context the model gets (default 32768, at least 8192), a comma list narrowing the mode's tools, `yes` for Claude Code's full prompt instead of `--bare`, and seconds per request (default 900, 300–1800) | `orch` |
 | `credits`, `cycle_day` | `claude-sdk`: a Claude plan's monthly API credits in USD and the day of the month they renew (at 00:00 UTC); the spend counter follows that period, and the key is refused for Claude Code | `orch` |
+| `credits_reserve` | `claude-sdk` with `credits`: USD left untouched (default 3); a run that would not fit above it is refused, a running one stops at it (`CREDITS_RESERVE`, `SPEND_LIMIT`, exit 75) | `orch` |
 | `off` (instead of a profile) | the executor is not started: `orch run` / `orch handoff new` → `PROFILE_OFF`, exit 75 (`--force` doesn't help) | `orch` |
 | `models` | allowed models, the first one is the default; for Antigravity, model keys (`gemini-4-argon`) | `orch` |
 | `max_effort` | effort ceiling: anything higher is lowered, with a note in the report | `orch` |
@@ -833,8 +857,9 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/activity/sleep.json` | the computer's sleep spans `orch activity` read from the system log (their start and end only), kept 60 days so they outlive the log's rotation |
 | `~/.lanewise/activity/transcripts/<session>.json` | what `orch activity` read from a session transcript of 1 MB or more, so the next report reads only the lines added since: the same kinds of events, the session's title and working folder, the bytes where the reading stopped; never a command; removed 60 days after its last update |
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
+| `~/.lanewise/runs_live.json` | the `orch run` runs in progress on this machine, from every session: run ID, run folder, provider, label, model, project, session and start; a run leaves it when it ends, so spend lines count the cost its `usage_live.json` reports |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
-| `~/.lanewise/promotions.json` | the limit promotions you recorded (`orch promo`): windows in which usage counts at a factor, free limit resets with their deadline, when one was used and which reminders were given; local only, nothing is fetched or sent for it |
+| `~/.lanewise/promotions.json` | the limit promotions you recorded (`orch promo`): windows in which usage counts at a factor, free limit resets with their deadline, when you plan to use one, when one was used and which reminders were given; local only, nothing is fetched or sent for it |
 | `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`); and, for a Claude plan's API credits, the figure you typed in from the Console (`orch balance SCOPE --set`) |
 | `~/.lanewise/telegram.json` | Telegram settings per project (`orch telegram`): on/off, the variable name holding the bot token or the channel plugin's folder (`key` / `channel_dir`), chat, label, digest size, and the `waiting` and `status` modes |
 | `~/.lanewise/telegram_state.json` | the Telegram outbox: messages the hooks queued until the detached sender sends them, the last send result and error per project, and the pinned status message's ID |

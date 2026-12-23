@@ -24,8 +24,10 @@ def status_block(title, verdict=None, short=None, tag=None, heading=None):
 
 def status_tight(block, exhausted=False):
     """A TIGHT block; `exhausted` (a limit or the money used up) marks it red, 'TIGHT (exhausted)', and the verdict
-    word stays TIGHT, the word the routing rules read."""
-    block["verdict"], block["exhausted"] = "TIGHT", bool(exhausted)
+    word stays TIGHT, the word the routing rules read. A word instead of True names the state: 'blocked' →
+    'TIGHT (blocked)'."""
+    block["verdict"] = "TIGHT"
+    block["exhausted"] = exhausted if isinstance(exhausted, str) and exhausted else bool(exhausted)
 
 
 def status_used_up(five, week):
@@ -77,15 +79,16 @@ def status_foot(block, text):
 
 
 def status_heading(block, short=False):
-    """'🔵 Claude subscription — SURPLUS', '🔴 … — TIGHT (exhausted)'; no marker and no verdict word where there is
-    none."""
+    """'🔵 Claude subscription — SURPLUS', '🔴 … — TIGHT (exhausted)' (or '(blocked)'); no marker and no verdict word
+    where there is none."""
     if block["heading"]:
         return block["heading"]
     title, verdict = block["short" if short else "title"], block["verdict"]
     if not verdict:
         return title
     if verdict == "TIGHT" and block.get("exhausted"):
-        return "🔴 %s — TIGHT (exhausted)" % title
+        word = block["exhausted"] if isinstance(block["exhausted"], str) else "exhausted"
+        return "🔴 %s — TIGHT (%s)" % (title, word)
     return "%s %s — %s" % (STATUS_MARKS[verdict], title, verdict)
 
 

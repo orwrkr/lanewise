@@ -518,6 +518,24 @@ def current_spend(scope, where, records=None):
     return _spend_from(config, scope, where, records, counter_start(config, scope, where))
 
 
+def live_spend(scope, where, exclude=None, config=None):
+    """(USD, runs, of them running) of `scope`'s runs in progress that its counter in `where` counts (runs_live.json,
+    every session): what they have spent so far, before the ledger hears of it. A run whose process is gone but which
+    is not logged yet still counts its spend, not as running. `exclude`: a run id left out (the caller's own run)."""
+    config = load_spend_limits()[0] if config is None else config
+    key = counter_key(config, scope, spend_where(where))[0]
+    usd, n, running = 0.0, 0, 0
+    for rid, entry, state, _, cost in live_runs():
+        if rid == exclude or entry.get("label") != scope:
+            continue
+        if counter_key(config, scope, str(entry.get("project") or ""))[0] != key:
+            continue
+        usd += cost
+        n += 1
+        running += state == "running"
+    return usd, n, running
+
+
 def spend_since(scope, where, since, records=None):
     """Dollars of `scope`'s runs and lead sessions recorded at or after `since`, whatever the counter's own start: what
     orch itself spent after a figure the user read off the provider's Console."""
@@ -674,15 +692,21 @@ def _spend_warn(scope, spent, eff, kind, config=None, where=None):
         scope_name(scope), spent, limit, counter_cover(config, scope, where), spent / limit * 100, kind, mode)
 
 
-def spend_start(scope, where):
-    """Pre-start check of an executor run. → (allowed, line). Refuses at the limit under stop/evaluate; --force
-    does not bypass it; a broken limits file refuses (fail-closed, like profiles)."""
+def spend_start(scope, where, likely=None):
+    """Pre-start check of an executor run. → (allowed, line). Refuses at the limit under stop/evaluate, counting the
+    runs in progress of every session; plan credits also at their reserve, or when the run's likely cost
+    ((USD, basis) or None) does not fit above it (credits_start). --force does not bypass it; a broken limits file
+    refuses (fail-closed, like profiles)."""
     config, err = load_spend_limits()
     if err:
         return False, ("SPEND_LIMIT %s — %s; fix or remove it, then retry" % (scope_name(scope), err))
     ensure_baseline(scope, where)
+    if scope_credits(scope)[0] is not None:
+        refusal = credits_start(scope, where, likely)
+        if refusal:
+            return False, refusal
     eff = resolve_spend(config, scope, where)
-    spent = current_spend(scope, where)
+    spent = current_spend(scope, where) + live_spend(scope, where, config=config)[0]
     limit = _limit_number(eff)
     if limit is None:
         return True, None

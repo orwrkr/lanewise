@@ -286,7 +286,8 @@ def cmd_profile(a):
                                    ("base_url", a.base_url), ("fallback", a.fallback),
                                    ("session_soft", a.session_soft), ("session_hard", a.session_hard),
                                    ("balance_floor", a.balance_floor), ("credits", a.credits),
-                                   ("cycle_day", a.cycle_day)) if v is not None}
+                                   ("cycle_day", a.cycle_day), ("credits_reserve", a.credits_reserve))
+                 if v is not None}
         for opt in a.opt or []:
             f, sep, v = opt.partition("=")
             if not sep:
@@ -316,6 +317,8 @@ def cmd_profile(a):
             raise SystemExit("orch: session-soft must be below session-hard")
         if prof.get("cycle_day") is not None and prof.get("credits") is None:
             raise SystemExit("orch: --cycle-day belongs to plan credits: give --credits too")
+        if prof.get("credits_reserve") is not None and prof.get("credits") is None:
+            raise SystemExit("orch: --credits-reserve belongs to plan credits: give --credits too")
         if a.default:
             sec["default"] = name
         conflicts = [c for c in credit_key_conflicts(data) if c not in known_conflicts]

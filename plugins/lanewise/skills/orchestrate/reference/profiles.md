@@ -18,6 +18,8 @@ repository). Effective ones — `orch status` / `orch profile show`; all of them
 | "don't offer Antigravity in this project" | `orch profile use antigravity off` |
 | "no Claude in this project" (no orch-* subagents, no `orch run claude`) | `orch profile use claude off` |
 | "keep a quarter of the Claude window for my other sessions" | `orch profile set claude main --opt reserve=25` and `orch profile use claude main --default` |
+| "never let the plan credits drop under $5" | `orch profile set claude-sdk credits --credits-reserve 5` |
+| "I run at most 3 Claude tasks at once" | `orch profile set claude main --opt parallel=3` (the pace that uses both the week and the plan credits) |
 | "Claude executor on the second account" | `orch profile set claude alt --home ~/.claude-alt`; the operator logs in there once (`CLAUDE_CONFIG_DIR=… claude`) |
 | "add a DeepSeek profile work: key DEEPSEEK_API_KEY_WORK, flash only, no writing, tests and review only" | `orch profile set deepseek work --key DEEPSEEK_API_KEY_WORK --models deepseek-flash --write no --use-for tests,review` |
 | "a second Codex account" | `orch profile set codex alt --home ~/.codex-alt`; the operator runs the login command from the output (`CODEX_HOME=… codex login`) themselves — login is interactive |
@@ -44,6 +46,8 @@ These private operator requirements survive profile fallback; profile `rules` be
   key belongs to a `claude-sdk` profile with `credits` (the monthly amount) and `cycle_day` (the day of the month the
   credits renew, at 00:00 UTC, which the Console shows in your time zone as their expiry; without it, the calendar month). `orch` refuses that key for a `claude` profile, for `orch run claude` and
   as the session's `apiKeyHelper`. A key with purchased credits is an ordinary `claude` key profile.
+  `--credits-reserve 5` sets the dollars they keep untouched (default 3): no run starts that would not fit above them,
+  a running one stops at them.
 - `orch profile use claude <profile>` with a key profile also writes Claude Code's `apiKeyHelper` into the project's
   `.claude/settings.local.json` (git-excluded), so the session and its subagents bill to that key; `--default`
   writes it to the user settings. It takes effect after a restart (`/status` shows the active credential).

@@ -98,6 +98,9 @@ def build_parser():
     r.add_argument("--task", help="short title for the usage log (default: first line of the prompt)")
     r.add_argument("--handoff", metavar="ID", help="the reclaimed pooled task this run executes (marked finished on OK)")
     r.add_argument("--force", action="store_true", help="ignore availability block")
+    r.add_argument("--max-usd", metavar="USD",
+                   help="stop the run when its own cost reaches this (API rates); on plan credits it is also the "
+                        "likely cost that must fit above their reserve")
     r.add_argument("--input", action="append", metavar="PATH",
                    help="local: a file whose text goes with the prompt of a single request (repeatable; a glob; "
                         "relative to --cd)")
@@ -170,13 +173,18 @@ def build_parser():
     xg = x.add_mutually_exclusive_group()
     xg.add_argument("--all", action="store_true", help="every window of the provider")
     xg.add_argument("--index", type=int, metavar="N", help="the window orch promo list numbers N")
-    x = ps.add_parser("reset", help="a free limit reset the operator may use: record it, mark it used, drop it")
+    x = ps.add_parser("reset", help="a free limit reset the operator may use: record it, plan its use, mark it used, "
+                                    "drop it")
     x.add_argument("provider", help="claude | codex")
-    x.add_argument("--by", metavar="WHEN", help="its deadline; with --used or --remove: which one. " + when)
+    x.add_argument("--by", metavar="WHEN", help="its deadline; with --used, --plan, --unplan or --remove: which one. "
+                                                + when)
     x.add_argument("--note", metavar="TEXT")
     xg = x.add_mutually_exclusive_group()
     xg.add_argument("--used", action="store_true", help="it was used (seen by itself when the week's share falls)")
     xg.add_argument("--remove", action="store_true", help="drop it")
+    xg.add_argument("--plan", metavar="WHEN", help="when you mean to use it: until then the forecast ends the week "
+                                                   "there (" + when + ")")
+    xg.add_argument("--unplan", action="store_true", help="no longer planned: the week ends at its natural reset")
     x.add_argument("--at", metavar="WHEN", help="with --used: when: HH:MM (a later time means yesterday) or an ISO time")
 
     x = sub.add_parser("statusline", help="Claude Code statusLine command: records rate_limits, prints a short line")
@@ -301,6 +309,8 @@ def build_parser():
     x.add_argument("--cycle-day", help="claude-sdk: day of the month the plan credits renew, at 00:00 UTC (the Console "
                                        "shows that moment in your time zone as their expiry: 03:00 on the 27th in "
                                        "GMT+3, 16:00 on the 26th in GMT-8, are both day 27)")
+    x.add_argument("--credits-reserve", help="claude-sdk: USD of the plan credits no run may spend (default %g): no run "
+                                             "starts below it and running ones stop at it" % CREDITS_RESERVE_DEFAULT)
     x.add_argument("--opt", action="append", metavar="FIELD=VALUE", help="adapter-specific field (# orch-profile-env)")
     x.add_argument("--default", action="store_true", help="also make it the provider default")
     x = fs.add_parser("rm", help="delete a profile")

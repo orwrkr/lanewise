@@ -83,6 +83,26 @@ lost, and `orch status` (so the session start and the Telegram status too) adds 
 or `→ spend the plan credits first: give Claude work to orch run claude-sdk (it does not use the week)`. Follow it.
 A `💡` event says the same when it appears or changes side.
 
+**The pace that uses both.** With the burn of a task known, the block adds what it takes to use both:
+
+```
+   pace needed    ≈3 parallel Claude tasks: ≈2 on the subscription until Fri 12:00, ≈1 on the plan credits until Mon 00:00 · a task ≈$2.00/h at API rates, the last 7 days
+   behind         the last 2 h: the week 0.7%/h of ≈0.9%/h needed; the credits $0.00/h of ≈$0.39/h needed
+```
+
+A task's burn is the cost per hour of the `claude` and `claude-sdk` runs of the last 7 days (at least an hour of them),
+in week points through the value of a point; without it there are no pace rows. The week needs its unused share by its
+end, the credits what would expire less their reserve by the period's end. `behind` (the last two hours' rise of the
+week and spend of the credits under what is needed) is also a `💡` event. When more tasks would be needed than run at
+once (the `claude` profile's `--opt parallel=N`, default 4), both cannot be used: the row says `at most 4 at once`, and
+when the week is the bigger loss the advice is `→ stop drawing the plan credits (their reserve stays): give the
+remaining Claude work to Claude subagents, not to orch run claude-sdk`. Follow it; `orch` does not enforce it.
+
+**Before the week ends.** 12 and 4 hours before the week ends (its reset, or a planned free reset), with 5% or more of
+it unused beyond the week reserve at the current pace, the subscription block's `expiring` row, the status line (`⏳ ≈19%
+of the week unused by 22:00`), Telegram and a `💡` hook event (once per mark) say so, with the pace that would use it:
+`≈19% of the week would expire unused at the reset 22:00 (in 10h): ≈5 more parallel Claude tasks would use it`.
+
 - **The week's loss** is its unused share × the **value of a week point**: the Claude subscription's use at API rates,
   as `orch usage --daily` estimates it (API-key use left out), divided by the week points consumed over the same days,
   counted as work (a promotion's factor taken out). The days are the last 7 (from the first whole day of the samples,
@@ -155,7 +175,10 @@ reports one, record it, with the announcement's own time zone, and show them the
   (`codex` too; a promotion covers all of a subscription's models). `orch promo` lists what is recorded, `orch promo
   remove claude --index N` drops a window. Keep an ended window for a week: the pace still looks back on its days.
 - `orch promo reset claude --by 2026-12-24T23:59-08:00` for each free reset; `--used [--at WHEN]` marks it used,
-  `--remove` drops it.
+  `--remove` drops it. `--plan "2026-12-25 09:30"` records when the operator means to use it (`--unplan` clears it,
+  `--used` too): until then the forecast treats that moment as the week's end (the projection, what would expire, the
+  plan credits' forecast, the reminders), the block adds `week end  the week ends at the planned reset Fri 09:30`, the
+  status line `↺ free reset planned Fri 09:30`.
 
 **The factor in the forecast.** A rise measured while usage counted half is twice the work, and the time ahead counts
 at the factor it will have: the pace before the offer is not projected into it at the full rate, nor the halved one
@@ -256,18 +279,33 @@ from the first use in the period (the earlier of the first recorded run and the 
 period's start; at least one day), not from the period's start. The period runs from 00:00 UTC on the profile's cycle day to the same moment a month later, shown in local
 time. Credits spent outside `orch` are invisible to it: `orch balance claude-sdk@credits --set 92.77 [--at 00:39]`
 types in the Console's figure, and the block then reads `left   $91.02 of $100 …` with a row `console   $92.77 at
-00:39; left is that less orch's runs since`. The states:
+00:39; left is that less orch's runs since`. Runs in progress count too (`running  2 runs, ≈$3.10 so far, counted
+above`): each `orch run` lists itself in `~/.lanewise/runs_live.json`, priced from its `usage_live.json`, from every
+session; a dead one counts until the sweep logs it. The states:
 
-- `SURPLUS` — within the period's last 7 days, at least $1 would expire: spend them now, Claude work first
-  (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions and other keys — unless the Claude week
-  would expire too and is the bigger loss (The week that would expire).
-- `TIGHT` — at this pace they run out before the period ends: use them only while Claude is `TIGHT`.
-- neither (`keep them for a TIGHT Claude week`) — use them only while Claude is `TIGHT`; then they come before Codex
-  and DeepSeek, and the Claude `TIGHT` advice names them.
-- `🔴 … — TIGHT (exhausted)`, `used up` / `blocked` — nothing until the next period.
+- `SURPLUS` — no `TIGHT` Claude week is expected before the credits expire, and at least $1 above the reserve would
+  expire: spend them now, Claude work first (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions
+  and other keys — unless the Claude week would expire too and is the bigger loss (The week that would expire). The
+  `why` row says `no TIGHT Claude expected before Dec 27`. The week's forecast carries its own pace over the weeks
+  after its reset (a planned free reset included); without one (no status line, a short history, Claude on a key) only
+  the period's last 7 days are `SURPLUS`.
+- `TIGHT` — at this pace they come down to the reserve before the period ends: use them only while Claude is `TIGHT`.
+- neither (`keep them for the TIGHT Claude week expected from …`) — use them only while Claude is `TIGHT`; then they
+  come before Codex and DeepSeek, and the Claude `TIGHT` advice names them.
+- `🔴 … — TIGHT (exhausted)` (`at the reserve`, `used up`) / `🔴 … — TIGHT (blocked)` — nothing until the next
+  period; the `left` row says `none: blocked until Dec 27`, never an estimate.
 - At 80% of the limit (the credits, or a lower spend limit) the block adds `→ <scope> is at 85% of its limit: orch
   spend`; its verdict stays the forecast's. A scope whose forecast cannot be computed still shows its spend, without a
   verdict, and a credits profile that stands in for another says so (`fallback   for … (at its limit)`).
+
+**Never below zero.** The profile's `credits_reserve` (default $3; `orch profile set claude-sdk <name>
+--credits-reserve 5`) stays untouched. `orch run` refuses a run whose likely cost does not fit above it (exit 75
+`CREDITS_RESERVE`): the average of the model's last 10 runs on the key in 30 days, or the run's own cap `--max-usd`. A
+run in progress stops (exit 75 `SPEND_LIMIT`) when the runs on the key from every session reach the reserve, or at its
+`--max-usd`. With under 15% left and a Console figure over an hour old (or none), or runs spending on one over six
+hours old, the block, the status line (`Console figure?`) and Telegram ask for a fresh one: `→ read the Console's
+figure and type it in: orch balance claude-sdk@credits --set AMOUNT`. Ask the operator for it. The provider's "credit
+balance is too low" remains the last line of defence.
 
 ## Codex subscription limits
 

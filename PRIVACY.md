@@ -9,7 +9,8 @@ account, no server, no telemetry and no analytics, and nothing about you or your
   runs the Telegram channel, and nothing else of that process; it is neither stored nor sent.
 - `~/.lanewise/`: your settings, executor profiles, API keys (`secrets.env`), spend limits, balances (the providers' figures and any you type in, such as a Claude plan's API credits as the Console shows them), each
   session's answer to the limit-watch question (`watch.json`), the limit promotions you record with `orch promo`
-  (`promotions.json`: factors, dates, your notes; no request is made for them), the usage log (which model did what, and how many
+  (`promotions.json`: factors, dates, your notes; no request is made for them), the runs in progress (`runs_live.json`:
+  run ID, folder, provider, model, project and start, removed as each run ends), the usage log (which model did what, and how many
   tokens it spent), the daily totals: per day, project, provider, model and account the tokens and the estimated
   cost, with the subscription limit points used and each day's first and last account balance, kept for two months,
   and, when you turn the Telegram integration on, its per-project settings and the messages queued for it.

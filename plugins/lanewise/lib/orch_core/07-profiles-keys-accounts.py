@@ -446,7 +446,10 @@ def profile_fields(provider):
         extra = ["reserve", "week_reserve"]       # Codex budget mode: reserve thresholds only, no surplus
     else:
         extra = []
-    return (["key"] if directives.get("secrets") else []) + list(RULE_FIELDS) + list(profile_env_map(directives)) + extra
+    env = list(profile_env_map(directives))
+    if "credits" in env:
+        extra = extra + ["credits_reserve"]       # plan credits: what no run may spend (orch's own, not the adapter's)
+    return (["key"] if directives.get("secrets") else []) + list(RULE_FIELDS) + env + extra
 
 
 def describe_profile(prof, profs=None):
@@ -462,9 +465,10 @@ def describe_profile(prof, profs=None):
     if d.get("key"):
         parts.append("key %s %s" % (d["key"], "✔" if key_origin(d["key"]) else "✘ in no secrets.env"))
     if d.get("credits") not in (None, ""):
-        parts.append("plan credits $%s a month%s" % (d["credits"], " from day %s" % d["cycle_day"]
-                                                      if d.get("cycle_day") not in (None, "") else ""))
-    for f in sorted(set(d) - set(RULE_FIELDS) - {"key", "max_open", "credits", "cycle_day"}):
+        parts.append("plan credits $%s a month%s, reserve $%s" % (
+            d["credits"], " from day %s" % d["cycle_day"] if d.get("cycle_day") not in (None, "") else "",
+            d["credits_reserve"] if d.get("credits_reserve") not in (None, "") else "%g (default)" % CREDITS_RESERVE_DEFAULT))
+    for f in sorted(set(d) - set(RULE_FIELDS) - {"key", "max_open", "credits", "cycle_day", "credits_reserve"}):
         parts.append("%s %s" % (f, d[f]))
     if d.get("models"):
         parts.append("models: " + ", ".join(map(str, d["models"])))
@@ -599,6 +603,18 @@ def parse_profile_value(field, raw):
         if value is None or value != value or not 0 < value <= 100000:
             raise SystemExit("orch: --credits takes the plan's monthly API credits in USD (e.g. 100)")
         return int(value) if value == int(value) else value
+    if field == "credits_reserve":
+        try:
+            value = float(raw.lstrip("$"))
+        except ValueError:
+            value = None
+        if value is None or value != value or not 0 <= value <= 100000:
+            raise SystemExit("orch: --credits-reserve takes the USD of plan credits no run may spend (e.g. 3; 0 for none)")
+        return int(value) if value == int(value) else value
+    if field == "parallel":
+        if not raw.isdigit() or not 1 <= int(raw) <= 100:
+            raise SystemExit("orch: parallel=N — Claude tasks that can run at once, 1–100")
+        return int(raw)
     if field == "cycle_day":
         if not raw.isdigit() or not 1 <= int(raw) <= 31:
             raise SystemExit("orch: --cycle-day takes the day of the month the plan credits arrive, 1–31")

@@ -546,16 +546,19 @@ def claude_status_line(where, name):
     week_projection = window_projection(snap, "seven_day", 7) if week else None
     shown = [k for k, w in (("five_hour", five and five[1]), ("seven_day", week)) if w]
     measured = oldest_measured([measured_at(snap, k) for k in shown])   # the older of the windows shown
+    end = week_end(snap, week[1])[0] if week and week[1] else None     # a planned free reset ends the week
+    remind = quietly(week_reminder, snap, budget_settings(where)) if week else None
+    marks = ["⏳ ≈%d%% of the week unused by %s" % (pct(remind[1]), status_when(remind[2]))] if remind else []
     return provider_line(
         name,
         (five[0], five[1]) if five and five[1] else None,
-        (week[0], week[1]) if week else None,
+        (week[0], end or week[1]) if week else None,
         short_mode(mode, budget_line, where, week_shown=week_projection is not None),
         measured,
         sessions=n,
         five_projection=five_projection,
         week_projection=week_projection,
-        offers=promo_marks("claude"),
+        offers=marks + promo_marks("claude"),
     )
 
 

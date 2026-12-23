@@ -417,10 +417,111 @@ def orphan_mark(run_dir, fields, record, finished):
     return True
 
 
+# Runs in progress, from every session and project: ~/.lanewise/runs_live.json lists each `orch run` from its start to
+# its end ({run id: {dir, label, provider, model, project, session, started}}), so the spend lines, the plan credits and
+# their forecast can count what a run has spent so far (its usage_live.json) before the ledger hears of it. A run whose
+# meta.json has a status is over (finished, or killed and logged by the sweep): its entry is dropped at the next write
+# and ignored by every reader before that. A run whose process is gone but which is not logged yet has still spent
+# what its usage_live.json says, so that counts until the sweep logs it; it no longer counts as running.
+LIVE_RUNS_FILE = ORCH_HOME / "runs_live.json"
+LIVE_RUN_MAX_DAYS = ORPHAN_PROJECT_DAYS     # an entry older than this is dropped, whatever its run says
+_live_runs_memo = {"at": None, "runs": None}
+
+
+def live_run_state(entry, t_now=None):
+    """'running', 'dead' (its process is gone, the run not logged yet) or None (over, gone, or not a run entry)."""
+    if not isinstance(entry, dict) or not entry.get("dir"):
+        return None
+    t_now = time.time() if t_now is None else t_now
+    run_dir = Path(str(entry["dir"]))
+    meta = read_json(run_dir / "meta.json", None)
+    if not isinstance(meta, dict) or meta.get("status"):
+        return None
+    started = parse_iso(str(meta.get("started") or entry.get("started") or ""))
+    if started is None or t_now - started.timestamp() > LIVE_RUN_MAX_DAYS * 86400:
+        return None
+    if meta.get("pid") is not None and orphan_pid_here(meta):
+        return "running" if activity_pid_alive(meta["pid"], started) else "dead"
+    times = []
+    for name in ("usage_live.json", "log.txt", "meta.json"):
+        try:
+            times.append((run_dir / name).stat().st_mtime)
+        except OSError:
+            pass
+    return "running" if times and t_now - max(times) < ORPHAN_NO_PID_SECONDS else "dead"
+
+
+def live_runs():
+    """[(run id, entry, state, usage or None, cost USD)] of the runs in progress on this machine, from every session
+    (runs_live.json), each priced from its usage_live.json as a finished run is. Read once per process and second:
+    the status line asks for every scope. Never fails: no file or an odd one is no run."""
+    t_now = time.time()
+    if _live_runs_memo["at"] is not None and 0 <= t_now - _live_runs_memo["at"] < 1.0:
+        return _live_runs_memo["runs"]
+    out = []
+    try:
+        data = read_json(LIVE_RUNS_FILE, {})
+        runs = data.get("runs") if isinstance(data, dict) and isinstance(data.get("runs"), dict) else {}
+        for rid, entry in runs.items():
+            try:
+                state = live_run_state(entry, t_now)
+                if state is None:
+                    continue
+                usage = read_json(Path(str(entry["dir"])) / "usage_live.json", None)
+                usage = usage if isinstance(usage, dict) and usage else None
+                cost = 0.0
+                if usage:
+                    try:
+                        cost = usage_cost(usage, str(entry.get("provider") or ""), usage.get("model") or entry.get("model"))
+                    except Exception:
+                        cost = 0.0
+                out.append((rid, entry, state, usage, cost))
+            except Exception:
+                continue
+    except Exception:
+        out = []
+    _live_runs_memo.update(at=t_now, runs=out)
+    return out
+
+
+def live_run_running(run_id):
+    """True while the run `run_id` is in progress and its process alive (runs_live.json)."""
+    return any(rid == run_id and state == "running" for rid, _, state, _, _ in live_runs())
+
+
+@locked("home")
+def live_runs_note(run_id, entry=None):
+    """Add a run that starts (`entry`) or drop one that ended (None); entries of runs that are over go too."""
+    data = read_json(LIVE_RUNS_FILE, {}, recover_corrupt=True)
+    runs = data.get("runs") if isinstance(data, dict) and isinstance(data.get("runs"), dict) else {}
+    runs.pop(run_id, None)
+    t_now = time.time()
+    runs = {k: v for k, v in runs.items() if live_run_state(v, t_now) is not None}
+    if entry is not None:
+        runs[run_id] = entry
+    write_json(LIVE_RUNS_FILE, {"version": 1, "runs": runs})
+    _live_runs_memo.update(at=None, runs=None)
+
+
+def live_run_dirs():
+    """The state folders (…/.lanewise) of the runs runs_live.json lists: the sweep looks there too, so a run that died
+    in a project with no run in the ledger yet is logged as well."""
+    out = []
+    try:
+        data = read_json(LIVE_RUNS_FILE, {})
+        for entry in ((data.get("runs") or {}).values() if isinstance(data, dict) else []):
+            if isinstance(entry, dict) and entry.get("dir"):
+                out.append(Path(str(entry["dir"])).parent.parent)
+    except Exception:
+        pass
+    return out
+
+
 def sweep_orphan_runs():
-    """Log the runs killed together with their `orch run` (see above): the current project's and those of every project
-    with a run in the ledger in the last 14 days. → [(run id, cost USD)] of the runs logged now. Never raises (a hook
-    must not crash), takes the lock only for a run it is about to log, and is not called from the status line."""
+    """Log the runs killed together with their `orch run` (see above): the current project's, those of every project
+    with a run in the ledger in the last 14 days and those runs_live.json lists. → [(run id, cost USD)] of the runs
+    logged now. Never raises (a hook must not crash), takes the lock only for a run it is about to log, and is not
+    called from the status line."""
     logged = []
     try:
         if os.environ.get("ORCH_WORKER") or os.environ.get("ORCH_USAGE_LOG", "1") == "0":
@@ -428,6 +529,7 @@ def sweep_orphan_runs():
         t_now = time.time()
         here = project_dir()
         dirs = [here / state_dir_name(here), project_root(here) / state_dir_name(project_root(here))]
+        dirs += live_run_dirs()
         for p in orphan_ledger_projects():
             try:
                 base = Path(local_path(p))
@@ -563,15 +665,18 @@ def cmd_run(a):
 
     scope = profile_api_scope(prof, provider, cwd)          # the spend scope, or None when not API-billed
     billing = "local" if directives.get("billing") == "local" else "api" if scope else "subscription"
-    spend_base = spend_kill = None
+    spend_kill = None
+    cap = parse_run_cap(a.max_usd)                           # --max-usd: the run's own cost stops it there
+    credits = bool(scope) and scope_credits(scope)[0] is not None
     if scope:
-        allowed, line = spend_start(scope, cwd)
+        # plan credits: the run's likely cost must fit above their reserve (its cap, else the model's recent average)
+        likely = ((cap, "its cap --max-usd") if cap is not None else run_likely_cost(scope, model)) if credits else None
+        allowed, line = spend_start(scope, cwd, likely)
         if line:
             print(line)
         if not allowed:                                      # like profile max_open: --force does not bypass
             return EXIT_QUOTA
         eff = resolve_spend(load_spend_limits()[0], scope, cwd)
-        spend_base = current_spend(scope, cwd)               # the counter before this run; live usage is added
         spend_kill = spend_kill_at(eff)
 
     if a.prompt_file:
@@ -606,6 +711,12 @@ def cmd_run(a):
             "allow": a.allow or [], "pid": os.getpid(), "label": prof.label, "billing": billing, "handoff": handoff,
             "host": run_host(), "platform": sys.platform}      # where the pid lives: only that orch can judge it
     write_json(run_dir / "meta.json", meta)
+    try:                    # a run in progress counts in the spend lines and the plan credits of every session
+        live_runs_note(run_id, {"dir": str(run_dir), "label": prof.label, "provider": provider, "model": model,
+                                "project": canon_path(project_root(cwd)), "session": meta["session"],
+                                "started": meta["started"], "billing": billing})
+    except Exception:
+        pass
     role_file = run_dir / "role.md"
     role_file.write_text(WORKER_BRIEF.format(provider=provider, model=model or "default model",
                                              effort=effort or "default", mode=a.mode, cwd=cwd,
@@ -659,7 +770,7 @@ def cmd_run(a):
             if hasattr(signal, name):
                 signal.signal(getattr(signal, name), stop)
         deadline = (time.time() + timeout) if timeout else None
-        spend_killed = False
+        spend_killed = None             # why a spend check stopped the run: cap, limit or reserve (run_stop_reason)
         try:
             while True:
                 heartbeat_session(meta["session"])     # at most one write a minute; a busy lock skips this beat
@@ -678,16 +789,18 @@ def cmd_run(a):
                     break
                 except subprocess.TimeoutExpired:
                     try:
-                        if scope and spend_kill is not None:
+                        if (scope and (spend_kill is not None or credits)) or cap is not None:
                             try:
                                 live = live_usage(run_dir, provider, cwd, prof)
+                                own = usage_cost(live, provider, model) if live else 0.0
+                                why = run_stop_reason(scope, cwd, run_id, own, spend_kill, cap, credits)
                             except Exception:
                                 continue      # a half-written usage_live.json / unreadable rollout skips one poll
-                            if live and spend_base + usage_cost(live, provider, model) >= spend_kill:
+                            if why:
                                 kill_tree(proc, job, grace)
                                 rc = EXIT_QUOTA
-                                spend_killed = True
-                                log.write("\n[orch] killed: spend limit reached (%s)\n" % scope)
+                                spend_killed = why
+                                log.write("\n[orch] killed: %s (%s)\n" % (RUN_STOP_WORDS[why], scope or provider))
                                 break
                     except KeyboardInterrupt:      # a Ctrl-C during the poll must stop the run, not escape the handler
                         kill_tree(proc, job, grace)
@@ -789,6 +902,10 @@ def cmd_run(a):
                    "model": (usage or {}).get("model") or model, "effort": effort, "mode": a.mode, "task": task,
                    "status": status, "elapsed_s": elapsed, "usage": usage, "handoff": handoff, "billing": billing,
                    "cost_usd": run_cost, "cost_as_of": run_cost_as_of})
+    try:
+        live_runs_note(run_id)          # logged: the ledger counts it from now on
+    except Exception:
+        pass
     if handoff and status == "OK":
         finish_reclaimed(handoff, "DONE", run_id)     # frees the one-at-a-time slot of the pool
     elif handoff and status in ("PARTIAL", "BLOCKED"):
@@ -819,9 +936,7 @@ def cmd_run(a):
         print("Model at capacity at the provider, not your limit; %s. Take a fallback or another model of the provider. "
               "Whatever the run already changed stays in its folder: check it before running the task again." % scope_note)
     if status == "SPEND_LIMIT":
-        config = load_spend_limits()[0]
-        print("Spend limit reached (%s; %s) — %s." % (scope_name(scope), counter_cover(config, scope, cwd),
-                                                      _way_out(config, scope, cwd)))
+        print(run_stop_text(spend_killed, scope, cwd, cap))
     if a.private:
         # no answer text and no log: only the STATUS word it starts with, and why it failed in the adapter's own words
         if report:

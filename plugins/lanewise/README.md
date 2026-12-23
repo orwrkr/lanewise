@@ -226,7 +226,9 @@ kinds:
   and fixing an obvious bug. It needs the `claude` CLI (no account or key is used) and LM Studio 0.4.1+ or Ollama
   0.14+. It runs with `--bare`, its own config folder, the tools and permission rules of the other headless executors
   (no web tools) and none of your `ANTHROPIC_*`/`CLAUDE_*` variables; the model gets `agent_ctx` tokens of context
-  (default 32768). Small models often use tools badly: try yours on a toy task first.
+  (default 32768). Small models often use tools badly: try yours on a toy task first. An organization's managed Claude
+  Code settings that could send requests elsewhere (`env`, credential helpers, hooks, MCP servers…) refuse a
+  `--private` agent run and put a warning in the log of any other; see `orch guide local`.
 
 ```bash
 orch local scan                 # backends, installed models, whether each fits in memory now (--start, --json)
@@ -572,7 +574,7 @@ Project rules are private requirements for the orchestrator, independent of prof
 | `home`, `codex_profile` | Codex account (`CODEX_HOME`) and the `codex --profile` settings layer; for `claude`, its config directory (`CLAUDE_CONFIG_DIR`) | `orch` |
 | `fast_model`, `base_url` | DeepSeek: model for light background calls, endpoint | `orch` |
 | `small`, `medium`, `max_ctx`, `max_output`, `ram_reserve_gb`, `ollama_url`, `lmstudio_url`, `ollama_models`, `rules` | `local` only, set with `--opt`: the two models (`ollama:<id>` or `lmstudio:<id>`), context and answer limits, RAM left free, loopback server addresses, the Ollama model folder, whether the project rules are sent. See `orch guide local` | `orch` |
-| `agent_ctx`, `agent_tools`, `agent_full_prompt`, `agent_turn_timeout` | `local` agent runs, set with `--opt`: the context the model gets (default 32768, at least 8192), a comma list narrowing the mode's tools, `yes` for Claude Code's full prompt instead of `--bare`, and seconds per request (default 900) | `orch` |
+| `agent_ctx`, `agent_tools`, `agent_full_prompt`, `agent_turn_timeout` | `local` agent runs, set with `--opt`: the context the model gets (default 32768, at least 8192), a comma list narrowing the mode's tools, `yes` for Claude Code's full prompt instead of `--bare`, and seconds per request (default 900, 300–1800) | `orch` |
 | `credits`, `cycle_day` | `claude-sdk`: a Claude plan's monthly API credits in USD and the day of the month they renew (at 00:00 UTC); the spend counter follows that period, and the key is refused for Claude Code | `orch` |
 | `off` (instead of a profile) | the executor is not started: `orch run` / `orch handoff new` → `PROFILE_OFF`, exit 75 (`--force` doesn't help) | `orch` |
 | `models` | allowed models, the first one is the default; for Antigravity, model keys (`gemini-4-argon`) | `orch` |
@@ -821,6 +823,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/prices/` | one folder per `orch prices check` run: the task written for an agent, then its report |
 | `~/.lanewise/workers/deepseek-<platform>/` | isolated Claude Code config for the DeepSeek executor |
 | `~/.lanewise/workers/local-<platform>/` | isolated Claude Code config for the local lane's agent runs (a `--private` run uses one inside its run folder and removes it) |
+| `~/.lanewise/.local-loaded.json` | the LM Studio instance a local run loaded (address, model, instance id, context), while it holds it: the next local run unloads it if a stop left it loaded |
 | `~/.lanewise/agent-sdk/` | the Claude Agent SDK for `claude-sdk`: its virtual environment (`venv/`, made by `orch agent-sdk install`) and the Claude config folder of its runs (`config/`) |
 | `<project>/.lanewise/runs/` | executor runs: prompt, role, project rules, response, log, tokens |
 | `<project>/.lanewise/secrets.env` | API keys for this project only, the same format as `~/.lanewise/secrets.env`; read by `orch` working in the project; the DeepSeek and Claude executors are denied reading it |

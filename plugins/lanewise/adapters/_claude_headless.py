@@ -13,6 +13,9 @@ import sys
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Read-only git, as prefix rules. Claude Code itself refuses write-capable flags (`git log --output=…`, `git diff
+# --no-index`, `git -c …`) and paths outside the working directories even under these prefix rules (checked with
+# Claude Code 2.1.354 in dontAsk mode), so the rules allow only the reads.
 GIT_READ = ["Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git blame:*)"]
 # Never let a worker read secret files; whatever it reads goes to its provider. A deny outranks an allow, so `.env.*`
 # covers `.env.example` too: a tracked one stays readable with `git show HEAD:.env.example`. A project's own
@@ -256,11 +259,12 @@ def log_line(block, private):
     return None
 
 
-def run(cmd, env, requested=None, private=False, stream=None, on_start=None, on_tool=None):
+def run(cmd, env, requested=None, private=False, stream=None, on_start=None, on_tool=None, on_usage=None):
     """Run the worker on ORCH_PROMPT_FILE; condense stream-json into the run log. → (result event or None, rc).
     `requested` is the model the run was started with (see main_model). `private`: see log_line; the worker's stderr
     then goes to stderr.txt of the run folder, and a line that is not an event is not printed. `stream`: a file that
-    gets the raw output. `on_start(proc)` gets the worker's process, `on_tool(name)` every tool it calls."""
+    gets the raw output. `on_start(proc)` gets the worker's process, `on_tool(name)` every tool it calls, `on_usage(u)`
+    the usage object of every assistant message (a message sent in parts comes more than once)."""
     run_dir = Path(os.environ["ORCH_RUN_DIR"])
     errors = open(str(run_dir / "stderr.txt"), "wb") if private else None
     raw_out = open(str(stream), "wb") if stream else None
@@ -270,7 +274,7 @@ def run(cmd, env, requested=None, private=False, stream=None, on_start=None, on_
                                     stderr=errors)
             if on_start:
                 on_start(proc)
-            result = follow(proc.stdout, run_dir, requested, private, raw_out, on_tool)
+            result = follow(proc.stdout, run_dir, requested, private, raw_out, on_tool, on_usage)
             return result, proc.wait()
     finally:
         for f in (errors, raw_out):
@@ -278,7 +282,7 @@ def run(cmd, env, requested=None, private=False, stream=None, on_start=None, on_
                 f.close()
 
 
-def follow(lines, run_dir, requested, private, raw_out, on_tool):
+def follow(lines, run_dir, requested, private, raw_out, on_tool, on_usage=None):
     """The worker's stream-json: the log and the running token total. → the result event or None."""
     live = {}                      # message id → usage, so the running total never double-counts a resend
     result = None
@@ -299,6 +303,8 @@ def follow(lines, run_dir, requested, private, raw_out, on_tool):
         if kind == "assistant":
             msg = ev.get("message") or {}
             mid, model, u = msg.get("id"), msg.get("model"), msg.get("usage") or {}
+            if on_usage and isinstance(u, dict) and u:
+                on_usage(u)
             if mid and model and isinstance(u, dict) and not str(model).startswith("<"):
                 live[mid] = clean_live_usage(u, model)
                 write_live(run_dir, live, requested)

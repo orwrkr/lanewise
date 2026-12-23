@@ -35,7 +35,7 @@ Without `small` or `medium` the lane is unavailable. Other profile fields (`--op
 | `agent_ctx` | 32768 | agent runs: the context the model gets, 8192 or more. A generic default: what fits depends on your model and memory |
 | `agent_tools` | the mode's tools | agent runs: a comma list that narrows them (`Bash,Read,Edit,Write,Grep,Glob`) |
 | `agent_full_prompt` | no | agent runs: `yes` drops `--bare`, so Claude Code sends its full system prompt and tools' descriptions |
-| `agent_turn_timeout` | 900 | agent runs: seconds one request to the model may take (the whole run is bounded by `--timeout`) |
+| `agent_turn_timeout` | 900 | agent runs: seconds one request to the model may take, 300–1800 (the range Claude Code takes for a stream's idle time; the whole run is bounded by `--timeout`) |
 
 ## Running a single request
 
@@ -70,15 +70,35 @@ server's Anthropic-compatible `/v1/messages` (LM Studio 0.4.1 or newer, Ollama 0
   reads, `--allow` rules, `Edit`/`Write` only inside `--cd`; no `WebFetch` or `WebSearch` (an `--allow` rule that asks
   for one is refused);
 - none of your `ANTHROPIC_*` or `CLAUDE_*` variables: every model variable names the local model, the window is
-  `agent_ctx`, and one file read or command output is capped to a part of it.
+  `agent_ctx`, and one file read or command output is capped to a part of it; a failing request is retried twice
+  (`CLAUDE_CODE_MAX_RETRIES=2`), not for minutes.
+- Before the server is touched, the prompt, the role, the project rules and Claude Code's own prompt and tools (taken as
+  ≈2k tokens with `--bare`, ≈14k with the full prompt) plus `max_output` must fit `agent_ctx`, else exit 1.
+- **Managed settings.** An organization's managed Claude Code settings outrank all of this. Before an agent run the
+  adapter reads them where Claude Code does: `managed-settings.json`, `managed-settings.d/*.json` and `managed-mcp.json`
+  in `C:\Program Files\ClaudeCode\`, `/Library/Application Support/ClaudeCode/` or `/etc/claude-code/`, the
+  `Settings` value of `HKLM` and `HKCU\SOFTWARE\Policies\ClaudeCode` on Windows, the managed preferences
+  `com.anthropic.claudecode` on macOS (on WSL, a Windows policy it inherits is not read). If one sets `env` (beyond switching Claude Code's
+  traffic off), a credential or header helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
+  `gcpAuthRefresh`, `customHeadersHelper`, `otelHeadersHelper`), `policyHelper`, `processWrapper`, `hooks`, login or
+  provider keys (`forceLoginMethod`, `forceLoginGatewayUrl`, `inferenceIdpOidc`, `modelOverrides`) or MCP servers, or
+  cannot be read, a private run is refused (exit 75, naming the file or key, never its values) and any other run gets a
+  warning in its log. Server-managed settings need a Claude login or key, which the run does not have.
 
 **The context** is made sure of before Claude Code starts, else the run is refused (exit 75):
 
-- LM Studio: a loaded instance with at least `agent_ctx`, or one the run loads with it (and unloads afterwards).
+- LM Studio: a loaded instance with at least `agent_ctx`, or one the run loads with it (and unloads afterwards). A model
+  whose maximum is below `agent_ctx`, or a load that gets less, is exit 75.
 - Ollama: the endpoint takes no context per request, so a request gets the server's default (or the model's Modelfile
   `num_ctx`). A server orch starts gets `OLLAMA_CONTEXT_LENGTH=agent_ctx`. For a server that is already up the model is
   loaded with no options and `/api/ps` must then report at least `agent_ctx`: set `OLLAMA_CONTEXT_LENGTH` for that
-  server, give the model a Modelfile with `PARAMETER num_ctx`, or quit the server so that orch starts its own.
+  server, give the model a Modelfile with `PARAMETER num_ctx`, or quit the server so that orch starts its own. Memory is
+  checked for the larger of `agent_ctx` and the Modelfile's `num_ctx`; a load that reports a context more than 1/16
+  above that goes ahead only while the RAM reserve is still free, else it is unloaded and refused (raise `agent_ctx` to
+  it only if it fits). A model someone else loaded is never
+  reloaded: it is used when its context is at least `agent_ctx`, else the run is refused.
+- During the run, a request whose input tokens plus `max_output` reach the loaded context may have been cut by the
+  server: the run's note and its answer say so, and a report of `DONE` becomes `PARTIAL`.
 
 **Choosing a model and settings** (what worked and failed in trials; yours may differ, so test with a toy task):
 
@@ -101,8 +121,8 @@ logged at $0 with the token counts the server reports (some report 0 output toke
 `DISABLE_FEEDBACK_COMMAND`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`),
 and `HTTP_PROXY`/`HTTPS_PROXY` point to a closed local port with `NO_PROXY` for loopback, so anything left, and any
 command the model runs that honours a proxy, fails instead of leaving the machine. That is not a sandbox: a command you
-`--allow` that opens its own connection still can, and an organization's managed Claude Code settings apply to every
-run. To check a run: while it runs, list the connections of its processes (`netstat -ano` or `Get-NetTCPConnection` on
+`--allow` that opens its own connection still can (an analysis run refuses a bare `--allow Bash` or `Bash(*)`: name the
+commands), and managed settings are only checked as above. To check a run: while it runs, list the connections of its processes (`netstat -ano` or `Get-NetTCPConnection` on
 Windows, `ss -tnp` or `lsof -nP -i` elsewhere) and expect loopback only, or block outgoing traffic for the `claude` and
 server programs at your firewall and look at its log.
 
@@ -112,7 +132,8 @@ Content the operator says must not leave the machine: do not read it, not even a
 name the files with `--input` and add `--private`. Private work that needs tools:
 `orch run local --mode write --cd <worktree> --private`. In an agent run `--private` also keeps what the model read and
 wrote out of the run's log (tool calls show the tool's name only); the raw stream (`stream.jsonl`) and Claude Code's
-errors (`stderr.txt`) stay in the run folder. What a write run puts into files is in those files: do not read a diff
+errors (`stderr.txt`) stay in the run folder, and so do its config folder and temporary files (`CLAUDE_CODE_TMPDIR`,
+`TMPDIR`, `TMP`, `TEMP`), removed after the run. Managed settings that could send requests away refuse it (above). What a write run puts into files is in those files: do not read a diff
 that may hold private content.
 
 - `orch` prints only the outcome line, the STATUS word the answer starts with, the token counts and the path of
@@ -185,7 +206,9 @@ What is enforced, and where:
   out is followed by unloading any new instance of the model.
 - Stopped by `orch` (time limit, interrupt): the adapter gets 45 s between SIGTERM and the group kill
   (`# orch-stop-grace`) to unload and stop what it loaded and started. `orch local scan` waits up to 60 s after Ctrl-C
-  for the adapter to do the same. Windows ends the adapter at once with its job object.
+  for the adapter to do the same. Windows ends the adapter at once with its job object; LM Studio's load endpoint takes
+  no time-to-live, so while a run holds an instance it loaded, it notes it in `~/.lanewise/.local-loaded.json`, and the
+  next local run unloads that instance if the model still has one of that id and context (then drops the note).
 - Numbers from a server (sizes, contexts, token counts) must be finite, not negative and bounded, else they count as
   missing; a model with no usable size is not loaded.
 - Ollama: a server orch starts gets the desktop app's model folder (its "Model location"), which plain `ollama serve`

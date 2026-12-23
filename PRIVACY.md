@@ -77,9 +77,13 @@ and `orch migrate` moves it to the new name.
   that server and nowhere else. No Anthropic account, key or setting of yours is passed to it, Claude Code's telemetry,
   error reports, update checks and other background requests are switched off, web tools are not given, and
   `HTTP_PROXY`/`HTTPS_PROXY` point to a closed port (`http://127.0.0.1:9`) with loopback excepted. This is not a
-  sandbox: a command you `--allow` that opens its own connection can still send data, and an organization's managed
-  Claude Code settings apply. With `--private`, tool arguments, file contents and the answer are also kept out of the
-  session's log; they stay in the run's folder. A file the model wrote is in your folder, like any other edit.
+  sandbox: a command you `--allow` that opens its own connection can still send data. An organization's managed Claude
+  Code settings outrank the run's own: before an agent run the plugin reads them on this machine (the managed settings
+  files, and on Windows the policy registry values, on macOS the managed preferences), and if one could send requests
+  elsewhere (`env`, credential or header helpers, hooks, login or provider keys, MCP servers) or cannot be read, a
+  `--private` run does not start and any other run gets a warning. With `--private`, tool arguments, file contents,
+  the answer, Claude Code's config and its temporary files are kept in the run's folder (the last two removed after
+  it), out of the session's log. A file the model wrote is in your folder, like any other edit.
 - **What the servers do themselves** is theirs, under their own terms, and the plugin does not control it:
   - Ollama checks for updates, and serves cloud models through the same local address. The plugin refuses a cloud
     model, and a server it starts has `OLLAMA_NO_CLOUD=1`. For a server you run yourself, set it there.

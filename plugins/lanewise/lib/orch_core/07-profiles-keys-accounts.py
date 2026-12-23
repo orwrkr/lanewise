@@ -598,9 +598,10 @@ def parse_profile_value(field, raw):
         if not raw.isdigit() or int(raw) < 8192:
             raise SystemExit("orch: agent_ctx=N — the context of an agent run in tokens, 8192 or more")
         return int(raw)
-    if field == "agent_turn_timeout":
-        if not raw.isdigit() or not 1 <= int(raw) <= 86400:
-            raise SystemExit("orch: agent_turn_timeout=N — seconds one request of an agent run may take, 1–86400")
+    if field == "agent_turn_timeout":       # Claude Code clamps a stream's idle timeout to 300–1800 s
+        if not raw.isdigit() or not 300 <= int(raw) <= 1800:
+            raise SystemExit("orch: agent_turn_timeout=N — seconds one request of an agent run may take, 300–1800 "
+                             "(the range Claude Code takes for a stream's idle time)")
         return int(raw)
     if field == "agent_full_prompt":
         if raw.lower() not in ("yes", "no"):

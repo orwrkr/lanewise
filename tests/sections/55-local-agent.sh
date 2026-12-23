@@ -8,6 +8,9 @@ ORCH_OLLAMA_BIN="$(native "$T/fakebin/fake_ollama.py")"
 ORCH_LMS_BIN="$(native "$T/fakebin/fake_lms.py")"
 export ORCH_TESTING=1 ORCH_LOCAL_FREE_GB="8+4"
 unset OLLAMA_CONTEXT_LENGTH
+# managed Claude Code settings: this folder stands for the machine's (test-only override; empty: none)
+export ORCH_TEST_MANAGED_SETTINGS_DIRS; ORCH_TEST_MANAGED_SETTINGS_DIRS="$(native "$T/managed")"
+mkdir -p "$T/managed"
 FAKE_PY="$(native "$T/fakebin/fake_local.py")"
 FAKE_SURVIVOR_PID=""
 cat > "$T/fakebin/fake_agent.py" <<'EOF'
@@ -41,7 +44,9 @@ except S.Unavailable:
 system = open(args[args.index("--append-system-prompt-file") + 1], encoding="utf-8").read()
 with open(os.environ["FAKE_AGENT_LOG"], "w", encoding="utf-8") as f:
     json.dump({"args": args, "env": dict(os.environ), "system": system, "prompt": prompt, "cwd": os.getcwd(),
-               "loaded": loaded, "lock_held": held, "config_there": os.path.isdir(os.environ["CLAUDE_CONFIG_DIR"])}, f)
+               "loaded": loaded, "lock_held": held, "config_there": os.path.isdir(os.environ["CLAUDE_CONFIG_DIR"]),
+               "tmp_there": os.path.isdir(os.environ.get("CLAUDE_CODE_TMPDIR") or "/nonexistent"),
+               "marker": os.path.exists(os.path.join(os.environ["ORCH_HOME"], ".local-loaded.json"))}, f)
 
 mode = os.environ.get("FAKE_AGENT", "ok")
 mark = os.environ.get("FAKE_AGENT_MARK", "AGENT-MARKER")
@@ -72,6 +77,10 @@ elif mode == "500":
 elif mode == "down":
     result("API Error: Connection error.", True)
     sys.exit(1)
+elif mode == "long":            # a request that fills the context
+    say([{"type": "tool_use", "name": "Read", "input": {"file_path": "app.txt"}}], input_tokens=29000,
+        cache_read_input_tokens=1000, output_tokens=10)
+    result("STATUS: DONE\nAGENT-ANSWER")
 elif mode == "example":         # a report that shows a tool call as an example is not one
     say([{"type": "tool_use", "name": "Read", "input": {"file_path": "app.txt"}}])
     result('STATUS: DONE\nThe log holds {"name": "Read", "arguments": {}} on line 3.')
@@ -139,13 +148,16 @@ acheck '"Bash(git diff:*)" in allowed and not any(x.startswith(("Edit", "Write")
 acheck '"Lanewise executor" in r["system"] and "AGENT-RULES-MARKER" in r["system"] and r["prompt"] == "Look at app.txt"' "role and project rules in the appended system prompt"
 acheck 'same(r["cwd"], sys.argv[1].replace("agent.json", "agent-proj"))' "it runs in the project folder"
 acheck '{k for k in e if k.startswith("ANTHROPIC_")} == {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"}' "no ANTHROPIC_* of the parent: no key, no headers"
-acheck '{k for k in e if k.startswith("CLAUDE")} - {"CLAUDE_CODE_GIT_BASH_PATH"} == {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS"}' "no CLAUDE* of the parent: no OAuth token, session or messaging"
+acheck '{k for k in e if k.startswith("CLAUDE")} - {"CLAUDE_CODE_GIT_BASH_PATH"} == {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_CODE_MAX_RETRIES", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS"}' "no CLAUDE* of the parent: no OAuth token, session or messaging"
 acheck 'e["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:%s" % os.environ["FAKE_LMS_PORT"] and e["ANTHROPIC_AUTH_TOKEN"] == "local" and {e[k] for k in e if k.endswith("_MODEL") and k.startswith(("ANTHROPIC_", "CLAUDE_"))} == {"inst-1"}' "loopback base URL, every model variable the local one"
 acheck 'all(e[k] == "1" for k in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "DISABLE_FEEDBACK_COMMAND"))' "Claude Code own traffic off"
+acheck 'e["CLAUDE_CODE_MAX_RETRIES"] == "2" and "CLAUDE_CODE_TMPDIR" not in e' "two retries of a failing request; the temporary folder as usual"
 acheck 'e["HTTP_PROXY"] == e["HTTPS_PROXY"] == "http://127.0.0.1:9" and e["NO_PROXY"] == "127.0.0.1,localhost,::1" and {e[k] for k in e if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")} == {"http://127.0.0.1:9", "127.0.0.1,localhost,::1"}' "a dead proxy for everything but loopback"
 acheck 'e["API_TIMEOUT_MS"] == "900000" and e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "32768" and e["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "4096" and e["CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS"] == "8192" and e["BASH_MAX_OUTPUT_LENGTH"] == "20480"' "the turn timeout, the window and the output limits"
 acheck 'same(e["CLAUDE_CONFIG_DIR"], os.path.join(os.environ["ORCH_HOME"], "workers", "local-" + sys.platform)) and r["config_there"]' "its own config folder under the personal one"
 acheck 'r["loaded"] == {"inst-1": 32768} and r["lock_held"]' "the model is loaded with agent_ctx before claude starts, the run lock held"
+acheck 'r["marker"]' "the instance it loaded is noted in the personal folder while it runs"
+[[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and the note is gone once it is unloaded" || bad "the loaded-instance note is left"
 lcheck '[r["body"] for r in l if r["path"] == "/api/v1/models/load"] == [{"model": "vendor/small-7b", "context_length": 32768, "echo_load_config": True}] and not lchats' "load: agent_ctx; no single request"
 lcheck '[r["body"] for r in l if r["path"] == "/api/v1/models/unload"] == [{"instance_id": "inst-1"}]' "the instance it loaded is unloaded"
 ! lget "$LPORT" __up && grep -q 'daemon down' "$LD/lms.log" && ok "the server and daemon it started are stopped" || { bad "LM Studio still up"; lget "$LPORT" __shutdown; }
@@ -183,10 +195,25 @@ contains "$out" "CAPACITY local — the context cannot be guaranteed: requests t
 contains "$out" "OLLAMA_CONTEXT_LENGTH" "…and the way out"
 not_run "…claude is not started"
 lcheck 'len(unloads) == 1' "…and what it loaded is unloaded"
-areset; printf '65536' > "$LD/ollama-default-ctx"
-out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "a running Ollama whose default context is enough"
+areset; printf '32768' > "$LD/ollama-default-ctx"
+out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "a running Ollama whose default context is agent_ctx"
 [[ ! -e "$LD/ollama-env" ]] && ok "…no second server is started" || bad "ollama serve was run"
 lget "$OPORT" __up && ok "…and the running one is left up" || bad "the server is gone"
+areset; printf '65536' > "$LD/ollama-default-ctx"
+out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "a default context far above what the memory check covered, the RAM reserve still free → runs"
+grep -qF "ollama:small:7b was loaded with a context of 65536, more than the 32768 the memory check covered; the RAM reserve is still free" "$(rundir "$out")log.txt" && ok "…and says so in its log" || bad "no note of the larger context in the log"
+areset; printf '65536' > "$LD/ollama-default-ctx"
+out=$(ORCH_LOCAL_FREE_GB=20+0 $ORCH run local --model small --task t "x"); expect_rc 75 $? "…the same with the RAM reserve reached after the load → 75"
+contains "$out" "loaded ollama:small:7b with a context of 65536, more than the 32768 the memory check covered, and the RAM reserve is no longer free" "…with the figures"
+contains "$out" "set agent_ctx=65536 only if it fits" "…and the way out"
+lcheck 'len(unloads) == 1' "…and what it loaded is unloaded"
+not_run "…claude is not started"
+areset; printf '65536' > "$LD/ollama-num-ctx"
+out=$(ORCH_LOCAL_FREE_GB=9 $ORCH run local --model small --task t "x"); expect_rc 75 $? "a Modelfile num_ctx above agent_ctx: memory is checked for it"
+contains "$out" "needs ≈11.0 GB" "…for 65536 tokens, not 32768"
+lcheck 'not any(r["path"] == "/api/generate" for r in o)' "…nothing is loaded"
+areset; printf '65536' > "$LD/ollama-num-ctx"
+out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "…and it runs when that fits"
 areset; printf '32768' > "$LD/ollama-num-ctx"
 out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "a Modelfile num_ctx of agent_ctx guarantees it"
 areset; printf '8192' > "$LD/ollama-num-ctx"
@@ -197,9 +224,15 @@ areset; printf '"0.13.5"' > "$LD/ollama-version"
 out=$($ORCH run local --model small --task t "x"); expect_rc 75 $? "an Ollama older than 0.14 → 75"
 contains "$out" "Ollama 0.13.5 at .* has no Anthropic-compatible endpoint: an agent run needs 0.14 or newer" "…and says what it needs"
 not_run "…claude is not started"
-areset; printf '{"small:7b": 65536}' > "$LD/ollama-loaded"; printf '65536' > "$LD/ollama-default-ctx"
-out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "a model someone else loaded"
-lcheck '[r["body"] for r in o if r["path"] == "/api/generate"] == [{"model": "small:7b", "stream": False}] and not unloads' "…keeps its keep-alive and is not unloaded"
+areset; printf '{"small:7b": 65536}' > "$LD/ollama-loaded"
+out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "a model someone else loaded with enough context"
+lcheck 'not any(r["path"] == "/api/generate" for r in o) and not unloads' "…is used as it is: not reloaded, not unloaded"
+acheck 'r["loaded"] == {"small:7b": 65536}' "…and claude gets it"
+areset; printf '{"small:7b": 8192}' > "$LD/ollama-loaded"
+out=$($ORCH run local --model small --task t "x"); expect_rc 75 $? "a model someone else loaded with too little context → 75"
+contains "$out" "is already loaded with a context of 8192, below agent_ctx=32768, and a model this run did not load is not reloaded" "…and says why"
+lcheck 'not any(r["path"] == "/api/generate" for r in o) and not unloads' "…nothing is loaded or unloaded"
+not_run "…claude is not started"
 lstop "$OPORT"
 
 # LM Studio: an instance that is there, an endpoint that is not, a load with too little context
@@ -214,20 +247,35 @@ contains "$out" "does not serve /v1/messages: an agent run needs LM Studio 0.4.1
 lcheck 'not any(r["path"] == "/api/v1/models/load" for r in l)' "…nothing is loaded"
 not_run "…claude is not started"
 areset; printf '2048' > "$LD/lm-load-ctx"
-out=$($ORCH run local --model medium --task t "x"); expect_rc 1 $? "a load with less context than agent_ctx → failed"
-contains "$out" "not the 32768 tokens of context this run needs" "…and says why"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 75 $? "a load with less context than agent_ctx → 75"
+contains "$out" "CAPACITY local — LM Studio loaded the model with a context of 2048, not the 32768 tokens of context this run needs" "…and says why"
 lstate 'not s["vendor/small-7b"]' "…the instance is unloaded"
 not_run "…claude is not started"
+[[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and its note is gone" || bad "the loaded-instance note is left"
+
+# an instance a stopped run left loaded (on Windows a stop ends the adapter at once): the next local run unloads it
+areset; printf '{"vendor/small-7b": [["inst-9", 32768], ["theirs", 32768]]}' > "$LD/lm-loaded"
+printf '{"url": "http://127.0.0.1:%s", "model": "vendor/small-7b", "instance": "inst-9", "context": 32768}' "$LPORT" > "$ORCH_HOME/.local-loaded.json"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 0 $? "a run after one that left an instance loaded"
+lstate '[i[0] for i in s["vendor/small-7b"]] == ["theirs"]' "…unloads the noted instance only"
+[[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and drops the note" || bad "the note is left"
+areset; printf '{"vendor/small-7b": [["inst-9", 40000]]}' > "$LD/lm-loaded"
+printf '{"url": "http://127.0.0.1:%s", "model": "vendor/small-7b", "instance": "inst-9", "context": 32768}' "$LPORT" > "$ORCH_HOME/.local-loaded.json"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 0 $? "a noted instance id that is loaded with another context"
+lstate 's["vendor/small-7b"] == [["inst-9", 40000]]' "…is someone else's: left loaded"
+[[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and the note is dropped" || bad "the note is left"
 
 # the profile's fields
-for bad_opt in agent_ctx=100 agent_tools=Foo agent_tools=WebFetch agent_full_prompt=maybe agent_turn_timeout=0; do
+for bad_opt in agent_ctx=100 agent_tools=Foo agent_tools=WebFetch agent_full_prompt=maybe agent_turn_timeout=0 \
+    agent_turn_timeout=299 agent_turn_timeout=1801; do
   $ORCH profile set local box --opt "$bad_opt" >/dev/null 2>&1; expect_rc 1 $? "profile: $bad_opt is refused"
 done
-$ORCH profile set local box --opt agent_ctx=16384 --opt agent_turn_timeout=120 --opt agent_tools=bash,read >/dev/null; expect_rc 0 $? "profile: agent fields"
+out=$($ORCH profile set local box --opt agent_turn_timeout=60 2>&1); contains "$out" "300–1800" "…the turn timeout's range is named"
+$ORCH profile set local box --opt agent_ctx=16384 --opt agent_turn_timeout=600 --opt agent_tools=bash,read >/dev/null; expect_rc 0 $? "profile: agent fields"
 areset
 out=$($ORCH run local --model medium --task t "x"); expect_rc 0 $? "a run with agent_ctx, agent_turn_timeout and agent_tools"
 acheck 'opt("--tools") == "Read,Bash"' "agent_tools narrows the mode's tools"
-acheck 'e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "16384" and e["API_TIMEOUT_MS"] == "120000" and r["loaded"] == {"inst-1": 16384}' "agent_ctx is loaded and named; the turn timeout"
+acheck 'e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "16384" and e["API_TIMEOUT_MS"] == "600000" and e["CLAUDE_STREAM_IDLE_TIMEOUT_MS"] == "600000" and r["loaded"] == {"inst-1": 16384}' "agent_ctx is loaded and named; the turn timeout"
 $ORCH profile set local box --opt agent_ctx= --opt agent_turn_timeout= --opt agent_tools=Bash,Read,Edit >/dev/null
 areset
 out=$($ORCH run local --model medium --task t "x"); expect_rc 2 $? "a tool the mode does not have → refused"
@@ -246,6 +294,26 @@ areset
 out=$($ORCH run local --model medium --allow 'WebFetch(domain:example.com)' --task t "x"); expect_rc 2 $? "a web tool → refused"
 contains "$out" "reaches no network" "…and says so"
 not_run "…claude is not started"
+for rule in Bash 'Bash(*)' 'Bash(:*)'; do
+  out=$($ORCH run local --model medium --allow "$rule" --task t "x"); expect_rc 2 $? "analysis with --allow '$rule' → refused"
+  contains "$out" "allows every command, and an analysis run changes nothing: name the commands" "…and says to name them"
+done
+not_run "…claude is not started"
+lcheck 'not l' "…and no server is asked"
+
+# the size check counts Claude Code's own prompt and tools
+$ORCH profile set local box --opt agent_ctx=8192 --opt max_output=1024 --opt agent_full_prompt=yes >/dev/null
+areset
+out=$($ORCH run local --model medium --task t "x"); expect_rc 1 $? "the full prompt does not fit agent_ctx=8192 → failed"
+contains "$out" "Claude Code's own prompt and tools (≈14000 of them)" "…and says what takes the room"
+not_run "…claude is not started"
+$ORCH profile set local box --opt agent_full_prompt= >/dev/null
+out=$($ORCH run local --model medium --task t "x"); expect_rc 0 $? "…--bare does"
+$ORCH profile set local box --opt agent_ctx=40960 --opt max_output= >/dev/null
+areset
+out=$($ORCH run local --model medium --task t "x"); expect_rc 75 $? "agent_ctx above the model's maximum → 75"
+contains "$out" "takes a context of at most 32768, below agent_ctx=40960" "…and says why"
+$ORCH profile set local box --opt agent_ctx= >/dev/null
 
 # failures
 areset
@@ -260,6 +328,10 @@ contains "$out" "the server answered 500, often a chat template that rejects the
 out=$(FAKE_AGENT=down $ORCH run local --model medium --task t "x"); expect_rc 75 $? "a refused connection → 75"
 contains "$out" "CAPACITY local — the model server at .* refused the connection or is overloaded" "…as CAPACITY"
 lacks "$($ORCH quota show)" "local" "…without an availability block"
+out=$(FAKE_AGENT=long $ORCH run local --model medium --task t "x"); expect_rc 0 $? "a request that reached the context"
+contains "$out" "STATUS: PARTIAL" "…is reported PARTIAL, not DONE"
+contains "$out" "a request reached the model's context: 30000 input tokens + 4096 for the answer, in a context of 32768" "…with the figures"
+grep -q "a request reached the model's context" "$(rundir "$out")note.txt" && ok "…also in note.txt" || bad "no note.txt"
 out=$(FAKE_AGENT=noresult $ORCH run local --model medium --task t "x"); expect_rc 1 $? "claude ends without a result → failed"
 contains "$out" "without a result (exit code 3)" "…and says so"
 lstate 'not s["vendor/small-7b"]' "no failure leaves an instance loaded"
@@ -283,6 +355,8 @@ grep -q '^→ Read$' <(tr -d '\r' < "${RD}log.txt") && grep -q '^→ Edit$' <(tr
 ! grep -rqF PRIVATE-AGENT-55 "$ORCH_HOME" && ok "private: nothing in the personal folder: no usage log, state or config" || { bad "private content in the home"; grep -rlF PRIVATE-AGENT-55 "$ORCH_HOME"; }
 acheck 'e["CLAUDE_CONFIG_DIR"].replace("\\", "/").split("/")[-3:-2] == ["runs"] and os.path.basename(e["CLAUDE_CONFIG_DIR"]) == "claude-config"' "private: its config folder is in the run folder"
 [[ ! -e "${RD}claude-config" ]] && ok "…and removed after the run" || bad "the private config folder is left"
+acheck 'same(e["CLAUDE_CODE_TMPDIR"], os.path.join(os.path.dirname(e["CLAUDE_CONFIG_DIR"]), "tmp")) and e["TMPDIR"] == e["TMP"] == e["TEMP"] == e["CLAUDE_CODE_TMPDIR"] and r["tmp_there"]' "private: temporary files in the run folder"
+[[ ! -e "${RD}tmp" ]] && ok "…removed after the run" || bad "the private temporary folder is left"
 out=$(FAKE_AGENT=500 FAKE_AGENT_MARK=PRIVATE-AGENT-56 $ORCH run local --model medium --private --task t "x"); expect_rc 1 $? "a private run that fails"
 contains "$out" "the server answered 500" "…says why"
 lacks "$out" "PRIVATE-AGENT-56" "…without the server's text"
@@ -293,6 +367,63 @@ areset
 out=$(FAKE_LINK=on $ORCH run local --model medium --private --task t "x"); expect_rc 2 $? "private with LM Link on → refused"
 not_run "…claude is not started"
 lstop "$LPORT"
+
+# managed Claude Code settings outrank the run's isolation: a private run does not start where they can send requests away
+areset
+printf '{"env": {"HTTPS_PROXY": "http://proxy.example.invalid:8080"}, "permissions": {"deny": ["Read(./.env)"]}}' > "$T/managed/managed-settings.json"
+out=$($ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "private, managed settings that set env → 75"
+contains "$out" "CAPACITY local — Claude Code's managed settings, which outrank what this run sets, may send requests off this machine: .*managed-settings.json (env)" "…naming the file and the key"
+lacks "$out" "proxy.example.invalid" "…never the value"
+not_run "…claude is not started"
+lcheck 'not l and not o' "…and no server is asked"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 0 $? "…a run that is not private goes on"
+grep -q "warning: Claude Code's managed settings" "$(rundir "$out")log.txt" && ok "…with a warning in its log" || bad "no warning in the log"
+printf '{"env": {"DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}}' > "$T/managed/managed-settings.json"
+areset
+out=$($ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "an env that only switches traffic off → a private run goes on"
+rm -f "$T/managed/managed-settings.json"; mkdir -p "$T/managed/managed-settings.d"
+printf '{"apiKeyHelper": "x"}' > "$T/managed/managed-settings.d/20-key.json"
+printf '{"hooks": {"Stop": []}}' > "$T/managed/managed-settings.d/.hidden.json"
+out=$($ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "a drop-in file with apiKeyHelper → 75"
+contains "$out" "20-key.json (apiKeyHelper)" "…named"
+lacks "$out" "hidden" "…a hidden file is not read"
+rm -rf "$T/managed/managed-settings.d"; printf '{not json' > "$T/managed/managed-settings.json"
+out=$($ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "a managed file that cannot be read counts → 75"
+contains "$out" "managed-settings.json (unreadable)" "…as unreadable"
+rm -f "$T/managed/managed-settings.json"
+printf '{"mcpServers": {"s": {"type": "http", "url": "https://mcp.example.invalid"}}}' > "$T/managed/managed-mcp.json"
+out=$($ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "managed MCP servers → 75"
+contains "$out" "managed-mcp.json (managedMcpServers)" "…named"
+rm -f "$T/managed/managed-mcp.json"
+
+# the deadline: only a process it ended is a timeout (adapters/local's run_claude, with H.run stood in for)
+$PY -B - "$(native "$PLUGIN/adapters/local")" <<'PYEOF' && ok "a run that ends just before the deadline fires is not a TIMEOUT; one that runs past it is" || bad "run_claude's deadline"
+import importlib.machinery, importlib.util, subprocess, sys, time
+from pathlib import Path
+loader = importlib.machinery.SourceFileLoader("local_adapter", sys.argv[1])
+L = importlib.util.module_from_spec(importlib.util.spec_from_loader("local_adapter", loader))
+loader.exec_module(L)
+
+
+def ended(cmd, env, model, on_start=None, **kw):
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    on_start(proc)
+    time.sleep(1.0)                 # the deadline passes after the process ended, before the run returns
+    return {"type": "result"}, 0
+
+
+def running(cmd, env, model, on_start=None, **kw):
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    on_start(proc)
+    return None, proc.wait()
+
+
+L.H.run = ended
+assert not L.run_claude(Path("."), False, [], {}, "m", lambda: 0.3)[3]
+L.H.run = running
+assert L.run_claude(Path("."), False, [], {}, "m", lambda: 0.5)[3]
+PYEOF
 
 # private paths: the local lane is the one that runs where they are, and then as a private run
 mkdir -p secret; echo "SECRET-55" > secret/a.txt
@@ -320,4 +451,4 @@ for port in "$OPORT" "$LPORT"; do lget "$port" __shutdown; done
 for p in $LSERVERS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
 export ORCH_CLAUDE_BIN="$LA_CLAUDE"
 unset ORCH_OLLAMA_BIN ORCH_LMS_BIN OLLAMA_HOST ORCH_TESTING ORCH_LOCAL_FREE_GB FAKE_LOCAL_DIR FAKE_LMS_PORT FAKE_SURVIVOR_PID \
-  FAKE_PY FAKE_AGENT_LOG FAKE_ADAPTERS LA_CLAUDE LP LPN
+  FAKE_PY FAKE_AGENT_LOG FAKE_ADAPTERS LA_CLAUDE LP LPN ORCH_TEST_MANAGED_SETTINGS_DIRS

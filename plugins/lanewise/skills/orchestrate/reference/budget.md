@@ -21,22 +21,23 @@ measurement time; projections are anchored to it and do not improve merely as th
 **reserve** is kept for sessions orch doesn't know about and as a safety margin: 10% of the 5-hour window, and for
 the week a reserve that shrinks with the time left to the reset — `reserve × (time left / 7 days)`, floored at
 1 point and never below a reserve of 0. So a 10% weekly reserve is 10 at the start of the week, 5 at mid-week,
-about 1.85 with 31 hours left, and 1 (the floor) in the last hour. The mode is in `orch status` / SessionStart (the
-line `Claude subscription: 5-hour window 40% used (≈70% by the reset), resets 18:00 (in 2h 10m), week 60% (≈80% by
-the reset); …`) and arrives as a `💡` event when it changes. The parenthesized figure is the share each window
+about 1.85 with 31 hours left, and 1 (the floor) in the last hour. The mode is in `orch status` / SessionStart, in the
+heading of the Claude block (`🔵 Claude subscription — SURPLUS`, `🟡 … — TIGHT`, `🟢 … — OK`), with a row per window
+(`5-hour window   40% now, ≈70% by 18:00 (in 2h 10m)`, `week   60% now, ≈80% by Fri 18:00`) and the advice on a
+`→` line; it arrives as a `💡` event, the same block, when it changes. The `≈` figure is the share each window
 reaches at its reset at that pace — the same number the mode is decided on — left out while no projection can be
 computed (too early in the window, no rate) and never below the used share. A stale measurement keeps its projection,
-since the mode still rests on it, and the line ends with the measurement's age.
+since the mode still rests on it, and a `measured` row gives the measurement's age.
 
 By default, among the slots that suit a task, subscriptions go before API-billed executors (DeepSeek, any profile with
 a key): what stays unused at a reset is lost, and a balance is money. The modes adjust that order:
 
 - **SURPLUS** — at least N % of the window (N = the `claude` profile's `surplus`, default 30) would expire unused
-  beyond the reserve, and the weekly limit has room beyond its reserve. The line names the active orchestrator
+  beyond the reserve, and the weekly limit has room beyond its reserve. The block names the active orchestrator
   sessions and each one's share of the surplus: plan for your share, not for the whole. Until the reset shown:
   - a subtask still headed for an API-billed executor goes to the cheapest Claude slot that handles its difficulty
     (a subagent; in a session led by another model — `orch run claude`) — except the task types the active profile of
-    an API-billed provider has in `prefer for` (the line names them): while that key has budget, they go to it first.
+    an API-billed provider has in `prefer for` (an `→ except …` line names them): while that key has budget, they go to it first.
     When the key runs out, the profile's `fallback` takes over and its own `prefer for` (if any) applies instead;
   - Codex and the manual pool keep their tasks; on a tie between Claude and Codex, take Claude;
   - cross-review of Claude's code stays with Codex (DeepSeek only if Codex is unavailable);
@@ -52,7 +53,7 @@ a key): what stays unused at a reset is lost, and a balance is money. The modes 
   when it cannot be shown there does the mode text keep it (`tight: week N% projected`). Treat Claude as `low`: it goes after the
   API-billed executors, so work moves to another subscription with room, then to them. In the first 24 hours of a
   week its projection is shown but neither raises TIGHT nor blocks SURPLUS: it speaks of the week before, not of this one.
-- **no mode in the line / no line** — the default order (too early in the window to tell — the first 60 minutes of a
+- **`🟢 … — OK` or no block** — the default order (too early in the window to tell — the first 60 minutes of a
   five-hour window — or no numbers).
 
 `orch budget` shows the numbers, the active consumers orch knows of (Claude Code sessions with this plugin active in
@@ -69,12 +70,16 @@ thin first day) and a weekly measurement no older than 20 minutes. It changes no
 SURPLUS and TIGHT, and its cap still binds.
 
 **Against plan credits.** When the week would expire and the plan credits say `SURPLUS` (below), both are about to be
-lost, and `orch status` (so the session start and the Telegram status too) adds one line naming the bigger loss:
+lost, and `orch status` (so the session start and the Telegram status too) adds a block naming the bigger loss:
 
-`Both would expire unused: the Claude week ≈$120 (35% of the week), the plan credits ≈$40 — spend the Claude week
-first: give Claude work to Claude subagents before orch run claude-sdk.`
+```
+🔵 Both would expire unused — SURPLUS
+   Claude week    ≈$120 (35% of the week)
+   plan credits   ≈$40
+   → spend the Claude week first: give Claude work to Claude subagents before orch run claude-sdk
+```
 
-or `… — spend the plan credits first: give Claude work to orch run claude-sdk (it does not use the week).` Follow it.
+or `→ spend the plan credits first: give Claude work to orch run claude-sdk (it does not use the week)`. Follow it.
 A `💡` event says the same when it appears or changes side.
 
 - **The week's loss** is its unused share × the **value of a week point**: the Claude subscription's use at API rates,
@@ -85,7 +90,7 @@ A `💡` event says the same when it appears or changes side.
   account's: with other devices it comes out low.
 - **The credits' loss** is the dollars that would expire.
 - **Without a value per point** the shares are compared: the week's unused share against the expiring credits as a
-  share of the credits left, and the line says so.
+  share of the credits left, and the block says so.
 
 The dollars of the week are an API-rate equivalent and those of the credits are credits: compared, never added.
 
@@ -154,12 +159,12 @@ reports one, record it, with the announcement's own time zone, and show them the
 **The factor in the forecast.** A rise measured while usage counted half is twice the work, and the time ahead counts
 at the factor it will have: the pace before the offer is not projected into it at the full rate, nor the halved one
 beyond its end. Every projection uses it, for the week and the 5-hour window, Claude and Codex, the modes and the limit
-watch. The subscription line says `Offer: usage counts ×0.5 until Jan 4 03:00` (from 24 hours before the start), the
+watch. The subscription block's `offer` row says `usage counts ×0.5 until Jan 4 03:00` (from 24 hours before the start), the
 status line `×0.5`.
 
 **The free reset** clears the 5-hour and the weekly usage; their reset times stay. **Never use it yourself: only the
-operator does, in claude.ai Settings > Usage.** While one is unused, the subscription line says `free limit reset
-available until Dec 25 10:59 (claude.ai Settings > Usage)`, the status line `↺ free reset by Fri`, and the pause question
+operator does, in claude.ai Settings > Usage.** While one is unused, the subscription block says `free limit reset
+available until Dec 25 10:59 · claude.ai Settings > Usage`, the status line `↺ free reset by Fri`, and the pause question
 adds that using it lets work simply continue: pass that on with the three answers. A `💡` event reminds 24 and 3 hours
 before the deadline: tell the operator. It is worth most when the week's share is high and its natural reset still far,
 or when a limit blocks work; little shortly before the weekly reset, which zeroes the week anyway. `orch` marks the
@@ -235,15 +240,22 @@ With the `claude` profile `off` there is no surplus mode (Claude is not used at 
 
 ## A Claude plan's API credits
 
-A `claude-sdk` profile with `credits` adds a line to `orch status` and the session start, and the credits' state to
-the status line and the Telegram status:
-`Claude plan credits (Claude SDK@credits): $72.40 of $100 left until Dec 26 00:00 (in 4d 6h); at $1.10/day ≈$68.00
-would expire — SURPLUS: give Claude work to orch run claude-sdk`. The pace is this period's spend per day, counted
+A `claude-sdk` profile with `credits` adds a block to `orch status`, the session start and the Telegram status, and
+the credits' state to the status line:
+
+```
+🔵 Claude plan credits — SURPLUS · Claude SDK@credits
+   left    $72.40 of $100 until Dec 26 00:00 (in 4d 6h)
+   pace    $1.10/day: ≈$68.00 would expire
+   → give Claude work to orch run claude-sdk
+```
+
+The pace is this period's spend per day, counted
 from the first use in the period (the earlier of the first recorded run and the Console figure's time; never before the
 period's start; at least one day), not from the period's start. The period runs from 00:00 UTC on the profile's cycle day to the same moment a month later, shown in local
 time. Credits spent outside `orch` are invisible to it: `orch balance claude-sdk@credits --set 92.77 [--at 00:39]`
-types in the Console's figure, and the line then reads `$91.02 of $100 left (Console $92.77 at 00:39, less orch's runs
-since)`. The states:
+types in the Console's figure, and the block then reads `left   $91.02 of $100 …` with a row `console   $92.77 at
+00:39; left is that less orch's runs since`. The states:
 
 - `SURPLUS` — within the period's last 7 days, at least $1 would expire: spend them now, Claude work first
   (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions and other keys — unless the Claude week
@@ -261,10 +273,14 @@ is undocumented, so `orch` parses it defensively and treats any surprise as "no 
 It reads only the newest files and just a tail of each, and refreshes at most once a minute from the status line
 and once after every `orch run codex`.
 
-The limits appear next to the Claude line in `orch status`:
+The limits appear as a block after the Claude ones in `orch status`:
 
 ```
-Codex subscription: 5-hour window 81% used, resets 18:28, week 95%, resets Nov 4 21:08 (measured 14:46). TIGHT: treat Codex as low
+🟡 Codex subscription — TIGHT
+   5-hour window   81% now, ≈96% by 18:28 (in 1h 40m)
+   week            95% used, resets Nov 04 21:08
+   measured        14:46
+   → treat Codex as low; offload to other providers
 ```
 
 The mode reuses the Claude thresholds (`reserve`, `week_reserve` from the `codex` profile, default 10): **TIGHT**

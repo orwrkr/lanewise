@@ -413,7 +413,7 @@ out=$($ORCH status); lacks "$out" "Local models:" "status: no local models line 
 $ORCH profile set local box --opt small=ollama:small:7b --opt medium=lmstudio:vendor/small-7b >/dev/null
 $ORCH profile use local box --default >/dev/null
 out=$($ORCH status)
-contains "$out" "Local models: small=ollama:small:7b, medium=lmstudio:vendor/small-7b (orch local scan)" "status names the local models"
+contains "$(flat "$out")" "Local models small ollama:small:7b medium lmstudio:vendor/small-7b what runs on this machine: orch local scan" "status names the local models"
 out=$($ORCH doctor)
 contains "$out" "✔ Ollama (local lane) .*fake_ollama.py" "doctor: the ollama program found"
 contains "$out" "✔ LM Studio lms (local) .*fake_lms.py" "doctor: the lms program found"

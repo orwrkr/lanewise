@@ -192,12 +192,12 @@ EOF
 ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend reset deepseek >/dev/null   # baseline for the manual counter
 spend_ledger 8100000      # $8.10 of the default $10 → 81%
 out=$(ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH status)
-contains "$out" "API spend: DeepSeek" "status: spend line at ≥ 80%"
+contains "$(flat "$out")" "API keys — TIGHT .*→ DeepSeek is at 81% of its limit: orch spend" "status: the API keys block turns TIGHT at ≥ 80%"
 contains "$out" "8.10" "status: spend amount"
 contains "$out" "81%" "status: spend percentage"
-contains "$out" "API keys (spend and limit: our estimate of orch's own runs; account: the provider's figure, for all keys of that account):" \
+contains "$(flat "$out")" "spend and limit: our estimate of orch's runs; account: the provider's figure for all its keys" \
   "status: the API keys block says where each number comes from"
-contains "$out" "DeepSeek  *est. \$8.10 of \$10 (manual, since .*) · account balance not fetched yet" "status: the key scope's block line, no balance fetched yet"
+contains "$(flat "$out")" "DeepSeek top-up ≈\$1.90 left of \$10 (\$8.10 spent, 81%) · manual, since .* account balance not fetched yet" "status: the key scope's entry, no balance fetched yet"
 out=$(printf '{"session_id":"s-spend","workspace":{"current_dir":"%s"}}' "$SS" | ORCH_HOME="$SH" $ORCH statusline)
 contains "$out" "DeepSeek (est. \$8.10/\$10)" "status line: spend fragment at ≥ 80%"
 lacks "$out" "account" "status line: no account part where no balance was ever fetched"
@@ -234,7 +234,7 @@ ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend limit deepseek off >/dev/null
 out=$(ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend show); grep -E '^DeepSeek ' <<<"$out" | grep -q '\$10' && bad "orch spend limit off left the default limit: $out" || ok "orch spend limit off really turns the limit off"
 out=$(sl_spend); contains "$out" "^DeepSeek (est. \$3.00)\$" "status line: limit off shows the estimate alone"
 out=$(ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH status)
-contains "$out" "DeepSeek  *est. \$3.00, limit off (manual, since" "status: limit off in the block line"
+contains "$(flat "$out")" "DeepSeek spent \$3.00, limit off · manual, since" "status: limit off in the key's entry"
 ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend limit deepseek 10 >/dev/null
 # a built-in profile without a key, spend or balance stays silent
 SNK="$T/spend-nokey-home"; mkdir -p "$SNK"
@@ -247,8 +247,8 @@ at = (dt.datetime.now().astimezone() - dt.timedelta(seconds=int(sys.argv[2]))).i
 json.dump({"deepseek": {"amount": 15.09, "currency": "USD", "at": at}}, open(sys.argv[1], "w", encoding="utf-8"))
 EOF
 out=$(sl_spend); contains "$out" "^DeepSeek (est. \$3.00/\$10, account \$15.09)\$" "status line: the account figure follows the estimate"
-out=$(ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH status); contains "$out" "DeepSeek  *est. \$3.00 of \$10 (manual, since .*) · account \$15.09 (checked" \
-  "status: the block line carries the account figure and when it was checked"
+out=$(ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH status); contains "$(flat "$out")" "DeepSeek top-up ≈\$7.00 left of \$10 (\$3.00 spent, 30%) · manual, since .* account \$15.09 (" \
+  "status: the key's entry carries the account figure and when it was checked"
 out=$(ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend)
 contains "$out" "\`account\` is the provider's figure for the whole account" "spend show: the header says what the account column is"
 contains "$out" "which can include spending outside orch" "spend show: the header says the account can be spent from outside orch"

@@ -116,7 +116,7 @@ assert r["provider"] == "claude-sdk" and r["label"] == "claude-sdk@credits" and 
 assert r["model"] == "claude-sonnet-5-5" and r["cost_usd"] > 0, r
 EOF
 out=$($ORCH status)
-contains "$out" "Claude plan credits (Claude SDK@credits): \$99\.99 of \$100 left" "status: what is left is rounded down, never up"
+contains "$(flat "$out")" "Claude plan credits — [A-Z]* · Claude SDK@credits left \$99\.99 of \$100 until" "status: what is left is rounded down, never up"
 # the credits counter starts on the cycle day at 00:00 UTC: spend from before it does not count
 $PY - "$ORCH_HOME/usage.jsonl" <<'EOF'
 import datetime, json, sys
@@ -129,15 +129,15 @@ with open(sys.argv[1], "a", encoding="utf-8") as f:
     f.write(json.dumps(dict(base, id="sdk-new", ts=t.isoformat(), cost_usd=2.0, task="in the period")) + "\n")
 EOF
 out=$($ORCH status)
-contains "$out" "Claude plan credits (Claude SDK@credits): \$9[78]\.[0-9][0-9] of \$100 left until" "status: credits left in this period (earlier spend not counted)"
+contains "$(flat "$out")" "Claude plan credits — [A-Z]* · Claude SDK@credits left \$9[78]\.[0-9][0-9] of \$100 until" "status: credits left in this period (earlier spend not counted)"
 contains "$out" "keep them for a TIGHT Claude week" "status: a long period ahead → keep them"
-contains "$out" "credit period" "API keys line names the credit period"
+contains "$(flat "$out")" "spent \$[0-9.]* of \$100 (credit period" "the credits block names the credit period"
 out=$(printf '%s' '{"session_id":"sess-sdk","workspace":{"current_dir":"'"$(native "$REPO")"'"}}' | $ORCH statusline)
 contains "$out" "Claude SDK@credits.*until" "status line shows the credits and their end"
 # a cycle day of tomorrow: the period ends within a day and most of it would expire → SURPLUS
 TOMORROW=$($PY -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)).day)')
 $ORCH profile set claude-sdk credits --cycle-day "$TOMORROW" >/dev/null
-out=$($ORCH status); contains "$out" "SURPLUS: give Claude work to orch run claude-sdk" "status: credits that would expire → SURPLUS"
+out=$($ORCH status); contains "$(flat "$out")" "🔵 Claude plan credits — SURPLUS .*→ give Claude work to orch run claude-sdk" "status: credits that would expire → SURPLUS"
 $ORCH profile set claude-sdk credits --cycle-day "$DAY" >/dev/null
 # the period runs from 00:00 UTC to 00:00 UTC, whatever the time zone; what is shown stays in local time
 cycle_check() {   # TZ, the zone's UTC offset in hours, what 00:00 UTC on Dec 27 reads there
@@ -173,7 +173,7 @@ cycle_check Etc/GMT-3 3 "Dec 27 03:00" && ok "credit period: 00:00 UTC to 00:00 
 cycle_check America/Los_Angeles -8 "Dec 26 16:00" && ok "credit period: the same instants west of UTC (GMT-8: Dec 26 16:00)" || bad "credit period under TZ=America/Los_Angeles"
 for _tz in Etc/GMT-3 America/Los_Angeles; do
   out=$(TZ=$_tz $ORCH status)
-  contains "$out" "Claude plan credits (Claude SDK@credits): \$9[78]\.[0-9][0-9] of \$100 left until" "status under TZ=$_tz: spend before 00:00 UTC of the cycle day is not counted"
+  contains "$(flat "$out")" "Claude plan credits — [A-Z]* · Claude SDK@credits left \$9[78]\.[0-9][0-9] of \$100 until" "status under TZ=$_tz: spend before 00:00 UTC of the cycle day is not counted"
 done
 # the Console's figure, typed in: what is left starts from it and subtracts orch's own runs recorded after it
 out=$($ORCH balance claude-sdk@credits --set 92.77 2>&1); expect_rc 0 $? "orch balance SCOPE --set stores the Console's figure"
@@ -193,16 +193,16 @@ open(sys.argv[1], "a", encoding="utf-8").write(json.dumps(dict(base, id="sdk-aft
                                                               cost_usd=3.0, task="after the Console figure")) + "\n")
 EOF
 out=$($ORCH status)
-contains "$out" "Claude plan credits (Claude SDK@credits): \$89\.77 of \$100 left (Console \$92\.77 at [0-9][0-9]:[0-9][0-9], less orch's runs since) until" "status: the Console's figure less the run recorded after it"
-contains "$out" "Claude SDK@credits .*Console \$92\.77 (read" "status: the API keys line shows the typed-in figure, not \"no balance API\""
+contains "$(flat "$out")" "Claude plan credits — [A-Z]* · Claude SDK@credits left \$89\.77 of \$100 until .* console \$92\.77 at [0-9][0-9]:[0-9][0-9]; left is that less orch's runs since" "status: the Console's figure less the run recorded after it"
+lacks "$out" "no balance API" "status: the credits show the typed-in figure, not \"no balance API\""
 # what the credits show as spent agrees with the Console: the limit less what is left (orch's own counter is $5.0x)
-contains "$out" "Claude SDK@credits  *est\. \$10\.23 of \$100 (credit period [A-Z][a-z][a-z] [0-9]* – [A-Z][a-z][a-z] [0-9]*, from the Console's figure) · Console \$92\.77 (read" "status: the API keys line shows the spend as the Console reads it, and says where it comes from"
+contains "$(flat "$out")" "spent \$10\.23 of \$100 (credit period [A-Z][a-z][a-z] [0-9]* – [A-Z][a-z][a-z] [0-9]*), from the Console's figure" "status: the credits block shows the spend as the Console reads it, and says where it comes from"
 SDKSL=$(printf '%s' '{"session_id":"sess-sdk","workspace":{"current_dir":"'"$(native "$REPO")"'"}}' | $ORCH statusline)
 contains "$SDKSL" "Claude SDK@credits.*est\. \$10\.23/\$100" "status line: est. is the limit less what is left, not orch's counter"
 lacks "$SDKSL" "Console" "status line: no Console part"
 $PY - "$out" "$SDKSL" <<'EOF' && ok "spent shown plus the left figure of orch status is the limit to the cent" || bad "spent plus left is not the limit"
 import re, sys
-left = float(re.search(r"Claude plan credits \(Claude SDK@credits\): \$([0-9.]+) of \$100 left", sys.argv[1]).group(1))
+left = float(re.search(r"\n +left +\$([0-9.]+) of \$100 until", sys.argv[1]).group(1))
 spent = float(re.search(r"est\. \$([0-9.]+)/\$100", sys.argv[2]).group(1))
 assert round(left + spent, 2) == 100.0, (left, spent)
 EOF
@@ -247,9 +247,9 @@ PREV=$($PY -c 'import datetime as d; t = d.datetime.now(d.timezone.utc).replace(
 out=$($ORCH balance claude-sdk@credits --set 50 --at "$PREV" 2>&1); expect_rc 0 $? "an entry from the previous credit period is stored"
 contains "$out" "earlier credit period, so orch ignores it" "…and the answer says orch ignores it"
 out=$($ORCH status)
-contains "$out" "Claude plan credits (Claude SDK@credits): \$94\.9[0-9] of \$100 left until" "status: the earlier period's figure is ignored (orch's own estimate)"
-lacks "$(grep "Claude plan credits" <<<"$out")" "Console" "…and the credits line does not claim it"
-contains "$out" "Claude SDK@credits  *est\. \$5\.0[0-9] of \$100 (credit period [A-Z][a-z][a-z] [0-9]* – [A-Z][a-z][a-z] [0-9]*)" "without an applying figure the API keys line shows orch's own counter, with no mention of the Console"
+contains "$(flat "$out")" "Claude plan credits — [A-Z]* · Claude SDK@credits left \$94\.9[0-9] of \$100 until" "status: the earlier period's figure is ignored (orch's own estimate)"
+lacks "$(awk '/Claude plan credits/,/^$/' <<<"$out")" "Console" "…and the credits block does not claim it"
+contains "$(flat "$out")" "spent \$5\.0[0-9] of \$100 (credit period [A-Z][a-z][a-z] [0-9]* – [A-Z][a-z][a-z] [0-9]*)" "without an applying figure the credits block shows orch's own counter, with no mention of the Console"
 SDKSL=$(printf '%s' '{"session_id":"sess-sdk","workspace":{"current_dir":"'"$(native "$REPO")"'"}}' | $ORCH statusline)
 contains "$SDKSL" "Claude SDK@credits.*est\. \$5\.0[0-9]/\$100" "…and so does the status line"
 # refusals
@@ -641,7 +641,7 @@ kill "$ALIVEJOB" 2>/dev/null; wait "$ALIVEJOB" 2>/dev/null
 # a ledger record from before the Console's figure is already in it: the typed-in figure is not reduced by it
 out=$($ORCH balance claude-sdk@credits --set 92.77 2>&1); expect_rc 0 $? "balance figure typed in after the killed runs"
 out=$($ORCH status)
-contains "$out" "Claude plan credits (Claude SDK@credits): \$92\.77 of \$100 left (Console \$92\.77 at" "a killed run logged at its last write, before the figure, is not subtracted from it"
+contains "$(flat "$out")" "Claude plan credits — [A-Z]* · Claude SDK@credits left \$92\.77 of \$100 until .* console \$92\.77 at" "a killed run logged at its last write, before the figure, is not subtracted from it"
 $PY - "$ORCH_HOME/balances.json" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))

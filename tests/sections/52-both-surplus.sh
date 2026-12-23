@@ -41,10 +41,21 @@ OLD = H(-120)                                                   # the reset befo
 MAIN = [(-170, 50, OLD), (-130, 56, OLD), (-100, 10, RW), (-24, 40, RW)]
 CFG = dict(m.BUDGET_DEFAULTS)
 CREDITS = {"scopes": ["claude-sdk@credits"], "state": "surplus", "expire": 40.0, "left": 100.0}
-WEEK_FIRST = ("Both would expire unused: the Claude week ≈$117 (23% of the week), the plan credits ≈$40 — spend the "
-              "Claude week first: give Claude work to Claude subagents before orch run claude-sdk.")
-CREDITS_FIRST = ("Both would expire unused: the Claude week ≈$117 (23% of the week), the plan credits ≈$200 — spend "
-                 "the plan credits first: give Claude work to orch run claude-sdk (it does not use the week).")
+WEEK_FIRST = ("🔵 Both would expire unused — SURPLUS\n   Claude week    ≈$117 (23% of the week)\n   plan credits   ≈$40\n"
+              "   → spend the Claude week first: give Claude work to Claude subagents before orch run claude-sdk")
+CREDITS_FIRST = ("🔵 Both would expire unused — SURPLUS\n   Claude week    ≈$117 (23% of the week)\n   plan credits   ≈$200\n"
+                 "   → spend the plan credits first: give Claude work to orch run claude-sdk (it does not use the week)")
+
+
+def flat(text):
+    """A status text with its alignment and wrapping gone."""
+    return " ".join(str(text).split())
+
+
+def both_text():
+    """(side, the block as unwrapped terminal text) of both_surplus, or None."""
+    both = m.both_surplus(PROJ)
+    return (both[0], m.status_text([both[1]], width=None)) if both else None
 
 
 def check(name, fn, clock=True):
@@ -133,7 +144,7 @@ def signal():
 
 
 def line():
-    text = "; week ≈23% would expire unused at the reset (Fri 12:00)"
+    text = "\n   " + "expiring".ljust(16) + "week ≈23% would expire unused at the reset (Fri 12:00)"
     snapshot(five=10)
     mode, with_signal = m.claude_budget()
     assert mode == "surplus" and text in with_signal, (mode, with_signal)
@@ -144,11 +155,11 @@ def line():
     assert mode == "tight" and text in tight, (mode, tight)
     snapshot()
     mode, no_five = m.claude_budget()
-    assert mode == "unknown" and "week 56% (≈74% by the reset)" + text in no_five, (mode, no_five)
+    assert mode == "unknown" and "56% now, ≈74% by Fri 12:00" in no_five and text in no_five, (mode, no_five)
 
 
 check("the week signal: the share unused beyond the week reserve, from the threshold up; not when thin, stale or off", signal)
-check("the Claude line names the week that would expire and its reset; the 5-hour window still decides the mode", line)
+check("the Claude block names the week that would expire and its reset; the 5-hour window still decides the mode", line)
 
 
 # ── the value of a week point ───────────────────────────────────────────────────────────────────────────────────────
@@ -198,22 +209,22 @@ check("a week point's value is kept in the snapshot for an hour", value_cache)
 def verdict():
     usage()
     snapshot()
-    assert m.both_surplus(PROJ) == ("week", WEEK_FIRST), m.both_surplus(PROJ)
+    assert both_text() == ("week", WEEK_FIRST), both_text()
     CREDITS.update(expire=200.0, left=200.0)
     snapshot()
-    assert m.both_surplus(PROJ) == ("credits", CREDITS_FIRST), m.both_surplus(PROJ)
+    assert both_text() == ("credits", CREDITS_FIRST), both_text()
 
 
 def shares():
     no_usage()
     snapshot()
-    side, text = m.both_surplus(PROJ)
+    side, text = both_text()
     assert side == "credits" and text == (
-        "Both would expire unused: the Claude week ≈23% of the week, the plan credits ≈$40 (40% of the credits left; no "
-        "value per week point, so the shares are compared) — spend the plan credits first: give Claude work to orch run "
-        "claude-sdk (it does not use the week)."), (side, text)
+        "🔵 Both would expire unused — SURPLUS\n   Claude week    ≈23% of the week\n"
+        "   plan credits   ≈$40 (40% of the credits left)\n   compared       the shares: no value per week point\n"
+        "   → spend the plan credits first: give Claude work to orch run claude-sdk (it does not use the week)"), (side, text)
     CREDITS.update(expire=10.0)
-    side, text = m.both_surplus(PROJ)
+    side, text = both_text()
     assert side == "week" and "≈$10 (10% of the credits left" in text and "spend the Claude week first" in text, text
 
 
@@ -238,12 +249,12 @@ def one_side():
 def advice():
     usage()
     snapshot(five=95)
-    text = m.both_surplus(PROJ)[1]
-    assert text.endswith("before orch run claude-sdk (once the 5-hour window is no longer TIGHT)."), text
+    text = both_text()[1]
+    assert text.endswith("before orch run claude-sdk (once the 5-hour window is no longer TIGHT)"), text
     snapshot()
     with mock.patch.dict(os.environ, ORCH_LEAD="deepseek"):
-        text = m.both_surplus(PROJ)[1]
-    assert "give Claude work to orch run claude before orch run claude-sdk." in text, text
+        text = both_text()[1]
+    assert text.endswith("give Claude work to orch run claude before orch run claude-sdk"), text
 
 
 def status_line_alone():
@@ -268,11 +279,12 @@ check("the status line is unchanged and estimates nothing", status_line_alone)
 def events():
     usage()
     snapshot(five=10)
-    first = m.budget_event("s1").split("\n")
-    assert first[0].startswith("💡 Claude subscription:") and first[1:] == ["💡 " + WEEK_FIRST], first
+    first = m.budget_event("s1")
+    assert first.startswith("💡 🔵 Claude subscription — SURPLUS\n") and len(first.blocks) == 2, first
+    assert flat(first).endswith(flat("💡 " + WEEK_FIRST)), first
     assert m.budget_event("s1") is None, "once"
     CREDITS.update(expire=200.0, left=200.0)
-    assert m.budget_event("s1") == "💡 " + CREDITS_FIRST, "a change of side, without the unchanged mode"
+    assert flat(m.budget_event("s1")) == flat("💡 " + CREDITS_FIRST), "a change of side, without the unchanged mode"
     assert m.budget_event("s1") is None
     snapshot(five=10, week_at=H(-1))                            # an old weekly measurement: nothing learned
     assert m.budget_event("s1") is None
@@ -281,7 +293,7 @@ def events():
     CREDITS["state"] = "keep"
     assert m.budget_event("s1") is None
     CREDITS["state"] = "surplus"
-    assert m.budget_event("s1") == "💡 " + CREDITS_FIRST, "it appeared again"
+    assert flat(m.budget_event("s1")) == flat("💡 " + CREDITS_FIRST), "it appeared again"
     assert m.budget_event("s2", announce=False) is None
     assert m.budget_event("s2") is None, "recorded at session start"
 
@@ -298,7 +310,7 @@ def orch(*args, data=""):
 
 def expect(code, needle, *args, **kw):
     rc, out = orch(*args, **kw)
-    assert rc == code and needle in out, (args, rc, out)
+    assert rc == code and flat(needle) in flat(out), (args, rc, out)
     return out
 
 
@@ -320,14 +332,16 @@ def programs():
         "seven_day": {"used": 56.0, "resets_at": m.iso(at(48)), "updated": m.iso(t)},
         "week_history": [[m.iso(at(h)), float(u), m.iso(at(r))] for h, u, r in
                          ((-170, 50, -120), (-130, 56, -120), (-100, 10, 48), (-24, 40, 48))]})
-    line = ("Both would expire unused: the Claude week ≈$117 (23% of the week), the plan credits ≈$100 — spend the "
-            "Claude week first: give Claude work to Claude subagents before orch run claude-sdk.")
+    line = WEEK_FIRST.replace("≈$40", "≈$100")
     status = expect(0, line, "status")
-    rows = status.splitlines()
-    assert rows[rows.index(line) - 1].startswith("Claude plan credits (Claude SDK@credits):"), status
+    blocks = status.split("\n\n")
+    both = [n for n, b in enumerate(blocks) if b.startswith("🔵 Both would expire unused — SURPLUS")]
+    assert both and blocks[both[0] - 1].startswith("🔵 Claude plan credits — SURPLUS · Claude SDK@credits"), status
     assert "week ≈23% would expire unused at the reset (" in status, status
     near(m.read_json(m.USAGE_SNAPSHOT, {})["week_value"]["usd"], 5.0)        # rate × minutes: not exactly 62 points
-    assert line in m.telegram_status_text(PROJ), m.telegram_status_text(PROJ)
+    phone = m.telegram_status_text(PROJ)
+    assert ("<b>🔵 Both would expire unused — SURPLUS</b>\nClaude week: ≈$117 (23% of the week)\nplan credits: ≈$100\n"
+            "→ spend the Claude week first") in phone, phone
     expect(0, line, "hook", "session-start", data='{"session_id": "bs-1"}')
     assert "Both would expire" not in expect(0, "", "hook", "user-prompt", data='{"session_id": "bs-1"}')
     expect(0, "💡 " + line, "hook", "user-prompt", data='{"session_id": "bs-2"}')

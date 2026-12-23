@@ -313,8 +313,14 @@ def codex_state(where=None):
 
 
 def codex_budget(where=None):
-    """(mode, line) of the Codex subscription: TIGHT when a window's used share or its projection reaches its
-    reserve (a weekly projection counts only after 24 h). No current data → no line and no mode."""
+    """(mode, text): codex_block with its block as unwrapped terminal text, or None without one."""
+    mode, block = codex_block(where)
+    return mode, status_text([block], width=None) if block else None
+
+
+def codex_block(where=None):
+    """(mode, status block) of the Codex subscription: TIGHT when a window's used share or its projection reaches its
+    reserve (a weekly projection counts only after 24 h). No current data → no block and no mode."""
     try:
         refresh_codex(where)     # at most once a minute; routing must not depend on a status line being configured
     except Exception:
@@ -326,16 +332,31 @@ def codex_budget(where=None):
     week = codex_window(entry, "seven_day")
     if not five and not week:
         return "unknown", None
-    parts = []
     tight = False
     measured = oldest_measured([w[2] for w in (five, week) if w])   # the older of the windows shown
+    model = codex_work_model(entry.get("model"))
+    block = status_block("Codex subscription", short="Codex", tag=display_name(model) if model else None)
+    projections = codex_projections(entry)
+
+    def row(label, short_label, used, reset, projection, countdown):
+        when = status_when(reset) if reset else None
+        if projection is not None and when:
+            value = "%d%% now, ≈%d%% by %s" % (pct(used), pct(projection), when)
+            short = "%s: %d%% → ≈%d%% by %s" % (short_label, pct(used), pct(projection), when)
+        else:
+            value = "%d%% used%s" % (pct(used), ", resets " + when if when else "")
+            short = "%s: %d%%%s" % (short_label, pct(used), ", resets " + when if when else "")
+        if countdown and when:
+            value += " (%s)" % human_delta(reset)
+        status_row(block, label, value, phone=short)
+
     if five:
         used, reset, m = five
         cap = 100 - cfg["reserve"]
         proj = codex_projected(used, reset, m, 300)
         if used >= cap or (proj is not None and proj >= cap):
             tight = True
-        parts.append("5-hour window %d%% used, resets %s" % (pct(used), reset.astimezone().strftime("%H:%M")))
+        row("5-hour window", "5h window", used, reset, projections.get("five_hour"), True)
     if week:
         used, reset, m = week
         cap = 100 - week_reserve(cfg["week_reserve"], reset, m)
@@ -344,19 +365,19 @@ def codex_budget(where=None):
         elapsed = (m - (reset - dt.timedelta(minutes=10080))).total_seconds() if m and reset else 0
         if used >= cap or (elapsed >= 86400 and weekly >= cap):
             tight = True
-        parts.append("week %d%%" % pct(used) + (", resets %s" % reset.astimezone().strftime("%b %d %H:%M")
-                                               if reset else ""))
-    line = "Codex subscription: " + ", ".join(parts)
+        row("week", "Week", used, reset, projections.get("seven_day"), False)
     if is_stale(measured):     # an old measurement says how old and what refreshes it (nothing is fetched)
-        line += " (measured %s; stale: the next Codex run refreshes it)" % (
-            "%s, %s" % (watch_clock(measured), human_delta(measured)) if isinstance(measured, dt.datetime)
-            else "at an unknown time")
+        age = ("%s, %s" % (watch_clock(measured), human_delta(measured)) if isinstance(measured, dt.datetime)
+               else "at an unknown time")
+        status_row(block, "measured", age, note="stale: the next Codex run refreshes it", keep_note=True, phone=[],
+                   phone_note="measured " + measured_text(measured))
     else:
-        line += " (measured %s)" % measured.astimezone().strftime("%H:%M")
-    line += "."
+        status_row(block, "measured", measured.astimezone().strftime("%H:%M"), detail=True, phone=False)
+    block["verdict"] = "OK"
     if tight:
-        line += " TIGHT: treat Codex as low; offload to other providers."
-    return ("tight" if tight else "normal"), line
+        block["verdict"] = "EXHAUSTED" if any(w and w[0] >= 100 for w in (five, week)) else "TIGHT"
+        status_advice(block, "treat Codex as low; offload to other providers", phone="treat Codex as low")
+    return ("tight" if tight else "normal"), block
 
 
 def codex_short_mode(cfg, entry, week_shown=False):
@@ -411,7 +432,7 @@ def codex_status_part(where=None):
 @locked("home")
 def codex_event(session, announce=True):
     """A hook event when this session's Codex budget mode changes (tight / normal), once per change."""
-    mode, line = codex_budget()
+    mode, block = codex_block()
     if mode == "unknown":
         return None
     snap = read_json(CODEX_USAGE_FILE, {}, recover_corrupt=True)
@@ -425,6 +446,6 @@ def codex_event(session, announce=True):
     seen[key] = mode
     snap["announced"] = dict(list(seen.items())[-30:])
     write_json(CODEX_USAGE_FILE, snap)
-    return ("💡 " + line) if announce else None
+    return EventText([block], "💡 ") if announce else None
 
 

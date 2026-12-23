@@ -3,8 +3,8 @@ echo "── project rules"
 fb "$FA" profile rules --set "PROJECT-RULE" >/dev/null
 out=$(fb "$FA" profile show); contains "$out" "Project rules: PROJECT-RULE" "project rules: show"
 lacks "$out" "not in force while it is exhausted" "project rules: no warning before fallback"
-out=$(fb "$FA" status); contains "$out" "Project rules: PROJECT-RULE" "project rules: status"
-out=$(fb_hook "$FA" session-start); contains "$out" "Project rules: PROJECT-RULE" "project rules: session start"
+out=$(fb "$FA" status); contains "$(flat "$out")" "Project rules PROJECT-RULE" "project rules: status"
+out=$(fb_hook "$FA" session-start); contains "$(flat "$out")" "Project rules PROJECT-RULE" "project rules: session start"
 out=$(fb "$FA" profile show --json); contains "$out" '"rules": \[' "project rules: JSON list"
 contains "$out" '"text": "PROJECT-RULE"' "project rules: JSON text"
 out=$(fb "$FA" profile list); contains "$out" "Project rules:" "project rules: list section"
@@ -52,7 +52,7 @@ lacks "$out" "CLIENT-RULES" "at the limit: the exhausted profile's rules are gon
 lacks "$out" "prefer for: tests" "at the limit: the exhausted profile's prefer_for is gone"
 contains "$out" "prefer for: docs" "at the limit: the fallback's prefer_for"
 out=$(fb "$FA" status)
-contains "$out" "personal (fallback: client is at its limit)" "at the limit: status shows it too"
+contains "$(flat "$out")" "personal (fallback: client is at its limit)" "at the limit: status shows it too"
 fb "$FA" profile rules --clear >/dev/null
 out=$(fb "$FA" profile list); lacks "$out" "Project rules:" "project rules: empty list has no section"
 out=$(fb "$FA" profile show --json)
@@ -210,20 +210,20 @@ done
 fb "$SXA" budget set --used 20 --resets +3h --week 50 >/dev/null
 fb_sl() { printf '{"session_id":"s-sx","model":{"display_name":"Opus 5.5"},"workspace":{"current_dir":"%s"}}' "$1" | ORCH_HOME="$FH" $ORCH statusline; }
 SX_ON="except the task types preferred for DeepSeek@sx (tests, docs)"
-SX_TODAY="executors (DeepSeek, API-key profiles); orch guide budget."
+SX_TODAY="API-billed: DeepSeek, API-key profiles · orch guide budget"
 out=$(fb_sl "$SXA")
 contains "$out" "Claude Opus 5.5 · 5h 20% → ≈[0-9]*[0-9]% by .* · week 50% .*surplus" "prefer for with budget: the status line says surplus"
 lacks "$out" "Claude first" "prefer for with budget: no 'Claude first' on the status line"
 out=$(fb "$SXA" status)
-contains "$out" "SURPLUS: at the current pace" "prefer for with budget: orch status keeps the SURPLUS word"
-contains "$out" "give subtasks to Claude subagents rather than to API-billed executors (DeepSeek, API-key profiles), $SX_ON; orch guide budget." \
+contains "$(flat "$out")" "Claude subscription — SURPLUS .*at the current pace" "prefer for with budget: orch status keeps the SURPLUS word"
+contains "$(flat "$out")" "give subtasks to Claude subagents, not to API-billed executors: .*API-billed: DeepSeek, API-key profiles · orch guide budget → $SX_ON" \
   "prefer for with budget: orch status names the exception"
 out=$(fb_hook "$SXA" user-prompt)
-contains "$out" "💡 Claude subscription: .*SURPLUS: .*$SX_ON" "prefer for with budget: the budget event names the exception"
+contains "$(flat "$out")" "💡 🔵 Claude subscription — SURPLUS .*$SX_ON" "prefer for with budget: the budget event names the exception"
 # another project, no such profile (a key without prefer_for; the built-in default): today's text
 for d in "$SXB" "$SXC"; do
   out=$(fb_sl "$d"); contains "$out" "week 50% .*surplus: Claude first" "no prefer for in $(basename "$d"): the status line is as before"
-  out=$(fb "$d" status); contains "$out" "$SX_TODAY" "no prefer for in $(basename "$d"): orch status is as before"
+  out=$(fb "$d" status); contains "$(flat "$out")" "$SX_TODAY" "no prefer for in $(basename "$d"): orch status is as before"
   lacks "$out" "except the task types" "no prefer for in $(basename "$d"): no exception in orch status"
 done
 # a session with tokens: the fallback note joins its line; without them it stands on a line of its own
@@ -236,7 +236,7 @@ contains "$out" "week 50% .*surplus: Claude first" "on the fallback: the status 
 contains "$out" "^DeepSeek@sy (fallback: DeepSeek@sx at its limit; est. \$0.00/\$5)\$" "on the fallback: the note and the fallback's own estimate stand on a line of their own with no session tokens"
 lacks "$out" "Session in/out" "on the fallback: no session line without tokens"
 out=$(fb "$SXA" status)
-contains "$out" "$SX_TODAY" "on the fallback: orch status has today's text"
+contains "$(flat "$out")" "$SX_TODAY" "on the fallback: orch status has today's text"
 lacks "$out" "except the task types" "on the fallback: the exception is gone with the key's prefer_for"
 $PY - "$FDIR/usage.jsonl" <<'EOF'
 import datetime as dt, json, sys
@@ -287,6 +287,6 @@ fb "$SXA" quota set deepseek@sx disabled >/dev/null
 out=$(fb_sl "$SXA"); contains "$out" "DeepSeek@sy (fallback: DeepSeek@sx disabled;" "a disabled key: the note says so"
 fb "$SXA" quota clear deepseek@sx >/dev/null
 out=$(fb_sl "$SXA"); lacks "$out" "(fallback:" "the entry cleared: the note is gone"
-out=$(fb "$SXA" status); contains "$out" "$SX_ON" "the entry cleared: orch status names the exception again"
+out=$(fb "$SXA" status); contains "$(flat "$out")" "$SX_ON" "the entry cleared: orch status names the exception again"
 out=$(fb_sl "$SXB"); lacks "$out" "(fallback:" "a profile without a fallback never shows a note"
 

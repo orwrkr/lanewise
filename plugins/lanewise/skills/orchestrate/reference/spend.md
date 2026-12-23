@@ -53,7 +53,7 @@ Default limit **10 USD**; `orch spend limit <scope> N` or `off`. Two modes per s
 | `continue` | warn only | warn only | warn only |
 
 - A refused or killed run exits **75** and the header/usage log say `SPEND_LIMIT`; a killed run still logs the
-  partial usage it spent. At **80%** a warning appears in `orch status` (an `API spend:` line), and a 💡 event fires once
+  partial usage it spent. At **80%** the `API keys` block of `orch status` turns `🟡 … — TIGHT` with a `→` line naming the key, and a 💡 event fires once
   per counter period (per month for `month`, per baseline for `manual`; again at 100%).
 - A run killed together with `orch run` (Claude Code stops background shells when memory runs low) is logged as
   `KILLED` with the usage it had reached, at the time of its last write, by `orch status`, the session start and the
@@ -207,10 +207,11 @@ profile has a `fallback` to that profile.
   `DeepSeek@client 1.5M/988k (est. $1.47/$10, account $15.09)`, joined to the session counter of the same name
   (`, 3h ago` after 30 minutes; `(est. $1.47, account $15.09)` when the limit is `off`; no account part before the
   first fetch or for a provider with no balance API; a limit that is not whole shows as it is, `$12.16`; a scope
-  with no tokens in this session follows the counters on a line of its own, and with no tokens at all it stands alone). `orch status` has a line per such scope under an `API keys (...)` heading that says where
-  each number comes from: `est. $1.47 of $10 (manual, since Nov 03) · account $15.09 (checked 3m ago)`, or `no balance
-  API`, or `last fetch failed: ...`. `orch spend` has an `account` column. The warning at 80% (`API spend:` in `orch
-  status`) and the 💡 events are unchanged.
+  with no tokens in this session follows the counters on a line of its own, and with no tokens at all it stands alone). `orch status` has an entry per such scope in its `API keys` block, whose footnote says where
+  each number comes from; each part is labelled: `month $1.47 of $10 limit (15%)` or `top-up ≈$8.53 left of $10 ($1.47
+  spent, 15%) · manual, since Nov 03`, then `account $15.09 (3m ago)`, or `no balance API`, or `last fetch failed:
+  ...`. A Claude plan's API credits have a block of their own. `orch spend` has an `account` column. The warning at 80%
+  (the block's verdict and `→` line in `orch status`) and the 💡 events are unchanged.
 - **When fetched**: `orch balance [SCOPE …] [--json]` always; `orch status` (its active scopes) and `orch spend` (every
   key) when the figure is older than 10 minutes; the end of each `orch run` for its scope; SessionStart and every user
   prompt start a detached `orch balance --quiet` when any key with a balance API is stale, at most one fetch every two

@@ -5,7 +5,7 @@ sl() { printf '{"model":{"display_name":"Opus 5.5"},"rate_limits":{"five_hour":{
          "$1" "$2" "${3:-}" | $ORCH statusline; }
 now=$($PY -c "import time; print(int(time.time()))")
 out=$(sl 82.6 $((now + 7200))); contains "$out" "5h 83%" "Claude status line rounds 82.6 → 83"
-out=$($ORCH status); contains "$out" "Claude subscription: 5-hour window 83% used" "Claude subscription line rounds 82.6 → 83"
+out=$($ORCH status); contains "$(flat "$out")" "Claude subscription.*5-hour window 83% " "Claude subscription block rounds 82.6 → 83"
 $PY "$(native "$T/gen_rollout.py")" "$(native "$T/cx9/sessions/2026/11/02/rollout-0001.jsonl")" 82.6 2 20 168
 $PY - "$(native "$ORCH_HOME/codex_usage.json")" "$(native "$T/cx9")" <<'EOF'
 import datetime as dt, json, sys

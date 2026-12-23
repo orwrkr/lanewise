@@ -635,7 +635,7 @@ $ORCH private list >/dev/null 2>&1; expect_rc 2 $? "list says so (exit 2)"
 $ORCH private check pub/c.txt >/dev/null 2>&1; expect_rc 2 $? "check says so (exit 2)"
 out=$($ORCH private add 'x/**' 2>&1); expect_rc 1 $? "add does not overwrite a list it cannot read"
 [[ "$(cat "$PPH/private_paths.json")" == '{ not json' ]] && ok "…the file is as it was" || bad "add rewrote a broken list"
-out=$($ORCH status); contains "$out" "Private paths: the list cannot be read" "status says the list cannot be read"
+out=$($ORCH status); contains "$(flat "$out")" "🔴 Private paths — BLOCKED list the list cannot be read" "status says the list cannot be read"
 printf '{"version": 2, "paths": {}}' > "$PPH/private_paths.json"
 gdeny "an unknown version is not read as an empty list" Read "file_path=$PPN/pub/c.txt"
 printf '{"version": 1, "paths": {"%s": ["../x"]}}' "$PPN" > "$PPH/private_paths.json"
@@ -778,7 +778,7 @@ out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W4N" "x" 2>&1); expect_rc 0 $? "run c
 RID=$(grep -o 'cod-[0-9]*-[0-9]*-[a-z0-9]*' <<<"$out" | head -1); CTX="$PP/.lanewise/runs/$RID/context.md"
 [[ -n "$RID" ]] && grep -q "# keep" "$CTX" && grep -qF "[a private file is left out: orch private list]" "$CTX" \
   && ! grep -q "PRIVATE-CONTENT-MARKER" "$CTX" && ok "…the main folder's private file does not reach its context.md" || bad "worktree context.md: $(cat "$CTX" 2>&1)"
-out=$($ORCH status); contains "$out" "warning: CLAUDE.md imports a private file (@notes.private)" "status warns about a private @import"
+out=$($ORCH status); contains "$(flat "$out")" "warning CLAUDE.md imports a private file (@notes.private)" "status warns about a private @import"
 out=$($ORCH private add 'zz-none/**' 2>&1); contains "$out" "warning: CLAUDE.md imports @notes.private, which is private" "…and so does add"
 $ORCH private remove 'zz-none/**' >/dev/null
 git -C "$PP" worktree remove --force "$W4" >/dev/null 2>&1; git rm -q CLAUDE.md && git commit -qm no-claude-md
@@ -838,8 +838,8 @@ contains "$out" "sits inside the project" "…and says why"
 
 # the status line, and a project the rules do not touch
 $ORCH private add 'tracked/**' >/dev/null
-out=$($ORCH status); contains "$out" "Private paths: 3 rules, 4 files (enforced for Claude and executors; orch private list)" "status: one line with the rules and the files"
-out=$(echo '{}' | $ORCH hook session-start); contains "$out" "Private paths: 3 rules" "the session start shows it too"
+out=$($ORCH status); contains "$(flat "$out")" "Private paths covered 3 rules, 4 files (enforced for Claude and executors; orch private list)" "status: a block with the rules and the files"
+out=$(echo '{}' | $ORCH hook session-start); contains "$(flat "$out")" "Private paths covered 3 rules" "the session start shows it too"
 out=$(cd "$OTHER" && $ORCH status); lacks "$out" "Private paths" "a project the rules do not touch has no such line"
 $ORCH private remove 'tracked/**' secret/'**' '*.private' >/dev/null
 out=$($ORCH status); lacks "$out" "Private paths" "no rules, no line"

@@ -483,56 +483,94 @@ def telegram_call(token, method, payload):
     return data.get("result")
 
 
-def telegram_send(token, chat, text, silent=False, html=False, label=None):
-    """sendMessage with optional HTML, link previews off → the new message's ID."""
-    formatted = text
-    if html:
-        import html as html_module
-        prefix = "%s: " % label if label else ""
-        if prefix and text.startswith(prefix):
-            formatted = html_module.escape(prefix, quote=False) + telegram_html(text[len(prefix):])
-        else:
-            formatted = telegram_html(text)
-    payload = {"chat_id": chat, "text": formatted,
+def telegram_markdown(text, label=None):
+    """`text` as Telegram HTML, its '<label>: ' prefix escaped and left unformatted."""
+    import html as html_module
+    prefix = "%s: " % label if label else ""
+    if prefix and text.startswith(prefix):
+        return html_module.escape(prefix, quote=False) + telegram_html(text[len(prefix):])
+    return telegram_html(text)
+
+
+def telegram_post(token, method, payload, plain):
+    """telegram_call; a payload whose HTML Telegram cannot parse is sent once more as the `plain` text."""
+    try:
+        return telegram_call(token, method, payload)
+    except TelegramError as ex:
+        if not ("parse_mode" in payload and ex.status == 400 and re.search(r"pars\w*\s+entit", ex.description, re.I)):
+            raise
+        payload = dict(payload, text=plain)
+        del payload["parse_mode"]
+        return telegram_call(token, method, payload)
+
+
+def telegram_send(token, chat, text, silent=False, html=False, label=None, formatted=None):
+    """sendMessage with optional HTML, link previews off → the new message's ID. `formatted`: HTML that is ready
+    (a status), `text` then being its plain form."""
+    if formatted is None and html:
+        formatted = telegram_markdown(text, label)
+    payload = {"chat_id": chat, "text": text if formatted is None else formatted,
                "link_preview_options": {"is_disabled": True}}
-    if html:
+    if formatted is not None:
         payload["parse_mode"] = "HTML"
     if silent:
         payload["disable_notification"] = True
-    try:
-        result = telegram_call(token, "sendMessage", payload)
-    except TelegramError as ex:
-        if not (html and ex.status == 400 and re.search(r"pars\w*\s+entit", ex.description, re.I)):
-            raise
-        payload.pop("parse_mode")
-        payload["text"] = text
-        result = telegram_call(token, "sendMessage", payload)
+    result = telegram_post(token, "sendMessage", payload, text)
     return result.get("message_id") if isinstance(result, dict) else None
 
 
 # ───────────── the status text: what the status line shows, from saved state ─────────────
 
-def telegram_claude_line(where):
-    """The Claude part of the status line, named "Claude"; None where the lead bills an API key."""
+def telegram_claude_block(where):
+    """The Claude subscription's block with its offers; None where the lead bills an API key."""
     if session_paid_via(where) == "api":
         return None
-    return claude_status_line(where, "Claude")
+    mode, block = claude_block(where)
+    return block if mode == "api" else promo_block("claude", block)
+
+
+def telegram_codex_block(where):
+    """The Codex subscription's block with its offers; None where Codex is off or bills to a key."""
+    _, block = codex_block(where)
+    return promo_block("codex", block) if block or codex_reserve(where) is not None else None
 
 
 def telegram_status_text(where, sid=None, transcript=None):
-    """The Claude line, the pause, the Codex line, this session's tokens and the spend, as the status line shows them,
-    and under a subscription's line its limit promotions in words, as `orch status` gives them; last, which to spend
-    first when both the Claude week and the plan credits would expire."""
-    def offers(provider, line):
-        text = quietly(promo_text, provider) if line else None
-        return "%s offer: %s" % (display_name(provider), text) if text else None
+    """The status as Telegram HTML, from the blocks `orch status` renders: Claude (with the pause), the plan credits,
+    Codex, the API keys, this session's tokens, and which to spend first when both the Claude week and the plan
+    credits would expire."""
+    blocks = [quietly(telegram_claude_block, where)]
+    pause = quietly(watch_pause_line, sid)
+    if pause:
+        blocks.append(status_block(pause))
+    blocks += quietly(credits_blocks, where) or []
+    blocks.append(quietly(telegram_codex_block, where))
+    blocks.append(quietly(api_keys_block, where))
+    counters = session_counters(sid, transcript, where)
+    if counters:
+        session = status_block("Session in/out")
+        for _, name, tokens in counters:
+            status_row(session, "", "%s %s" % (name, tokens))
+        blocks.append(session)
+    both = quietly(both_surplus, where)
+    if both:
+        blocks.append(both[1])
+    return status_html(blocks, lambda text: telegram_mask(text, root=where)) or "no status data yet"
 
-    spend = quietly(spend_status_items, where) or []
-    claude, codex = quietly(telegram_claude_line, where), quietly(codex_status_part, where)
-    parts = [claude, offers("claude", claude), quietly(watch_pause_line, sid), codex, offers("codex", codex),
-             quietly(session_status_part, sid, transcript, where, spend)]
-    parts += quietly(both_surplus_lines, where) or []
-    return "\n".join(p for p in parts if p) or "no status data yet"
+
+def telegram_status_message(label, markup, token=None, root=None):
+    """(HTML, plain text) of a status message: '<label>: ' before it, secrets masked, whole lines dropped from the end
+    past Telegram's limit (each line closes its own tags)."""
+    import html
+    lines = telegram_mask(str(markup), token, root).split("\n")
+    if label:
+        lines[0] = "%s: %s" % (html.escape(label, quote=False), lines[0])
+    if len("\n".join(lines)) > TELEGRAM_MAX_CHARS:
+        while len(lines) > 1 and len("\n".join(lines)) > TELEGRAM_MAX_CHARS - 2:
+            lines.pop()
+        lines.append("…")
+    text = "\n".join(lines)
+    return text, status_plain(text)
 
 
 # ───────────── queueing (hooks) ─────────────
@@ -711,20 +749,34 @@ def telegram_changes(sid, events, watch=None, transcript=None):
             return
         key, root, cfg = conf
         modes = telegram_status_modes(cfg)
-        items, paused = [], False
+        items, markup, blocks_seen, paused = [], [], False, False
+
+        def mask(text):
+            return telegram_mask(text, root=root)
+
         for e in events:
             if not e:
                 continue
             if e.startswith("⏸ Lanewise: this session is paused"):
                 paused = True
                 continue
+            blocks = getattr(e, "blocks", None)          # an event of status blocks: short lines for the phone
+            suffix = ""
             if e is watch and e.startswith("⚠"):
-                e += "\nThe session will ask you: answer in the session%s." % (
+                suffix = "\nThe session will ask you: answer in the session%s." % (
                     " or in this chat" if telegram_channel_live() is True else "")
-            items.append(e)
+            items.append(e + suffix)
+            if blocks:
+                blocks_seen = True
+                markup.append(status_html(blocks, mask) + telegram_html(suffix))
+            else:
+                markup.append(telegram_html(mask(e + suffix)))
         add = []
         if items and "change" in modes:
-            add.append(telegram_entry("change", key, root, "\n".join(items), sid=sid))
+            entry = telegram_entry("change", key, root, "\n".join(items), sid=sid)
+            if blocks_seen:
+                entry["html"] = "\n".join(markup)
+            add.append(entry)
         if (items or paused) and "pinned" in modes:
             add.append(telegram_entry("pinned", key, root, sid=sid, transcript=transcript))
         if add:
@@ -823,13 +875,24 @@ def telegram_deliver(e, cfg, token, pinned):
     try:
         if e["kind"] != "pinned":
             body = str(e.get("text") or "")
+            if e.get("html"):                            # a change made of status blocks
+                markup, plain = telegram_status_message(label, e["html"], token, where)
+                telegram_send(token, chat, plain, formatted=markup)
+                return {"result": "sent"}
+            line = None
             if e["kind"] == "digest" and "line" in telegram_status_modes(cfg):
-                line = quietly(telegram_claude_line, where)
-                if line:
-                    body += "\n\n" + line
-            telegram_send(token, chat, telegram_text(label, body, token, where), html=True, label=label)
+                block = quietly(telegram_claude_block, where)
+                if block:
+                    line = status_html([block], lambda t: telegram_mask(t, token, where))
+            text = telegram_text(label, body, token, where)
+            if line is None:
+                telegram_send(token, chat, text, html=True, label=label)
+            else:
+                markup = telegram_markdown(text, label) + "\n\n" + line
+                telegram_send(token, chat, text + "\n\n" + status_plain(line), formatted=markup)
             return {"result": "sent"}
-        text = telegram_text(label, telegram_status_text(where, e.get("sid"), e.get("transcript")), token, where)
+        text, plain = telegram_status_message(label, telegram_status_text(where, e.get("sid"), e.get("transcript")),
+                                              token, where)
         same_chat = pinned.get("id") and str(pinned.get("chat")) == chat
         if same_chat and pinned.get("text") == text:
             return {"result": "unchanged"}
@@ -842,8 +905,9 @@ def telegram_deliver(e, cfg, token, pinned):
         if same_chat and not renew:
             kept = dict(stamp, id=pinned["id"], sent=pinned.get("sent") or pinned.get("at") or iso(t))
             try:
-                telegram_call(token, "editMessageText", {"chat_id": chat, "message_id": pinned["id"], "text": text,
-                                                         "link_preview_options": {"is_disabled": True}})
+                telegram_post(token, "editMessageText", {"chat_id": chat, "message_id": pinned["id"], "text": text,
+                                                         "parse_mode": "HTML",
+                                                         "link_preview_options": {"is_disabled": True}}, plain)
                 return {"result": "sent", "pinned": kept}
             except TelegramError as ex:
                 d = ex.description.lower()
@@ -852,7 +916,7 @@ def telegram_deliver(e, cfg, token, pinned):
                 if not ("message to edit not found" in d or "message can't be edited" in d
                         or "message_id_invalid" in d):
                     raise                                 # gone: a new one below, nothing to unpin
-        mid = telegram_send(token, chat, text, silent=True)
+        mid = telegram_send(token, chat, plain, silent=True, formatted=text)
         out = {"result": "sent", "pinned": dict(stamp, id=mid, sent=iso(t))}
         try:
             telegram_call(token, "pinChatMessage", {"chat_id": chat, "message_id": mid, "disable_notification": True})
@@ -1293,8 +1357,8 @@ def cmd_telegram_status(a, key, root):
     return 0
 
 
-def telegram_send_now(key, root, kind, body_fn):
-    """A synchronous send for test/send: → exit code, the result printed."""
+def telegram_send_now(key, root, kind, body_fn, status=False):
+    """A synchronous send for test/send: → exit code, the result printed. `status`: body_fn gives the status HTML."""
     if telegram_off():
         print("orch: sending to Telegram is off (ORCH_TELEGRAM=%s)" % os.environ.get("ORCH_TELEGRAM"), file=sys.stderr)
         return 1
@@ -1311,8 +1375,12 @@ def telegram_send_now(key, root, kind, body_fn):
     if not token:
         raise SystemExit("orch: %s" % telegram_bot_text(cfg, root))
     try:
-        telegram_send(token, str(cfg["chat"]), telegram_text(cfg["label"], body_fn(cfg), token, root),
-                      html=True, label=cfg["label"])
+        if status:
+            markup, plain = telegram_status_message(cfg["label"], body_fn(cfg), token, root)
+            telegram_send(token, str(cfg["chat"]), plain, formatted=markup)
+        else:
+            telegram_send(token, str(cfg["chat"]), telegram_text(cfg["label"], body_fn(cfg), token, root),
+                          html=True, label=cfg["label"])
     except TelegramError as ex:
         error = telegram_scrub(str(ex), token)
         telegram_record_send(key, kind, error)
@@ -1359,7 +1427,7 @@ def cmd_telegram(a):
                 raise SystemExit("orch: the status on request is off for this project: orch telegram set "
                                  "status=<modes>,ask turns it on")
             sid = session_id()
-            return telegram_send_now(key, root, "status", lambda cfg: telegram_status_text(root, sid))
+            return telegram_send_now(key, root, "status", lambda cfg: telegram_status_text(root, sid), status=True)
         text = " ".join(getattr(a, "text", None) or []).strip()
         if not text:
             raise SystemExit("orch: orch telegram send TEXT… (or --status)")

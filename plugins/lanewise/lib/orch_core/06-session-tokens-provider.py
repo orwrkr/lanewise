@@ -498,6 +498,22 @@ def quietly(fn, *args):
         return None
 
 
+def session_counters(sid, transcript_path, where=None):
+    """[(lowercase account label, display name, '370k/111k +28M cache')] of this session, one per account; empty
+    without a session or on any error."""
+    if not sid:
+        return []
+    try:
+        totals = session_tokens(sid, transcript_path, native_account(where), where)
+        return [(str(acct).lower(), scope_name(acct),
+                 "%s/%s%s" % (fmt_tok(d["input"]), fmt_tok(d["output"]),
+                              (" +%s cache" % fmt_tok(d["cache"])) if d.get("cache") else ""))
+                for acct, d in sorted(totals.items(), key=lambda kv: account_sort_key(kv[0]))
+                if d["input"] + d["output"] > 0]
+    except Exception:
+        return []
+
+
 def session_status_part(sid, transcript_path, where=None, spend=None):
     """'Session in/out: Claude 370k/111k +28M cache\n  DeepSeek@work 90k/9k (est. $0.99/$12, account $9.73)', or None
     with nothing to show. One counter per account (profile label), never a sum over a provider's accounts; cache reads
@@ -507,17 +523,7 @@ def session_status_part(sid, transcript_path, where=None, spend=None):
     (the ledger's key), since two accounts can display alike; a scope with money but no tokens in this session follows
     the counters on a line of its own, and with no tokens at all the line is only those, with no 'Session in/out:'
     heading. Any error in the tokens costs only the tokens."""
-    counters = []
-    if sid:
-        try:
-            totals = session_tokens(sid, transcript_path, native_account(where), where)
-            counters = [(str(acct).lower(), scope_name(acct),
-                         "%s/%s%s" % (fmt_tok(d["input"]), fmt_tok(d["output"]),
-                                      (" +%s cache" % fmt_tok(d["cache"])) if d.get("cache") else ""))
-                        for acct, d in sorted(totals.items(), key=lambda kv: account_sort_key(kv[0]))
-                        if d["input"] + d["output"] > 0]
-        except Exception:
-            counters = []
+    counters = session_counters(sid, transcript_path, where)
     extra = {label: text for label, _, text in spend or ()}
     parts = []
     for label, name, tokens in counters:

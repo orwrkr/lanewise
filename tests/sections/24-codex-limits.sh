@@ -42,8 +42,8 @@ EOF
 out=$(cx_status); contains "$out" "Codex · 5h 30%" "codex status line: compact five-hour"
 contains "$out" "week 20%" "codex status line: compact week"
 out=$($ORCH status)
-contains "$out" "Codex subscription: 5-hour window 30% used" "codex: five-hour window read from the swapped secondary slot"
-contains "$out" "week 20%" "codex: week read from the swapped primary slot"
+contains "$(flat "$out")" "Codex subscription.*5-hour window 30% " "codex: five-hour window read from the swapped secondary slot"
+contains "$(flat "$out")" "week 20%" "codex: week read from the swapped primary slot"
 
 # a rollout larger than the tail size, newest event at the end
 rm -rf "$T/cx2"; mkdir -p "$T/cx2/sessions/2026/11/01"
@@ -85,9 +85,9 @@ rm -rf "$T/cx5"; mkdir -p "$T/cx5/sessions/2026/11/02"
 export CODEX_HOME; CODEX_HOME="$(native "$T/cx5")"
 $PY "$(native "$T/gen_rollout.py")" "$(native "$T/cx5/sessions/2026/11/02/rollout-0001.jsonl")" 10 2 95 168
 out=$($ORCH status)         # no status line ran first: routing must not depend on one being configured
-contains "$out" "Codex subscription: 5-hour window 10% used" "codex: orch status reads the limits by itself"
-contains "$out" "week 95%" "codex: week over the cap in status"
-contains "$out" "TIGHT: treat Codex as low" "codex: week over the cap → TIGHT"
+contains "$(flat "$out")" "Codex subscription.*5-hour window 10% " "codex: orch status reads the limits by itself"
+contains "$(flat "$out")" "week 95%" "codex: week over the cap in status"
+contains "$(flat "$out")" "Codex subscription — TIGHT .*treat Codex as low" "codex: week over the cap → TIGHT"
 
 # weekly projection counts only after 24 h of the week
 rm -rf "$T/cx6a" "$T/cx6b"; mkdir -p "$T/cx6a/sessions/2026/11/02" "$T/cx6b/sessions/2026/11/02"
@@ -95,17 +95,17 @@ $PY "$(native "$T/gen_rollout.py")" "$(native "$T/cx6a/sessions/2026/11/02/rollo
 $PY "$(native "$T/gen_rollout.py")" "$(native "$T/cx6b/sessions/2026/11/02/rollout-0001.jsonl")" 10 2 15 143
 export CODEX_HOME; CODEX_HOME="$(native "$T/cx6a")"
 cx_status >/dev/null
-out=$($ORCH status); grep -q "TIGHT: treat Codex as low" <<<"$out" && bad "codex: weekly projection before 24 h raised TIGHT: $out" || ok "codex: weekly projection before 24 h is ignored"
+out=$($ORCH status); grep -q "Codex subscription — TIGHT" <<<"$out" && bad "codex: weekly projection before 24 h raised TIGHT: $out" || ok "codex: weekly projection before 24 h is ignored"
 CODEX_HOME="$(native "$T/cx6b")"
 cx_status >/dev/null
-out=$($ORCH status); contains "$out" "TIGHT: treat Codex as low" "codex: weekly projection after 24 h → TIGHT"
+out=$($ORCH status); contains "$(flat "$out")" "Codex subscription — TIGHT .*treat Codex as low" "codex: weekly projection after 24 h → TIGHT"
 
 # the 💡 event fires once on a mode change
 rm -rf "$T/cx7"; mkdir -p "$T/cx7/sessions/2026/11/02"
 export CODEX_HOME; CODEX_HOME="$(native "$T/cx7")"
 $PY "$(native "$T/gen_rollout.py")" "$(native "$T/cx7/sessions/2026/11/02/rollout-0001.jsonl")" 10 2 15 168
 echo '{"session_id":"s-cx"}' | $ORCH statusline >/dev/null
-out=$(echo '{"session_id":"s-cx"}' | $ORCH hook session-start); contains "$out" "Codex subscription: 5-hour window 10% used" "codex: session-start shows the Codex line"
+out=$(echo '{"session_id":"s-cx"}' | $ORCH hook session-start); contains "$(flat "$out")" "Codex subscription.*5-hour window 10% " "codex: session-start shows the Codex line"
 out=$(echo '{"session_id":"s-cx"}' | $ORCH hook user-prompt); grep -q "Codex subscription" <<<"$out" && bad "codex: event before a mode change: $out" || ok "codex: no event while the mode is unchanged"
 $PY "$(native "$T/gen_rollout.py")" "$(native "$T/cx7/sessions/2026/11/02/rollout-0001.jsonl")" 10 2 95 168
 $PY - "$(native "$ORCH_HOME/codex_usage.json")" <<'EOF' && ok "codex: cache aged past the refresh throttle" || bad "codex: could not age the cache"
@@ -118,8 +118,8 @@ for k, v in d.items():
 json.dump(d, open(p, "w", encoding="utf-8"))
 EOF
 echo '{"session_id":"s-cx"}' | $ORCH statusline >/dev/null
-out=$(echo '{"session_id":"s-cx"}' | $ORCH hook user-prompt); contains "$out" "💡 Codex subscription:" "codex: a mode change → 💡 event"
-contains "$out" "TIGHT: treat Codex as low" "codex: the event names TIGHT"
+out=$(echo '{"session_id":"s-cx"}' | $ORCH hook user-prompt); contains "$out" "💡 🟡 Codex subscription — TIGHT" "codex: a mode change → 💡 event"
+contains "$out" "→ treat Codex as low" "codex: the event names TIGHT"
 out=$(echo '{"session_id":"s-cx"}' | $ORCH hook user-prompt); grep -q "Codex subscription" <<<"$out" && bad "codex: event repeated" || ok "codex: a mode change is announced once"
 
 # the cache is keyed per account (CODEX_HOME)
@@ -274,20 +274,20 @@ cx_early() {     # NAME USED_5H MINUTES_INTO_THE_WINDOW
   $PY "$(native "$T/gen_rollout.py")" "$(native "$T/$1/sessions/2026/11/02/rollout-0001.jsonl")" "$2"       "$($PY -c "print((300 - $3) / 60)")" 2 168
 }
 cx_early cxe1 15 5
-out=$($ORCH status); contains "$out" "Codex subscription: 5-hour window 15% used" "codex: 15% used 5 min after a reset is in the line"
+out=$($ORCH status); contains "$(flat "$out")" "Codex subscription.*5-hour window 15% used" "codex: 15% used 5 min after a reset is in the line"
 lacks "$out" "TIGHT" "codex: 15% used 5 min after a reset is not TIGHT"
 out=$(cx_status); contains "$out" "Codex · 5h 15%" "codex: 15% used 5 min after a reset in the compact text"
 lacks "$out" "tight" "codex: 15% used 5 min after a reset has no mode in the compact text"
 cx_early cxe2 50 55
 out=$($ORCH status); lacks "$out" "TIGHT" "codex: 50% used 55 min in is still too early to project"
 cx_early cxe3 50 65
-out=$($ORCH status); contains "$out" "TIGHT: treat Codex as low" "codex: 50% used 65 min in projects past the reserve → TIGHT"
+out=$($ORCH status); contains "$(flat "$out")" "Codex subscription — TIGHT .*treat Codex as low" "codex: 50% used 65 min in projects past the reserve → TIGHT"
 out=$(cx_status); contains "$out" "tight: 5h" "codex: the projection past the reserve in the compact text"
 cx_early cxe4 80 120
-out=$($ORCH status); contains "$out" "TIGHT: treat Codex as low" "codex: 80% used two hours in → TIGHT"
+out=$($ORCH status); contains "$(flat "$out")" "Codex subscription — TIGHT .*treat Codex as low" "codex: 80% used two hours in → TIGHT"
 out=$(cx_status); contains "$out" "tight: 5h" "codex: 80% used two hours in, compact text"
 cx_early cxe5 95 10
-out=$($ORCH status); contains "$out" "TIGHT: treat Codex as low" "codex: 95% used 10 min in → TIGHT at once"
+out=$($ORCH status); contains "$(flat "$out")" "Codex subscription — TIGHT .*treat Codex as low" "codex: 95% used 10 min in → TIGHT at once"
 out=$(cx_status); contains "$out" "tight: 5h" "codex: 95% used 10 min in, compact text"
 
 # a measurement older than the freshness constant is marked stale on the codex line too
@@ -308,7 +308,7 @@ json.dump(d, open(p, "w", encoding="utf-8"))
 EOF
 out=$(cx_status); contains "$out" "stale:" "codex: a stale measurement is marked"
 contains "$out" "5h 30% → ≈5[0-9]% by [0-9][0-9]:[0-9][0-9] · .*stale: 2[0-9]m" "codex: a stale measurement keeps its projection beside the window, with its age"
-out=$($ORCH status); contains "$out" "(measured [^,]*, [2-5][0-9]m ago; stale: the next Codex run refreshes it)" "codex: the budget line says how old a stale measurement is and what refreshes it"
+out=$($ORCH status); contains "$(flat "$out")" "measured [^,]*, [2-5][0-9]m ago · stale: the next Codex run refreshes it" "codex: the budget line says how old a stale measurement is and what refreshes it"
 
 # Codex profile off → no line even with data
 rm -rf "$T/cxoff"; mkdir -p "$T/cxoff/sessions/2026/11/02"

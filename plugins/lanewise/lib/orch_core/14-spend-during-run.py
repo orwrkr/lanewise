@@ -69,13 +69,6 @@ def spend_high_scopes(where, scopes=None):
     return out
 
 
-def spend_status_part(where):
-    """A one-line 'API spend: …' summary for status, or None when nothing is at ≥ 80%."""
-    parts = ["%s $%.2f/$%.0f (%.0f%%)" % (scope_name(s), spent, limit, ratio * 100)
-             for s, spent, limit, ratio in spend_high_scopes(where)]
-    return ("API spend: " + " · ".join(parts)) if parts else None
-
-
 def limit_text(limit):
     """'$10' for a whole limit, '$12.16' for one that is not: a limit must not misread when it is shown."""
     return "$%d" % round(limit) if abs(limit - round(limit)) < 0.005 else "$%.2f" % limit
@@ -217,45 +210,72 @@ def credits_shown_spent(f, spent):
     return spent
 
 
-def credits_status_lines(where):
-    """'Claude plan credits: …' for orch status and SessionStart: what is left, until when, the pace and the state
-    the routing rule reads (SURPLUS → spend them; else only while Claude is TIGHT)."""
+CREDITS_VERDICTS = {"used": "EXHAUSTED", "tight": "TIGHT", "surplus": "SURPLUS", "keep": "OK"}
+
+
+def credits_blocks(where):
+    """'Claude plan credits' blocks, one per scope: what is left, until when, the pace and the state the routing rule
+    reads (SURPLUS → spend them; else only while Claude is TIGHT)."""
     out = []
     records = None
-    for scope in credit_scopes(where):
+    scopes = credit_scopes(where)
+    for scope in scopes:
         try:
             if records is None:
                 records, _ = spend_cache_update()
             f = credits_forecast(scope, where, records)
         except Exception:                 # one unreadable scope must not cost orch status or SessionStart the rest
             continue
-        source = ""
+        block = status_block("Claude plan credits", CREDITS_VERDICTS[f["state"]], short="Plan credits",
+                             tag=scope_name(scope))
+        left = "$%.2f of %s" % (cents_down(f["left"]), limit_text(f["limit"]))
+        end = f["end"].astimezone()     # a date, as the phone shows it: a period's end is days away
+        status_row(block, "left", "%s until %s (%s)" % (left, end.strftime("%b %d %H:%M"), human_delta(end)),
+                   phone="%s left, until %s" % (left, end.strftime("%b %d")),
+                   phone_note=scope_name(scope) if len(scopes) > 1 else None)
         if f.get("console"):
-            source = " (Console %s at %s, less orch's runs since)" % (
-                money(f["console"][0], "USD"), manual_at_text(f["console"][1]))
-        line = "Claude plan credits (%s): $%.2f of %s left%s until %s (%s)" % (
-            scope_name(scope), cents_down(f["left"]), limit_text(f["limit"]), source,
-            f["end"].strftime("%b %d %H:%M"), human_delta(f["end"]))
-        pace = "at $%.2f/day" % f["pace"]
+            status_row(block, "console", "%s at %s; left is that less orch's runs since" % (
+                money(f["console"][0], "USD"), manual_at_text(f["console"][1])), detail=True, phone=False)
+        pace = "$%.2f/day" % f["pace"]
         if f["state"] == "used":
-            line += " — %s; Claude work goes to the subscription or other providers" % (
-                "blocked (orch quota show)" if f["blocked"] else "used up")
+            state = "blocked (orch quota show)" if f["blocked"] else "used up"
+            status_row(block, "state", state, phone=state)
+            status_advice(block, "Claude work goes to the subscription or other providers",
+                          phone="use the subscription or other providers")
         elif f["state"] == "tight":
-            line += "; %s they run out before then — TIGHT: only while Claude is TIGHT" % pace
+            status_row(block, "pace", pace + ": runs out before then", phone=pace + " → run out before then")
+            status_advice(block, "only while Claude is TIGHT")
         elif f["state"] == "surplus":
-            line += "; %s ≈$%.2f would expire — SURPLUS: give Claude work to orch run claude-sdk" % (
-                pace, cents_down(f["expire"]))
+            expire = "≈$%.2f would expire" % cents_down(f["expire"])
+            status_row(block, "pace", "%s: %s" % (pace, expire), phone="%s → %s" % (pace, expire))
+            status_advice(block, "give Claude work to orch run claude-sdk")
         else:
+            over = "≈$%.2f would be left over" % cents_down(f["expire"])
+            status_row(block, "pace", "%s: %s" % (pace, over), phone="%s → %s" % (pace, over))
             surplus_from = f["end"] - dt.timedelta(days=CREDITS_SURPLUS_DAYS)
-            line += "; %s ≈$%.2f would be left over — keep them for a TIGHT Claude week%s" % (
-                pace, cents_down(f["expire"]), (" (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d"))
-                if surplus_from > now() else "")
-        out.append(line)
+            status_advice(block, "keep them for a TIGHT Claude week%s" % (
+                " (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d") if surplus_from > now() else ""),
+                phone="keep for a TIGHT Claude week")
+        quietly(credits_detail_rows, block, scope, where, f, records)
+        block["items"].sort(key=lambda i: i["kind"] == "advice")      # the advice last, after the details
+        out.append(block)
     return out
 
 
+def credits_detail_rows(block, scope, where, f, records):
+    """The spend against the period's credits (as the status line shows it) and a session budget, if the profile has
+    one."""
+    spent = credits_shown_spent(f, current_spend(scope, where, records))
+    status_row(block, "spent", "$%.2f of %s (%s)%s" % (
+        spent, limit_text(f["limit"]), counter_cover(load_spend_limits()[0], scope, where),
+        ", from the Console's figure" if f.get("console") else ""), detail=True, phone=False)
+    for prof, label in active_profiles(where):
+        if label == scope and has_session_budget(prof):
+            status_row(block, "session", session_budget_text(prof), detail=True, phone=False)
+
+
 def both_surplus(where):
-    """(side, line) when the Claude week and a plan's API credits would both expire unused: `week` or `credits`, the
+    """(side, block) when the Claude week and a plan's API credits would both expire unused: `week` or `credits`, the
     one with more to lose and so to spend first; else None. The week's loss is its unused share at the API-rate value
     of a point (week_point_value), the credits' is dollars; without a value per point the unused share of the week is
     compared with the expiring share of the credits left. The two are only compared, never added."""
@@ -279,15 +299,18 @@ def both_surplus(where):
     if expire <= 0 or left <= 0:
         return None
     unused, value = week[0], week_point_value(snap)
+    block = status_block("Both would expire unused", "SURPLUS")
     if value:
         worth = unused * value
         side = "week" if worth >= expire else "credits"
-        figures = "the Claude week ≈$%.0f (%d%% of the week), the plan credits ≈$%.0f" % (worth, pct(unused), expire)
+        status_row(block, "Claude week", "≈$%.0f (%d%% of the week)" % (worth, pct(unused)))
+        status_row(block, "plan credits", "≈$%.0f" % expire)
     else:
         share = 100.0 * expire / left
         side = "week" if unused >= share else "credits"
-        figures = ("the Claude week ≈%d%% of the week, the plan credits ≈$%.0f (%d%% of the credits left; no value "
-                   "per week point, so the shares are compared)" % (pct(unused), expire, pct(share)))
+        status_row(block, "Claude week", "≈%d%% of the week" % pct(unused))
+        status_row(block, "plan credits", "≈$%.0f (%d%% of the credits left)" % (expire, pct(share)))
+        status_row(block, "compared", "the shares: no value per week point", phone=False)
     if side == "week":
         claude = "orch run claude" if os.environ.get("ORCH_LEAD") else "Claude subagents"
         advice = "spend the Claude week first: give Claude work to %s before orch run claude-sdk" % claude
@@ -295,13 +318,8 @@ def both_surplus(where):
             advice += " (once the 5-hour window is no longer TIGHT)"
     else:
         advice = "spend the plan credits first: give Claude work to orch run claude-sdk (it does not use the week)"
-    return side, "Both would expire unused: %s — %s." % (figures, advice)
-
-
-def both_surplus_lines(where):
-    """The comparison of both_surplus for orch status and the Telegram status: one line, or none."""
-    both = both_surplus(where)
-    return [both[1]] if both else []
+    status_advice(block, advice)
+    return side, block
 
 
 def credits_available(where):

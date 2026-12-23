@@ -199,15 +199,16 @@ is counted from the first use in the period (the first recorded run, or the time
 earlier; at least one day), not from the period's start: credits are often first used mid-period and in bursts.
 `SURPLUS` (credits would expire unused within the period's last week) sends Claude work to them; otherwise they are
 kept for a week when the Claude subscription is `TIGHT`, and the `TIGHT` advice then names them first. The status line
-and the Telegram status show the same state next to the key's spend.
+shows the same state next to the key's spend, the Telegram status the same block as `orch status`.
 
 Anthropic offers no balance API for an ordinary key, and the credits are also spent outside `orch` (the Console's
 Workbench, other programs on the same key), while the forecast only sees `orch`'s own finished runs. So type in what
 the Console shows: `orch balance claude-sdk@credits --set 92.77 [--at 00:39]` (`--at`: `HH:MM` today, or an ISO time;
 default now). From then on what is left is that figure less `orch`'s runs recorded after it, and `orch status` says so
-(`Console $92.77 at 00:39, less orch's runs since`); a figure from an earlier period is ignored. A later `orch balance`
-fetch never overwrites it. With such a figure the status line and the `API keys` line of `orch status` show the credits'
-spend as the Console would: `est. $30.78/$100` beside `$69.22 of $100 left`, the limit less what is left (the spend
+(`console   $92.77 at 00:39; left is that less orch's runs since`); a figure from an earlier period is ignored. A later
+`orch balance` fetch never overwrites it. With such a figure the status line and the plan credits block of `orch status`
+show the credits' spend as the Console would: `est. $30.78/$100` on the status line, `spent   $30.78 of $100` beside
+`left   $69.22 of $100` in the block, the limit less what is left (the spend
 limit check of `orch run` still uses `orch`'s own counter).
 
 The SDK needs Python 3.10 or newer and packages of its own, so it lives in its own virtual environment; `orch` and the
@@ -331,7 +332,8 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
   with hooks off or no plugin installed, so they never load the guard either; the same refusal is their protection.
 - **If the list cannot be read** (broken JSON, an unknown version, an invalid glob), the guard denies the file and
   shell tools for every path and `orch run` starts no executor until it is fixed (`orch private list` says what is
-  wrong). `orch status` and the session start show `Private paths: 3 rules, 12 files (…)` when the project has any.
+  wrong). `orch status` and the session start show a `Private paths` block (`covered   3 rules, 12 files (…)`) when the
+  project has any.
 
 ## Usage
 
@@ -382,8 +384,24 @@ window and 10% of the week by default) is kept for your other sessions and as a 
 Each figure is used with its own measurement time: a five-hour sample older than 20 minutes shows its age and cannot
 enable SURPLUS, while a weekly overrun raises TIGHT without current five-hour numbers.
 
-The mode appears in `orch status` and at session start, and the orchestrator gets an event when it changes. The
-numbers come from Claude Code itself, which passes them to the status line command (`rate_limits`). Set Lanewise's
+The mode appears in `orch status` and at session start, in the heading of the Claude block, and the orchestrator
+gets an event, the same block, when it changes:
+
+```
+🔵 Claude subscription — SURPLUS
+   5-hour window   6% now, ≈30% by 03:00 (in 3h 56m)
+   week            87% now, ≈94% by Wed 06:00 · reserve 10%
+   sessions        3 active
+   → until 03:00 give subtasks to Claude subagents, not to API-billed executors: ≈60% of the window
+     would expire · unused beyond the reserve at the current pace (window average); API-billed:
+     DeepSeek, API-key profiles · orch guide budget
+   offer           usage counts ×0.5 until Jan 4 03:00
+```
+
+`orch status` shows each source as such a block (plan credits, Codex, API keys, local models, private paths,
+restrictions, profiles, manual tasks), its verdict in the heading (`🔵 SURPLUS` spend it, `🟡 TIGHT` conserve,
+`🔴 EXHAUSTED`, `🟢 OK`), one fact per line and the advice after `→`; `orch status --brief` (the session start) the
+same with less detail, and the Telegram status the same blocks in short lines for a phone. The numbers come from Claude Code itself, which passes them to the status line command (`rate_limits`). Set Lanewise's
 command as your status line once, in `~/.claude/settings.json`:
 
 ```json
@@ -422,18 +440,20 @@ orch promo                                                                      
 orch promo remove claude --index 1                                                                # drop a window
 ```
 
-`orch status` and the Telegram status then say `usage counts ×0.5 until Jan 4 03:00` and `free limit reset available
-until Dec 25 10:59 (claude.ai Settings > Usage)`, and the status line `×0.5 · ↺ free reset by Fri`. You use the reset,
+`orch status` then says `usage counts ×0.5 until Jan 4 03:00` and `free limit reset available until Dec 25 10:59 ·
+claude.ai Settings > Usage` in its `offer` rows, the Telegram status `🎁 usage ×0.5 until Jan 4 03:00` and `🎁 free
+reset until Dec 25 10:59`, and the status line `×0.5 · ↺ free reset by Fri`. You use the reset,
 in claude.ai; Lanewise reminds you 24 and 3 hours before it expires, names it in the pause question, and marks it used
 when it sees the week drop by 10 points or more with its reset time unchanged (or `orch promo reset claude --used`).
 Codex offers work the same way (`orch promo add codex …`) — `orch guide budget`.
 
-A project whose Claude or Codex profile has an API `key` is API-billed instead: no subscription line, no mode, and the
+A project whose Claude or Codex profile has an API `key` is API-billed instead: no subscription block, no mode, and the
 session doesn't write its numbers into the shared snapshot.
 
 Codex's limits are read the same way from its own session logs (`$CODEX_HOME/sessions/…`, an undocumented format
-parsed defensively) and shown as a `Codex subscription: …` line next to the Claude one, with `TIGHT: treat Codex
-as low` when a window or its projection reaches the reserve — see the `codex` profile's `reserve`/`week_reserve`.
+parsed defensively) and shown as a `Codex subscription` block next to the Claude one, `🟡 Codex subscription — TIGHT`
+with `→ treat Codex as low` when a window or its projection reaches the reserve — see the `codex` profile's
+`reserve`/`week_reserve`.
 The status line gets up to three more blocks: `⏸ paused until 16:50` while the session is paused, the Codex limits,
 and the current session's tokens per account, one account per
 line — the first on the heading line, each further one indented by two spaces — with cache reads as a third figure and
@@ -590,7 +610,7 @@ What a project binding gives you:
 - **A corrupted file doesn't re-enable what you turned off.** If `profiles.json` can't be read, CLI executors and manual tasks are not started, and `orch status` warns about it.
 
 A profile with an API `key` is **API-billed** (per token), not a subscription: `orch status` shows it bills to the key,
-there is no `Claude subscription:` / `Codex subscription:` line and no SURPLUS/TIGHT, and routing treats it as the
+there is no `Claude subscription` / `Codex subscription` block and no SURPLUS/TIGHT, and routing treats it as the
 offload lane. The key is *explicit-only* — only the profile's `key` supplies it, so a stray `CODEX_API_KEY=` line in
 `secrets.env` never switches a login profile to API billing. A rejected key (401) names the profile and is an ordinary
 error; an exhausted balance still reports the limit as usual.

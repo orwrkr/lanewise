@@ -152,8 +152,9 @@ def detect_lead():
         return None
 
 
-def lead_line():
-    """'Lead: DeepSeek@work · DeepSeek V4 Pro …' for status / SessionStart, or None in a Claude-led session."""
+def lead_block():
+    """The 'Lead: DeepSeek@work · DeepSeek V4 Pro …' block for status / SessionStart, or None in a Claude-led
+    session."""
     lead = os.environ.get("ORCH_LEAD")
     if not lead:
         return None
@@ -162,11 +163,15 @@ def lead_line():
         lane = "off (%s)" % claude.source if claude.name == "off" else "only as an executor: orch run claude"
     except ProfileError as ex:
         lane = "unknown (%s)" % ex
-    note = (" Its token is none of your profiles' keys, so this session's spend is not under a profile's limit."
-            if os.environ.get("ORCH_LEAD_KEY") == "none" else "")
-    return ("Lead: %s · %s %s — you are not Claude; orch-* subagents run on this model too. Claude: %s.%s "
-            "Read `orch guide lead` before planning." % (
-                scope_name(lead), display_name(os.environ.get("ORCH_LEAD_MODEL")) or "?", lead_via_text(), lane, note))
+    block = status_block("Lead: %s · %s %s" % (
+        scope_name(lead), display_name(os.environ.get("ORCH_LEAD_MODEL")) or "?", lead_via_text()))
+    status_row(block, "you are", "not Claude; orch-* subagents run on this model too")
+    status_row(block, "Claude", lane)
+    if os.environ.get("ORCH_LEAD_KEY") == "none":
+        status_row(block, "token", "none of your profiles' keys, so this session's spend is not under a profile's "
+                                   "limit")
+    status_advice(block, "Read `orch guide lead` before planning.")
+    return block
 
 
 def detected_lead_spend_line():

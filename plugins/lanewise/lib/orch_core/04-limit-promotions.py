@@ -146,22 +146,34 @@ def promo_shown_windows(provider):
             if hi > t and lo <= t + dt.timedelta(hours=PROMO_SOON_H)]
 
 
+def promo_offers(provider):
+    """[(text, where to use it or None, the phone's line)] of the provider's offers now."""
+    out = []
+    for lo, hi, f, on in promo_shown_windows(provider):
+        span = "%suntil %s" % ("" if on else "from %s " % promo_clock(lo), promo_clock(hi))
+        out.append(("usage counts ×%g %s" % (f, span), None, "🎁 usage ×%g %s" % (f, span)))
+    return out + [("free limit reset available until %s" % promo_clock(by), PROMO_WHERE[promo_base(provider)],
+                   "🎁 free reset until %s" % promo_clock(by)) for by, _ in promo_resets(provider)]
+
+
 def promo_text(provider):
     """'usage counts ×0.5 until Jan 4 03:00; free limit reset available until Dec 25 10:59 (claude.ai Settings > Usage)'
     — the provider's offers now, or ''."""
-    parts = ["usage counts ×%g %suntil %s" % (f, "" if on else "from %s " % promo_clock(lo), promo_clock(hi))
-             for lo, hi, f, on in promo_shown_windows(provider)]
-    parts += ["free limit reset available until %s (%s)" % (promo_clock(by), PROMO_WHERE[promo_base(provider)])
-              for by, _ in promo_resets(provider)]
-    return "; ".join(parts)
+    return "; ".join(text + (" (%s)" % where if where else "") for text, where, _ in promo_offers(provider))
 
 
-def promo_line(provider, line):
-    """A subscription line of `orch status` with the provider's offers at its end; the offers alone without a line."""
-    text = promo_text(provider)
-    if not text:
-        return line
-    return "%s Offer: %s." % (line or "%s subscription: no current numbers." % display_name(provider), text)
+def promo_block(provider, block):
+    """A subscription's status block with the provider's offers as its last rows; a block for the offers alone when
+    there is none; `block` as it is without offers."""
+    offers = promo_offers(provider)
+    if not offers:
+        return block
+    if block is None:
+        block = status_block("%s subscription" % display_name(provider), short=display_name(provider))
+        status_row(block, "numbers", "no current numbers")
+    for n, (text, where, phone) in enumerate(offers):
+        status_row(block, "" if n else "offer", text, note=where, keep_note=True, phone=phone)
+    return block
 
 
 def promo_marks(provider):

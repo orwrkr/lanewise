@@ -1687,9 +1687,9 @@ def private_manual_refusal(writes=False, base=None):
             "not hold them" % (where, ", and the worktree of a task that changes files sits inside the project" if writes else ""))
 
 
-def private_status_line(where):
-    """'Private paths: 3 rules, 12 files (enforced …; orch private list)' for a project that has private paths, else
-    None. The count stops at PRIVATE_COUNT_CAP."""
+def private_status_block(where):
+    """The 'Private paths' block ('3 rules, 12 files (enforced …; orch private list)') for a project that has private
+    paths, else None. The count stops at PRIVATE_COUNT_CAP."""
     try:
         if not private_list_present():
             return None
@@ -1697,21 +1697,25 @@ def private_status_line(where):
         pass                            # not "no list": the next lines say what is wrong
     rules, err = private_rules()
     if err:
-        return ("Private paths: the list cannot be read, so Read, Edit, Write, Grep and Bash are denied until it is "
-                "fixed (orch private list)")
+        block = status_block("Private paths", "BLOCKED")
+        status_row(block, "list", "the list cannot be read, so Read, Edit, Write, Grep and Bash are denied until it "
+                                  "is fixed (orch private list)")
+        return block
     key = private_key(where)
     related = private_related(key, private_origin(where), rules)
     if not related:
         return None
     hits, truncated = private_scan(where, rules, limit=PRIVATE_COUNT_CAP, count=True)
     files = private_count(hits, truncated)
-    line = "Private paths: %d rule%s, %s file%s (enforced for Claude and executors; orch private list)" % (
-        len(related), "" if len(related) == 1 else "s", files, "" if files == 1 else "s")
+    block = status_block("Private paths")
+    status_row(block, "covered", "%d rule%s, %s file%s (enforced for Claude and executors; orch private list)" % (
+        len(related), "" if len(related) == 1 else "s", files, "" if files == 1 else "s"))
     imports = private_imports(where, rules)
     if imports:
-        line += ("; warning: %s imports a private file (%s), which Claude Code loads itself, past the guard: remove "
-                 "the import" % (imports[0][0], imports[0][1]))
-    return line
+        status_row(block, "warning", "%s imports a private file (%s), which Claude Code loads itself, past the guard: "
+                                     "remove the import" % (imports[0][0], imports[0][1]),
+                   phone="%s imports a private file: remove the import" % imports[0][0])
+    return block
 
 
 # ── orch private ─────────────────────────────────────────────────────────────────────────────────────────────────────

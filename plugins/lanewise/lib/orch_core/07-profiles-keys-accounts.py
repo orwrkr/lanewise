@@ -493,37 +493,46 @@ def describe_profile(prof, profs=None):
     return " · ".join(parts)
 
 
-def profile_lines(where, data=None, budget=True):
-    """Effective profile of every provider for a directory (orch status, profile show). `orch status` passes
-    budget=False: its API keys lines already carry the session budget."""
-    if data is None:
-        data, err = load_profiles()
-        if err:
-            warn_state(PROFILES_FILE, err)
-            return ["⚠ " + err + " — CLI executors and manual tasks will not start until the file is fixed"]
+def profile_entries(where, data, budget=True):
+    """[(label or "", text)] of the directory's project rules and of every provider's effective profile, a provider's
+    further lines without a label."""
     root = canon_path(project_root(where))
-    lines = ["  Project rules%s: %s" % ("" if directory == root else " (%s)" % directory, value)
-             for directory, value in project_rules_for(data, where)]
+    out = [("Project rules%s" % ("" if directory == root else " (%s)" % directory), value)
+           for directory, value in project_rules_for(data, where)]
     for provider in managed_providers(data):
         try:
             prof = resolve_profile(provider, where, data=data)
         except ProfileError as ex:
-            lines.append("  %-12s ⚠ %s" % (display_name(provider), ex))
+            out.append((display_name(provider), "⚠ %s" % ex))
             continue
-        lines.append("  %-12s %s" % (display_name(provider),
-                                      describe_profile(prof, provider_section(data, provider)[1])))
+        out.append((display_name(provider), describe_profile(prof, provider_section(data, provider)[1])))
         budget_prof = resolve_profile(provider, where, data=data, follow=False) if budget else None
         if budget_prof and has_session_budget(budget_prof):
-            lines.append("  %-12s session: %s" % ("", session_budget_text(budget_prof)))
+            out.append(("", "session: " + session_budget_text(budget_prof)))
         configured = provider_section(data, provider)[1].get(prof.fallback_from) if prof.fallback_from else None
         if isinstance(configured, dict) and configured.get("rules"):
-            lines.append("  %-12s rules of %s are not in force while it is exhausted" % ("", prof.fallback_from))
+            out.append(("", "rules of %s are not in force while it is exhausted" % prof.fallback_from))
         if prof.data.get("rules"):
             # for the local lane, rules=yes is a switch of the adapter, not a requirement for the orchestrator
             switch = provider == "local" and str(prof.data["rules"]).lower() in ("yes", "no")
-            lines.append("  %-12s %s: %s" % ("", "project rules sent to the model" if switch else "rules",
-                                             prof.data["rules"]))
-    return lines
+            out.append(("", "%s: %s" % ("project rules sent to the model" if switch else "rules", prof.data["rules"])))
+    return out
+
+
+def profile_lines(where, data=None, budget=True):
+    """Effective profile of every provider for a directory (profile show and its kin; orch status renders
+    profile_entries as a block)."""
+    if data is None:
+        data, err = load_profiles()
+        if err:
+            warn_state(PROFILES_FILE, err)
+            return [profiles_unreadable(err)]
+    return ["  %s: %s" % (label, text) if label.startswith("Project rules") else "  %-12s %s" % (label, text)
+            for label, text in profile_entries(where, data, budget)]
+
+
+def profiles_unreadable(err):
+    return "⚠ " + err + " — CLI executors and manual tasks will not start until the file is fixed"
 
 
 def parse_profile_value(field, raw):

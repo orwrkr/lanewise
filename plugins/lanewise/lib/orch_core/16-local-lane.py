@@ -34,15 +34,21 @@ def expand_inputs(patterns, cwd):
     return out
 
 
-def local_status_line(where):
-    """'Local models: small=…, medium=… (orch local scan)' while the directory's local profile names any, else None.
-    Reads the profiles only."""
+def local_status_block(where):
+    """The 'Local models' block (size, model) while the directory's local profile names any, else None. Reads the
+    profiles only."""
     try:
         prof = resolve_profile("local", where)
     except ProfileError:
         return None
-    models = ["%s=%s" % (a, prof.data[a]) for a in ("small", "medium") if prof.data.get(a)]
-    return "Local models: %s (orch local scan)" % ", ".join(models) if models else None
+    models = [(a, prof.data[a]) for a in ("small", "medium") if prof.data.get(a)]
+    if not models:
+        return None
+    block = status_block("Local models")
+    for size, model in models:
+        status_row(block, size, model)
+    status_foot(block, "what runs on this machine: orch local scan")
+    return block
 
 
 def local_binaries():

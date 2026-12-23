@@ -199,7 +199,7 @@ cmd, options, _ = command("win32", ())
 assert cmd == args and options == {"creationflags": 0x10}, (cmd, options)
 PYEOF
 out=$(ORCH_LEAD=deepseek ORCH_LEAD_MODEL=deepseek-v4-pro ORCH_PROFILES=claude=off $ORCH status)
-contains "$out" "Lead: DeepSeek · DeepSeek V4 Pro .*Claude: off" "status tells a non-Claude lead who it is"
+contains "$(flat "$out")" "Lead: DeepSeek · DeepSeek V4 Pro .*Claude off" "status tells a non-Claude lead who it is"
 out=$(echo '{}' | ORCH_LEAD=deepseek ORCH_LEAD_MODEL=deepseek-v4-pro $ORCH hook session-start)
 contains "$out" "orch guide lead" "session-start points a non-Claude lead to its guide"
 out=$($ORCH guide lead); contains "$out" "orch run claude" "orch guide lead"

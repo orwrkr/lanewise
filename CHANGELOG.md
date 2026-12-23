@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.57.0
+
+- **A readable status.** `orch status`, the session start, the hook events and the Telegram status were long run-on
+  lines; they are now **blocks by source**, a blank line between them: the Claude subscription, the plan credits,
+  Codex, the API keys, local models, private paths, availability restrictions, executor profiles, manual tasks.
+- **The heading carries the verdict** with a marker: `🔵 Claude subscription — SURPLUS` (spend it), `🟡 … — TIGHT`
+  (conserve), `🔴 … — EXHAUSTED`, `🟢 … — OK`; a block without a verdict (profiles, restrictions) has none.
+- **One fact per line**, `label   value`, the labels aligned within a block and wrapped at 100 columns under the value;
+  the advice on its own `→` line; where a figure comes from, its age or the guide to read after ` · `.
+  `orch status --brief` (the session start) keeps the verdicts, the main rows and the advice.
+- **No near-duplicates.** Each API key is one entry with labelled parts (`month $5.30 of $6 limit (88%)` or `top-up
+  ≈$0.48 left of $5.78 ($5.30 spent, 92%)`, then `account $0.47 (1m ago)`); the 80% warning, once a separate `API
+  spend:` line, is the block's `🟡 API keys — TIGHT` and its `→` line. A Claude plan's API credits have their own
+  block and are no longer repeated under the API keys.
+- **Hook events** (`💡` budget, Codex and `Both would expire unused`, `⚠` limit watch) show only the block that changed,
+  in the brief form.
+- **Telegram** gets the same blocks as HTML for a phone: a bold heading with the marker, short lines, secondary details
+  in italics, the `→` advice. The pinned status, `orch telegram send --status`, the Claude block under a digest and the
+  changes the hooks send all use it; the pinned status is no longer plain text (plain only if Telegram refuses the
+  HTML). The Claude Code status line (`orch statusline`) is unchanged.
+- One block model, three renderers (terminal, brief, Telegram HTML), so a figure reads the same everywhere.
+
 ## 0.56.0
 
 - **Agent runs on the local lane.** `orch run local --mode write --cd <folder>`, or `--mode analysis` without `--input`,
@@ -28,7 +50,8 @@
   `TEMP`) and removes them with its config folder.
 - Ollama: memory is checked for the larger of `agent_ctx` and the Modelfile's `num_ctx`; a load that gets a larger
   context than that goes ahead only while the RAM reserve is still free, else it is unloaded and refused; a model
-  someone else loaded is never reloaded, only used when its context is enough. On LM Studio a model whose maximum, or a load whose context, is below `agent_ctx` is exit 75.
+  someone else loaded is never reloaded, only used when its context is enough. On LM Studio a model whose maximum, or
+  a load whose context, is below `agent_ctx` is exit 75.
 - The size check counts Claude Code's own prompt and tools (≈2k tokens with `--bare`, ≈14k without); a request that
   reaches the loaded context makes a `DONE` report `PARTIAL`, with a note; a failing request is retried twice
   (`CLAUDE_CODE_MAX_RETRIES`); `agent_turn_timeout` is 300–1800 s, the range Claude Code takes.

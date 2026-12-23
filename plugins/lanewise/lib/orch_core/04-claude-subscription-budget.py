@@ -221,14 +221,6 @@ def measured_text(measured):
     return human_delta(measured) if isinstance(measured, dt.datetime) else "at an unknown time"
 
 
-def claude_stale_note(snap, measured):
-    """'; measured 3h ago (stale: the next Claude reply refreshes it)' for a budget line: how old the numbers are and
-    what refreshes them. A status line reading replaces an operator's report too, so a report names both."""
-    how = ("the next Claude reply or orch budget set refreshes it" if snap.get("source") == "operator"
-           else "the next Claude reply refreshes it")
-    return "; measured %s (stale: %s)" % (measured_text(measured), how)
-
-
 def watch_age(measured):
     """' (measured 3h ago)' after a watched window's used share once its measurement is stale or of an unknown
     time, else ''."""
@@ -680,6 +672,12 @@ _claude_budget_active = False
 
 
 def claude_budget(where=None):
+    """(mode, text): claude_block with its block as unwrapped terminal text, or None without one."""
+    mode, block = claude_block(where)
+    return mode, status_text([block], width=None) if block else None
+
+
+def claude_block(where=None):
     # SURPLUS routing resolves API profiles, whose soft budgets ask about Claude again.
     # TIGHT returns before that routing step, so a recursive query is necessarily not TIGHT.
     global _claude_budget_active
@@ -687,17 +685,19 @@ def claude_budget(where=None):
         return "normal", None
     _claude_budget_active = True
     try:
-        return _claude_budget(where)
+        return _claude_block(where)
     finally:
         _claude_budget_active = False
 
 
-def _claude_budget(where=None):
-    """(mode, line): projections stay anchored to measurements; either limit can make Claude tight."""
+def _claude_block(where=None):
+    """(mode, status block): projections stay anchored to measurements; either limit can make Claude tight."""
     kvar = profile_key("claude", where, follow=False)
     if kvar:
-        return "api", ("Claude: bills to the profile key (%s) instead of the subscription — no budget mode "
-                       "(SURPLUS/TIGHT off)" % kvar)
+        block = status_block("Claude")
+        status_row(block, "billing", "bills to the profile key (%s) instead of the subscription — no budget mode "
+                                     "(SURPLUS/TIGHT off)" % kvar, phone="bills to the key %s" % kvar)
+        return "api", block
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
     five, week = usage_window(snap, "five_hour"), usage_window(snap, "seven_day")
     five_projection = window_projection(snap, "five_hour", 5)
@@ -717,27 +717,62 @@ def _claude_budget(where=None):
         week_reserve_txt = week_reserve_text(cfg["week_reserve"], eff)
         week_tight = wu >= 100 - eff or (
             elapsed >= 86400 and weekly >= 100 - eff)
-    def tight_instruction():           # only when TIGHT: the status line runs this on every update
-        return "treat Claude as low (conserve it; offload to %sCodex / DeepSeek)." % (
-            "Claude plan credits (orch run claude-sdk), then " if credits_available(where or project_dir()) else "")
-    weekly_line = (" TIGHT: weekly limit is tight (%s, %d%% used, reserve %s) — %s"
-                   % (projection, pct(week[0]), week_reserve_txt, tight_instruction())) if week_tight else ""
-    week_note = (" (≈%d%% by the reset)" % pct(week_projection)) if week_projection is not None else ""
     spare_week = week_unused(snap, cfg)
-    expiring = ("; week ≈%d%% would expire unused at the reset (%s)" % (
-        pct(spare_week[0]), spare_week[1].astimezone().strftime("%a %H:%M"))) if spare_week else ""
+    block = status_block("Claude subscription", short="Claude")
+    reserve = "%d%%" % cfg["reserve"]
+    shared_reserve = bool(week) and reserve == week_reserve_txt     # said once, beside the week
+
+    def week_row():
+        used, reset = week
+        when = status_when(reset) if reset else None
+        if week_projection is not None:
+            value = "%d%% now, ≈%d%% by %s" % (pct(used), pct(week_projection), when or "the reset")
+            short = "Week: %d%% → ≈%d%%%s" % (pct(used), pct(week_projection), " by " + when if when else "")
+        else:
+            value = "%d%% used%s" % (pct(used), ", resets " + when if when else "")
+            short = "Week: %d%%%s" % (pct(used), ", resets " + when if when else "")
+        status_row(block, "week", value, note="reserve " + week_reserve_txt, phone=short)
+
+    def expiring_row():
+        if spare_week:
+            status_row(block, "expiring", "week ≈%d%% would expire unused at the reset (%s)" % (
+                pct(spare_week[0]), status_when(spare_week[1])),
+                phone="≈%d%% of the week would expire unused" % pct(spare_week[0]))
+
+    def stale_row(measured):
+        how = ("the next Claude reply or orch budget set refreshes it" if snap.get("source") == "operator"
+               else "the next Claude reply refreshes it")
+        status_row(block, "measured", measured_text(measured), note="stale: " + how, keep_note=True, phone=[],
+                   phone_note="measured " + measured_text(measured))
+
+    def tight(why, short):
+        """The verdict, the reason and the advice of a tight Claude."""
+        full = (five and five[0] >= 100) or (week and week[0] >= 100)
+        block["verdict"] = "EXHAUSTED" if full else "TIGHT"
+        status_row(block, "why", why, phone=short)
+        status_advice(block, "treat Claude as low (conserve it; offload to %sCodex / DeepSeek)" % (
+            "Claude plan credits (orch run claude-sdk), then " if credits_available(where or project_dir()) else ""),
+            phone="treat Claude as low")
+        return "tight", block
+
+    def weekly_why():
+        return ("weekly limit is tight (%s, %d%% used, reserve %s)" % (projection, pct(week[0]), week_reserve_txt),
+                "the weekly limit is tight")
+
     if not five or five[1] is None:
         if not week:
             return "unknown", None
         shown = oldest_measured([measured_at(snap, "seven_day")] + ([measured_at(snap, "five_hour")] if five else []))
-        aged = claude_stale_note(snap, shown) if is_stale(shown) else ""
         opened = (("%d%% used, reset time unknown" % pct(five[0])) if five
                   else five_absent_text(snap, is_stale(measured_at(snap, "seven_day"))))
-        if week_tight:
-            return "tight", "Claude subscription: 5-hour window: %s%s;" % (opened, aged) + weekly_line
+        status_row(block, "5-hour window", opened, note=None if shared_reserve else "reserve " + reserve,
+                   phone="5h window: " + opened)
+        week_row()
+        expiring_row()
+        if is_stale(shown):
+            stale_row(shown)
         # no mode without a 5-hour window, but the week's numbers and their age are still worth showing
-        return "unknown", "Claude subscription: 5-hour window: %s, week %d%%%s%s%s." % (
-            opened, pct(week[0]), week_note, expiring, aged)
+        return tight(*weekly_why()) if week_tight else ("unknown", block)
     used, reset = five
     measured = measured_at(snap, "five_hour")
     stale = is_stale(measured)          # the 5-hour measurement: SURPLUS needs it fresh
@@ -745,40 +780,54 @@ def _claude_budget(where=None):
     users = claude_consumers()
     sessions = sum(1 for v in users.values() if v.get("kind") != "executor")
     runs = len(users) - sessions
-    at = reset.astimezone().strftime("%H:%M")
-    active = ("; active: %d session%s%s" % (sessions, "" if sessions == 1 else "s",
-                                                        ", %d Claude executor run%s" % (runs, "" if runs == 1 else "s")
-                                                        if runs else "")) if users else ""
-    five_note = (" (≈%d%% by the reset)" % pct(five_projection)) if five_projection is not None else ""
-    line = "Claude subscription: 5-hour window %d%% used%s, resets %s (%s)%s%s; reserve %d%%%s" % (
-        pct(used), five_note, at, human_delta(reset),
-        (", week %d%%%s" % (pct(week[0]), week_note)) if week else "",
-        " — reported by the operator" if snap.get("source") == "operator" else "", cfg["reserve"], active)
-    line += expiring
+    at = status_when(reset)
+    if five_projection is not None:
+        value = "%d%% now, ≈%d%% by %s (%s)" % (pct(used), pct(five_projection), at, human_delta(reset))
+        short = "5h window: %d%% → ≈%d%% by %s" % (pct(used), pct(five_projection), at)
+    else:
+        value = "%d%% used, resets %s (%s)" % (pct(used), at, human_delta(reset))
+        short = "5h window: %d%%, resets %s" % (pct(used), at)
+    status_row(block, "5-hour window", value, note=None if shared_reserve else "reserve " + reserve, phone=short)
+    if week:
+        week_row()
+    if users:
+        status_row(block, "sessions", "%d active%s" % (sessions, ", %d Claude executor run%s" % (
+            runs, "" if runs == 1 else "s") if runs else ""), detail=True, phone=False)
+    if snap.get("source") == "operator":
+        status_row(block, "source", "reported by the operator")
+    expiring_row()
     if is_stale(shown):                 # the age of the older window shown, which may be the week's
-        line += claude_stale_note(snap, shown)
+        stale_row(shown)
     if week_tight:
-        return "tight", line + "." + weekly_line
+        return tight(*weekly_why())
     rate, basis = window_pace(snap, used, reset, 5)
     cap = 100 - cfg["reserve"]
     projected = projected_at_reset(used, reset, rate, measured, "claude") if rate is not None else used
     if used >= cap or (projected >= cap and rate is not None and rate > 0):
         hit = promo_reach(measured, max(cap - used, 0) / rate, "claude") if rate else None
-        when = ("it reaches the reserve ≈%s, before the reset" % hit.astimezone().strftime("%H:%M")
-                if hit and hit > now() else "the reserve is already reached or projected to be reached")
-        return "tight", line + ". TIGHT: at the current pace (%s) %s — %s" % (basis or "used share", when,
-                                                                               tight_instruction())
+        if hit and hit > now():
+            when = "it reaches the reserve ≈%s, before the reset" % hit.astimezone().strftime("%H:%M")
+            short = "it reaches the reserve ≈%s" % hit.astimezone().strftime("%H:%M")
+        else:
+            when, short = "the reserve is already reached or projected to be reached", "the reserve is reached"
+        return tight("at the current pace (%s) %s" % (basis or "used share", when), short)
+    block["verdict"] = "OK"
     spare = cap - projected
     if rate is None or stale or cfg["surplus"] <= 0 or spare < cfg["surplus"]:
-        return "normal", line + "."
-    each = " — ≈%d%% for each of the %d sessions" % (pct(spare / sessions), sessions) if sessions > 1 else ""
+        return "normal", block
+    block["verdict"] = "SURPLUS"
+    if sessions > 1:
+        status_row(block, "share", "≈%d%% for each of the %d sessions" % (pct(spare / sessions), sessions), phone=False)
+    status_advice(block, "until %s give subtasks to Claude subagents, not to API-billed executors: ≈%d%% of the window "
+                         "would expire" % (at, pct(spare)),
+                  note="unused beyond the reserve at the current pace (%s); API-billed: DeepSeek, API-key profiles · "
+                       "orch guide budget" % basis,
+                  phone="give subtasks to Claude: ≈%d%% of the window would expire" % pct(spare))
     exceptions = preferred_api_profiles(where)
-    except_text = (", except the task types preferred for " + " and ".join(
-        "%s (%s)" % (name, ", ".join(types)) for name, types in exceptions)) if exceptions else ""
-    return "surplus", line + (". SURPLUS: at the current pace (%s) about %d%% of the window would expire unused beyond "
-                              "the reserve%s — until %s give subtasks to Claude subagents rather than to API-billed "
-                              "executors (DeepSeek, API-key profiles)%s; orch guide budget." % (
-                                  basis, pct(spare), each, at, except_text))
+    if exceptions:
+        status_advice(block, "except the task types preferred for " + " and ".join(
+            "%s (%s)" % (name, ", ".join(types)) for name, types in exceptions), phone=False)
+    return "surplus", block
 
 
 def budget_event(session, announce=True):
@@ -803,13 +852,13 @@ def budget_changed(snap, field, session, value):
 
 @locked("home")
 def _budget_event(session, announce, both):
-    mode, line = claude_budget()
+    mode, block = claude_block()
     if mode == "api":
         return None
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
     events, changed = [], False
     if mode != "unknown" and budget_changed(snap, "announced", session, mode):
-        events.append(line)
+        events.append(block)
         changed = True
     if both:
         if budget_changed(snap, "announced_both", session, both[0]):
@@ -821,7 +870,7 @@ def _budget_event(session, announce, both):
     if not changed:
         return None
     write_json(USAGE_SNAPSHOT, snap)
-    return "\n".join("💡 " + e for e in events) if announce and events else None
+    return EventText(events, "💡 ") if announce and events else None
 
 
 @locked("home")
@@ -840,16 +889,17 @@ def cmd_budget(a):
             USAGE_SNAPSHOT.unlink()
         print("Claude budget snapshot cleared.")
         return 0
-    mode, line = claude_budget()
+    mode, block = claude_block()
+    if mode != "api":
+        block = promo_block("claude", block)
     if mode == "unknown":
-        print(promo_line("claude", line) if line else
+        print(status_text([block]) if block else
               "No current Claude subscription numbers. Add `orch statusline` as the Claude Code status line "
               "(orch guide budget), or report them: orch budget set --used 40 --resets 18:00")
         return 0
+    print(status_text([block]))
     if mode == "api":
-        print(line)
         return 0
-    print(promo_line("claude", line))
     users = claude_consumers()
     if users:
         print("Active Claude consumers known to orch (sessions seen within %d min, Claude executor runs):" % ACTIVE_MIN)
@@ -1216,43 +1266,42 @@ def watch_pause_target(risks):
     return min(with_reset, key=lambda r: r["reset"]) if with_reset else None
 
 
-def watch_pace_text(l):
-    """How a question puts a limit's pace after its used share: ' → ≈137% by the reset at this pace (window average),
-    exhausted around 15:20'. The projection is the figure the status line shows for the window (projection_part on the
-    same pace: rounded, never below the used share), so the two read alike, and the basis names the pace. Without a
-    reset, or on a thin estimate (the status line then shows none), there is no projection (', at this pace (the last
-    8 h) exhausted around …'); without a pace only the exhaustion time, as of a limit already reached (', at this pace
-    exhausted around …'), or nothing."""
-    exhaust = (" exhausted around %s" % watch_clock(l["exhaust_at"])) if l.get("exhaust_at") is not None else ""
+def watch_pace_rows(l):
+    """[(label, value)] of how a question puts a limit's pace: the share it reaches by the reset, then when it is
+    exhausted. The projection is the figure the status line shows for the window (projection_part on the same pace:
+    rounded, never below the used share), so the two read alike, and the basis names the pace. Without a reset, or on a
+    thin estimate (the status line then shows none), there is no projection; without a pace only the exhaustion time, as
+    of a limit already reached."""
+    exhaust = ("exhausted around %s" % watch_clock(l["exhaust_at"])) if l.get("exhaust_at") is not None else ""
     if l.get("rate") is None or not l.get("basis"):
-        return ", at this pace" + exhaust if exhaust else ""
+        return [("runs out", "at this pace, " + exhaust)] if exhaust else []
     if l.get("projected") is not None and l.get("reset") and not l.get("thin"):
-        return "%s at this pace (%s)%s" % (projection_part(l["projected"], l["used"], "the reset"), l["basis"],
-                                           "," + exhaust if exhaust else "")
-    return ", at this pace (%s)%s" % (l["basis"], exhaust) if exhaust else ""
+        share = projection_part(l["projected"], l["used"], "the reset").replace(" → ", "", 1)
+        rows = [("projected", "%s at this pace (%s)" % (share, l["basis"]))]
+        return rows + ([("runs out", exhaust)] if exhaust else [])
+    return [("runs out", "at this pace (%s), %s" % (l["basis"], exhaust))] if exhaust else []
 
 
 def watch_question(risks):
-    """The question a hook asks: the limit that runs out first, real numbers and times, and the three answers."""
+    """The question a hook asks, as a block: the limit that runs out first, real numbers and times, the three answers."""
     primary = risks[0]
     name = primary["name"]
-    if primary.get("early"):
-        first = "the %s may run out well before it resets: %s%s" % (
-            name, primary["used_text"], watch_pace_text(primary))
+    early = primary.get("early")
+    heading = "Lanewise: the %s may run out%s" % (
+        name, " well before it resets" if early else " before it resets" if primary.get("reset") else "")
+    block = status_block(name, heading=heading)
+    status_row(block, "now", primary["used_text"])
+    for label, value in watch_pace_rows(primary):
+        status_row(block, label, value)
+    if early:
         for _, basis, at in primary.get("levels") or []:     # the other estimate, the one the status line does not show
             if basis != primary.get("basis"):
-                first += "; at %s around %s" % (basis, watch_clock(at))
-        if primary.get("reset"):
-            first += "; it resets at %s" % watch_clock(primary["reset"])
-    else:
-        first = ("the %s may run out before it resets: %s" % (name, primary["used_text"])
-                 if primary.get("reset") else "the %s may run out: %s" % (name, primary["used_text"]))
-        first += watch_pace_text(primary)
-        if primary.get("reset"):
-            first += ", resets at %s" % watch_clock(primary["reset"])
+                status_row(block, "", "at %s around %s" % (basis, watch_clock(at)))
+    if primary.get("reset"):
+        status_row(block, "resets", "at %s" % watch_clock(primary["reset"]))
     others = [r["name"] for r in risks[1:]]
     if others:
-        first += ". Also at risk: " + ", ".join(others)
+        status_row(block, "also at risk", ", ".join(others))
     risk_keys = {r["key"] for r in risks}
     shown = set()
     for risk in risks:
@@ -1260,22 +1309,24 @@ def watch_question(risks):
         if not other or other["key"] in risk_keys or other["key"] in shown:
             continue
         shown.add(other["key"])
-        first += ". %s: %s" % (other["name"],
-                                 "%s, resets at %s" % (other["used_text"], watch_clock(other["reset"]))
-                                 if other.get("reset") else
-                                 "none open now" if other["key"] == "five_hour" else "no current data")
+        status_row(block, other["name"],
+                   "%s, resets at %s" % (other["used_text"], watch_clock(other["reset"])) if other.get("reset") else
+                   "none open now" if other["key"] == "five_hour" else "no current data")
+    offer = promo_question_text(risks).strip()
+    if offer:
+        status_row(block, "offer", offer)
     target = watch_pause_target(risks)
-    options = []
     if target is not None and target.get("reset"):
-        options.append("pause this session until %s → `orch watch answer pause`" % watch_clock(target["reset"]))
+        until = "until %s" % watch_clock(target["reset"])
     else:
-        options.append("pause this session until the balance is topped up → `orch watch answer pause`"
-                       if target and target.get("kind") == "balance" else
-                       "pause this session until you continue → `orch watch answer pause`")
-    options.append("continue, ask again later → `orch watch answer continue`")
-    options.append("continue, don't ask again in this session → `orch watch answer continue-session`")
-    return ("⚠ Lanewise: %s.%s Ask the user (one question with these options), then record the answer: %s."
-            % (first, promo_question_text(risks), "; ".join(options)))
+        until = "until the balance is topped up" if target and target.get("kind") == "balance" else "until you continue"
+    status_advice(block, "Ask the user (one question with these options), then record the answer:",
+                  phone="pause %s, or continue" % until)
+    for option in ("pause this session %s → `orch watch answer pause`" % until,
+                   "continue, ask again later → `orch watch answer continue`",
+                   "continue, don't ask again in this session → `orch watch answer continue-session`"):
+        status_raw(block, "  " + option, phone=False)     # commands: never wrapped
+    return EventText([block], "⚠ ")
 
 
 def watch_state(recover=True):

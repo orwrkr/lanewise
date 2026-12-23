@@ -148,12 +148,12 @@ out=$(ORCH_WORKER=run-x bal balance 2>&1); rc=$?
 [[ $rc -ne 0 ]] && ok "a worker may not run orch balance" || bad "balance ran inside a worker"
 
 # the amount reaches status, spend show and the status line, per project
-out=$(bal status); contains "$out" "DeepSeek@client .*account \$8.42" "status: the account balance of the project's scope"
-contains "$out" "API keys (spend and limit: our estimate of orch's own runs; account: the provider's figure, for all keys of that account):" "status: the heading says where each number comes from"
-contains "$out" "DeepSeek@client  *est. \$0.00 of \$10 (manual.*) · account \$8.42 (checked" "status: the estimate sits next to the account balance"
+out=$(bal status); contains "$(flat "$out")" "DeepSeek@client .*account \$8.42" "status: the account balance of the project's scope"
+contains "$(flat "$out")" "spend and limit: our estimate of orch's runs; account: the provider's figure for all its keys" "status: the block says where each number comes from"
+contains "$(flat "$out")" "DeepSeek@client top-up ≈\$10.00 left of \$10 (\$0.00 spent, 0%) .*account \$8.42 (" "status: the estimate sits next to the account balance"
 lacks "$out" "API key balance" "status: nothing calls the figure a key's balance"
-BWHERE="$BB"; out=$(bal status); contains "$out" "DeepSeek@work .*account ¥110.00" "status: another project, another key, its own amount"; BWHERE=""
-BWHERE="$BC"; out=$(bal status); contains "$out" "last fetch failed: DeepSeek rejected the key (HTTP 401): check DEEPSEEK_API_KEY_BAD" "status: a rejected key shows the failure and the variable"
+BWHERE="$BB"; out=$(bal status); contains "$(flat "$out")" "DeepSeek@work .*account ¥110.00" "status: another project, another key, its own amount"; BWHERE=""
+BWHERE="$BC"; out=$(bal status); contains "$(flat "$out")" "last fetch failed: DeepSeek rejected the key (HTTP 401): check DEEPSEEK_API_KEY_BAD" "status: a rejected key shows the failure and the variable"
 lacks "$out" "sk-fake" "status holds no key"; BWHERE=""
 out=$(bal spend)
 contains "$out" "account" "spend show: an account column"
@@ -172,14 +172,14 @@ bal profile set deepseek fresh --key DEEPSEEK_API_KEY_FRESH >/dev/null
 bal profile use deepseek fresh --path "$BD" >/dev/null
 out=$(sl_bal "$BD"); contains "$out" "^DeepSeek@fresh (est. \$0.00/\$10)\$" "status line: a scope with no balance fetched shows only our part"
 BWHERE="$BD"; out=$(BAL_MODE=off bal status); BWHERE=""
-contains "$out" "DeepSeek@fresh  *est. \$0.00 of \$10 (manual.*) · account balance not fetched yet" "status: a key scope with no balance still has its line"
+contains "$(flat "$out")" "DeepSeek@fresh top-up ≈\$10.00 left of \$10 (\$0.00 spent, 0%) .*account balance not fetched yet" "status: a key scope with no balance still has its entry"
 # a provider with no balance API: our part, and orch status says so
 bal profile use codex work --path "$BE" >/dev/null
 out=$(sl_bal "$BE"); contains "$out" "^Codex@work (est. \$0.00/\$10)\$" "status line: a provider with no balance API shows only our part"
 contains "$out" "^  DeepSeek@client (est. " "status line: the next scope is on its own indented line"
 lacks "$out" "Codex@work (est. \$0.00/\$10, account" "status line: and no account figure follows it"
 BWHERE="$BE"; out=$(BAL_MODE=off bal status); BWHERE=""
-contains "$out" "Codex@work  *est. \$0.00 of \$10 (manual.*) · no balance API" "status: a provider with no balance API says so"
+contains "$(flat "$out")" "Codex@work top-up ≈\$10.00 left of \$10 (\$0.00 spent, 0%) .*no balance API" "status: a provider with no balance API says so"
 # two keys of one account: each scope shows the account's figure, the same one
 printf 'DEEPSEEK_API_KEY_TWIN=sk-fake-twin\n' >> "$BDIR/secrets.env"
 bal profile set deepseek twin --key DEEPSEEK_API_KEY_TWIN >/dev/null
@@ -189,7 +189,7 @@ bal balance deepseek@twin >/dev/null
 out=$(sl_bal "$BF"); contains "$out" "DeepSeek@twin (est. \$0.00/\$10, account \$8.42)" "status line: a second key of the account shows the same figure"
 out=$(sl_bal); contains "$out" "DeepSeek@client (est. \$0.00/\$10, account \$8.42)" "status line: and the first key still shows it"
 BWHERE="$BF"; out=$(BAL_MODE=off bal status); BWHERE=""
-contains "$out" "DeepSeek@twin  *est. \$0.00 of \$10 (manual.*) · account \$8.42" "status: the second key's block line carries the account figure"
+contains "$(flat "$out")" "DeepSeek@twin top-up ≈\$10.00 left of \$10 (\$0.00 spent, 0%) .*account \$8.42" "status: the second key's entry carries the account figure"
 # next to the token-based estimate the status line says which is which
 bal spend reset deepseek@client >/dev/null
 $PY - "$BH/usage.jsonl" <<'EOF'
@@ -200,8 +200,8 @@ rec = {"kind": "run", "provider": "deepseek", "label": "deepseek@client", "model
 open(sys.argv[1], "a", encoding="utf-8").write(json.dumps(rec) + "\n")
 EOF
 out=$(sl_bal); contains "$out" "DeepSeek@client (est. \$8.50/\$10, account \$8.42)" "status line: the estimate is marked est., the account figure is the provider's"
-out=$(bal status); contains "$out" "est. \$8.50 of \$10 (manual.*) · account \$8.42" "status: the estimate beside the account figure"
-contains "$out" "API spend: DeepSeek@client \$8.50/\$10 (85%)" "status: the warning at 80% is still there, apart from the block"
+out=$(bal status); contains "$(flat "$out")" "top-up ≈\$1.50 left of \$10 (\$8.50 spent, 85%) .*account \$8.42" "status: the estimate beside the account figure"
+contains "$(flat "$out")" "API keys — TIGHT .*→ DeepSeek@client is at 85% of its limit: orch spend" "status: the warning at 80% is the block's verdict and advice"
 
 # the status line never touches the network: the server sees no request, a sleeping server cannot slow it, a stopped one changes nothing
 before=$(bal_count)
@@ -426,8 +426,8 @@ contains "$out" "cannot reach DeepSeek" "a refused connection is named"
 bal_age deepseek@client 7200
 out=$(bal status); rc=$?
 expect_rc 0 $rc "status with the provider down"
-contains "$out" "account \$4.00 (checked" "status keeps showing the last amount with the provider down"
-contains "$out" "last fetch failed: " "status keeps the failed fetch visible beside the last amount"
+contains "$(flat "$out")" "account \$4.00 (" "status keeps showing the last amount with the provider down"
+contains "$(flat "$out")" "last fetch failed: " "status keeps the failed fetch visible beside the last amount"
 out=$(bal spend); rc=$?
 expect_rc 0 $rc "spend show with the provider down"
 out=$(FAKE_CLAUDE=ok bal run deepseek --model deepseek-v4-pro "x"); rc=$?

@@ -176,12 +176,12 @@ def state_failures():
     assert meta(hid)["manual_status"] == "DONE" and meta(hid)["taken"]
     # A mode notification must preserve usage changed after its first budget read.
     m.save_usage({"five_hour": {"used": 10, "resets_at": m.iso(m.now() + dt.timedelta(hours=2))}}, "test")
-    original_budget = m.claude_budget
-    def new_usage():
-        mode, line = original_budget()
+    original_budget = m.claude_block
+    def new_usage(where=None):
+        mode, block = original_budget(where)
         m.save_usage({"five_hour": {"used": 27, "resets_at": m.iso(m.now() + dt.timedelta(hours=2))}}, "test")
-        return mode, line
-    with mock.patch.object(m, "claude_budget", new_usage):
+        return mode, block
+    with mock.patch.object(m, "claude_block", new_usage):
         m.budget_event("review-update")
     assert m.read_json(m.USAGE_SNAPSHOT, {})["five_hour"]["used"] == 27
     clear_tasks()
@@ -248,12 +248,12 @@ def stale_budget():
         snap = m.read_json(m.USAGE_SNAPSHOT, {})
         rate, _ = m.window_pace(snap, 40, m.parse_iso(snap["five_hour"]["resets_at"]), 5)
         mode, line = m.claude_budget()
-        assert mode == "tight" and "(≈200% by the reset)" in line, line
+        assert mode == "tight" and "40% now, ≈200% by " in line, line
     with mock.patch.object(m, "now", return_value=fixed + dt.timedelta(hours=3)):
         assert m.window_pace(snap, 40, m.parse_iso(snap["five_hour"]["resets_at"]), 5)[0] == rate
         mode, line = m.claude_budget()
         # the projection stays anchored to the measurement, shown with its age, as the mode decided on it
-        assert mode == "tight" and "3h ago" in line and "stale" in line and "(≈200% by the reset)" in line, line
+        assert mode == "tight" and "3h ago" in line and "stale" in line and "40% now, ≈200% by " in line, line
     snapshot({"used":10, "resets_at":m.iso(fixed + dt.timedelta(hours=2))}, age=3600)
     assert m.claude_budget()[0] != "surplus"
     out = good(["statusline"], '{}')
@@ -394,7 +394,7 @@ def weekly_pace():
     heavy = [at(180, 0, last), at(10, 99, last), at(8.5, 1, new)]
     m.write_json(m.USAGE_SNAPSHOT, dict(snap, week_history=heavy))
     mode, line = m.claude_budget()
-    assert mode != "tight" and "week 8% (≈" in line, line
+    assert mode != "tight" and re.search(r"week +8% now, ≈", line), line
     assert m.week_recent_basis(7 * 24 * 60) == "the last 7 d"
     assert m.week_recent_basis(3 * 24 * 60) == "the last 3 d"
     assert m.week_recent_basis(8 * 60) == "the last 8 h"
@@ -426,7 +426,7 @@ def weekly_pace():
         projection = m.window_projection(m.read_json(m.USAGE_SNAPSHOT, {}), "seven_day", 7)
         assert m.pct(projection) == 103, projection
         mode, line = m.claude_budget()
-        assert mode == "tight" and "103% projected" in line and "measured 15h" in line, line
+        assert mode == "tight" and "103% projected" in line and re.search(r"measured +15h", line), line
         assert m.short_mode(mode, line, week_shown=projection is not None) == "tight: week", line
     # A real burn stays TIGHT: 10 points in 8 h with 60 h left.
     week_snap(30, 60, [[m.iso(fixed - dt.timedelta(hours=8)), 20.0, m.iso(fixed + dt.timedelta(hours=60))]])
@@ -1297,7 +1297,8 @@ def detected_lead():
         assert os.environ["ORCH_LEAD_MODEL"] == "deepseek-v4-pro" and "ORCH_LEAD_KEY" not in os.environ
         assert {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"} <= set(os.environ["ORCH_LEAD_ENV"].split(","))
         assert m.lead_via_text() == "(detected: ANTHROPIC_BASE_URL)"
-        assert "DeepSeek@work" in m.lead_line() and "none of your profiles' keys" not in m.lead_line()
+        lead = m.status_text([m.lead_block()])
+        assert "DeepSeek@work" in lead and "none of your profiles' keys" not in lead, lead
     # two profiles share the key: the directory binding decides
     good(["profile", "set", "deepseek", "team", "--key", "DEEPSEEK_API_KEY_WORK"])
     good(["profile", "use", "deepseek", "team", "--path", str(proj)])
@@ -1319,7 +1320,7 @@ def detected_lead():
     with mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
                                       "ANTHROPIC_AUTH_TOKEN": "sk-nobody"}):
         assert m.detect_lead() == "deepseek" and os.environ["ORCH_LEAD_KEY"] == "none"
-        assert "none of your profiles' keys" in m.lead_line()
+        assert "none of your profiles' keys" in m.status_text([m.lead_block()])
     # the provider's own default key variable matches too, with no such note
     with mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
                                       "ANTHROPIC_API_KEY": "sk-default", "DEEPSEEK_API_KEY": "sk-default"}):

@@ -8,7 +8,10 @@ Two pieces share one bot and one chat:
   the hooks detect and a pinned status message, through the same bot or another one.
 
 Lanewise's messages turn the session's Markdown into Telegram formatting: bold, italics, code, links and monospace
-tables. If Telegram refuses the formatting, the message goes as plain text; the pinned status is always plain text.
+tables. If Telegram refuses the formatting, the message goes as plain text. The status (pinned, on request, in a digest or a
+change) comes as the blocks of `orch status` in short lines for a phone: a bold heading with its verdict marker
+(`🔵 … — SURPLUS`, `🟡 … — TIGHT`, `🔴 … — EXHAUSTED`, `🟢 … — OK`), one fact per line, secondary details in
+italics and the advice after `→`.
 
 Lanewise is **off by default** and per project. It sends nothing until `orch telegram setup` turns it on, and
 `ORCH_TELEGRAM=off` turns every send and every queue off.
@@ -232,12 +235,12 @@ changes these settings.
 
 ### What `status` sends
 
-- **`line`** — one compact Claude status line appended under each digest (the Claude part of the pinned text).
+- **`line`** — the Claude block appended under each digest (the Claude part of the pinned text).
 - **`change`** — a message whenever the hooks detect a change: the Claude budget mode, the Codex mode, spend at
   80% or 100%, the limit-watch question, the end of a pause, a move to a fallback profile. A pause itself sends no
   message: the reminder repeated at each prompt only refreshes the pinned status, which shows the pause.
-- **`pinned`** — the live status message: the Claude line, the pause line, the Codex line, this session's tokens and
-  the spend, rebuilt from saved state. It is edited in place when the text changes and the last update is at least
+- **`pinned`** — the live status message: the Claude block, the pause, the plan credits, Codex, the API keys, this
+  session's tokens and which side to spend first when both would expire, rebuilt from saved state. It is edited in place when the text changes and the last update is at least
   `pinned_min` minutes old (edits make no push notification); the first time, or when the message is gone, a new one
   is sent and pinned silently. Once the message is a day old, the next change goes into a new message pinned in its
   place, so the status does not sink far up the chat; the old one is unpinned and stays in the history (if the new one
@@ -247,7 +250,7 @@ changes these settings.
 
 ### Sending and errors
 
-Messages use Telegram HTML formatting converted from Markdown; the pinned status is plain text. Link previews are off,
+Messages use Telegram HTML formatting converted from Markdown; the status is built as HTML directly. Link previews are off,
 and messages are cut at 4096 visible characters. Hooks only append to the outbox and start one detached sender; the
 sender holds a lock for its life, reads the outbox under the home lock, sends with the lock released, and records the
 result under the lock again. The waiting flusher retries a failed send after 15, 30, 60 and 120 seconds, for five

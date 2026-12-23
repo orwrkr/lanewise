@@ -1,63 +1,93 @@
 # ───────────────────────── status / doctor ─────────────────────────
 
-def cmd_status(a):
+def restrictions_block(data):
+    """The availability restrictions, one per key; without any, that fact as the heading."""
+    if not data["entries"]:
+        return status_block("No availability restrictions — every executor in the registry is available.")
+    block = status_block("Availability restrictions")
+    for key, e in sorted(data["entries"].items()):
+        until = parse_iso(e.get("until"))
+        when = ("until %s (%s)" % (status_when(until), human_delta(until))) if until else "until cleared manually"
+        status_row(block, key, "%s %s" % (e.get("status"), when), note=e.get("note"), keep_note=True)
+    return block
+
+
+def profiles_block(where):
+    """The executor profiles of a directory: its project rules and each provider's effective profile, a long
+    profile's limits one per line. None without a profiles file."""
+    if not PROFILES_FILE.exists():
+        return None
+    title = "Executor profiles for %s (orch profile show)" % canon_path(project_root(where))
+    block = status_block(title, heading=title)          # a path: never wrapped
+    data, err = load_profiles()
+    if err:
+        warn_state(PROFILES_FILE, err)
+        status_raw(block, profiles_unreadable(err))
+        return block
+    for label, text in profile_entries(where, data, budget=False):     # the API keys block carries the session budgets
+        if label.startswith("Project rules"):
+            source = label[len("Project rules ("):-1]        # rules of a parent directory: said after them
+            status_row(block, "Project rules", text, note="from " + source if source else None, keep_note=True)
+            continue
+        parts = text.split(" · ") if label else [text]
+        status_row(block, label, parts if len(parts) > 2 else text)
+    return block
+
+
+def status_blocks(brief):
+    """What `orch status` shows, as blocks by source."""
     killed = sweep_orphan_runs()       # first: the spend figures below must count what a killed run spent
-    if not a.brief:                    # the SessionStart hook (brief) starts a detached fetch instead of waiting for one
+    if not brief:                      # the SessionStart hook (brief) starts a detached fetch instead of waiting for one
         balance_refresh_stale(project_dir())
     data = load_avail()
-    lines = [lead_line()] if lead_line() else []
+    blocks = [lead_block()]
     if killed:
-        lines.append("Logged %d run%s killed together with orch run (status KILLED): %s" % (
+        blocks.append(status_block("Logged %d run%s killed together with orch run (status KILLED): %s" % (
             len(killed), "" if len(killed) == 1 else "s",
-            ", ".join("%s $%.2f" % (rid, cost) for rid, cost in killed[:3]) + (" …" if len(killed) > 3 else "")))
-    if a.brief:
-        line = "Lanewise: executor registry — %s" % registry_path()
+            ", ".join("%s $%.2f" % (rid, cost) for rid, cost in killed[:3]) + (" …" if len(killed) > 3 else ""))))
+    if brief:
+        title = "Lanewise: executor registry — %s" % registry_path()
+        registry = status_block(title, heading=title)
         note = registry_stale_note()
         if note:
-            line += " · " + note
-        lines.append(line)
-    mode, budget = claude_budget()
+            status_raw(registry, "⚠ " + note)
+        blocks.append(registry)
+    mode, claude = claude_block()
     if mode != "api":                  # the offers on the limits show without current numbers too
-        budget = promo_line("claude", budget)
-    if budget:
-        lines.append(budget)
-    lines += quietly(credits_status_lines, project_dir()) or []     # informational: never costs the rest
-    lines += quietly(both_surplus_lines, project_dir()) or []
-    _, codex = codex_budget()
+        claude = promo_block("claude", claude)
+    blocks.append(claude)
+    blocks += quietly(credits_blocks, project_dir()) or []     # informational: never costs the rest
+    both = quietly(both_surplus, project_dir())
+    if both:
+        blocks.append(both[1])
+    _, codex = codex_block()
     if codex or codex_reserve() is not None:     # None: Codex is off here or bills to a key
-        codex = promo_line("codex", codex)
-    if codex:
-        lines.append(codex)
-    spend = spend_status_part(project_dir())
-    if spend:
-        lines.append(spend)
-    lines += balance_status_lines(project_dir())
-    local = quietly(local_status_line, project_dir())
-    if local:
-        lines.append(local)
-    private = quietly(private_status_line, project_dir())
-    if private:
-        lines.append(private)
-    if data["entries"]:
-        lines.append("Availability restrictions:")
-        lines += ["  " + describe_entry(k, e) for k, e in sorted(data["entries"].items())]
-    else:
-        lines.append("No availability restrictions — every executor in the registry is available.")
-    if PROFILES_FILE.exists():
-        where = project_dir()
-        lines.append("Executor profiles for %s (orch profile show):" % canon_path(project_root(where)))
-        lines += profile_lines(where, budget=False)
+        codex = promo_block("codex", codex)
+    blocks.append(codex)
+    blocks.append(api_keys_block(project_dir()))
+    blocks.append(quietly(local_status_block, project_dir()))
+    blocks.append(quietly(private_status_block, project_dir()))
+    blocks.append(restrictions_block(data))
+    blocks.append(profiles_block(project_dir()))
     has_state = (project_dir() / state_dir_name()).exists()
     metas = [m for m in all_metas() if result_status(m) not in TERMINAL] if has_state else []
     if metas:
-        lines.append("Open manual tasks (pooled and handed out; board %s/MANUAL.md):" % state_dir_name())
-        lines += ["  " + handoff_line(m) for m in metas]
-    if not a.brief and has_state:       # a read-only command must not create the state folder in a folder it never used
+        tasks = status_block("Open manual tasks (pooled and handed out; board %s/MANUAL.md)" % state_dir_name())
+        for m in metas:
+            status_raw(tasks, handoff_line(m))
+        blocks.append(tasks)
+    if not brief and has_state:        # a read-only command must not create the state folder in a folder it never used
         events = check_events(mark=False)
         if events:
-            lines.append("Unreported events:")
-            lines += ["  " + ev.splitlines()[0] for ev in events]
-    print("\n".join(lines))
+            unreported = status_block("Unreported events")
+            for ev in events:
+                status_raw(unreported, ev.splitlines()[0])
+            blocks.append(unreported)
+    return [b for b in blocks if b]
+
+
+def cmd_status(a):
+    print(status_text(status_blocks(a.brief), brief=a.brief))
     return 0
 
 

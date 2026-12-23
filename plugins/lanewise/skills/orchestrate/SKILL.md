@@ -18,13 +18,13 @@ Detailed sections of this skill: `orch guide <section>` (`manual`, `quota`, `pro
 
 ## 1. Before planning
 
-1. `orch status` — availability restrictions, this project's executor profiles, manual tasks (pool and handed out).
+1. `orch status` — availability restrictions, this project's executor profiles, manual tasks (pooled, handed out).
    If it starts with `Lead: …`, you are not Claude: read `orch guide lead` first (orch-* subagents run on your own
    model there; Claude is reachable only as `orch run claude`, if its profile allows).
-   `Claude subscription: … SURPLUS` (or a `💡` event) — the 5-hour window would expire with a lot unused beyond the
-   reserve: Claude goes first (except the task types an API key with budget has `prefer for` — the line names them),
+   `🔵 Claude subscription — SURPLUS` (or a `💡` event) — the 5-hour window would expire with much unused beyond the
+   reserve: Claude goes first (except the task types an API key with budget has `prefer for` — its `→` names them),
    also ahead of Codex on a tie, within your session's share; `TIGHT` — treat Claude as
-   `low`. `Codex subscription: … TIGHT` (or its `💡` event) — Codex is `low`. On a `⚠ Lanewise` limit-watch event,
+   `low`. `🟡 Codex subscription — TIGHT` (or its `💡` event) — Codex is `low`. On a `⚠ Lanewise` limit-watch event,
    stop at a safe point; ask its one question with three options; record via `orch watch answer
    pause|continue|continue-session`. On pause, finish the step, say where work stopped and what comes next; start
    nothing new until the pause ends or the user says continue. The operator reports an offer on the limits (usage counts
@@ -56,7 +56,7 @@ steps wait on it), the **files** it changes, **dependencies**. With ≥ 3 subtas
    permission), and the manual lane if the subtask fails its rules (section 5).
 3. What is left all suits the task. Among it, **subscription slots before API-billed ones** (DeepSeek, any profile
    with a key): what stays unused at a reset is lost, a balance is money. A subscription that is `TIGHT` or `low` goes
-   after them. **Plan credits** (`Claude plan credits:` in `orch status`; slots `claude-sdk/*`) are used only while
+   after them. **Plan credits** (`Claude plan credits` in `orch status`; slots `claude-sdk/*`) are used only while
    Claude is `TIGHT` — then first for Claude work — or while they say `SURPLUS` (they would expire unused); else skip
    them; `Both would expire unused` in `orch status` — spend the side it names first. `prefer for:` and required
    cross-review outrank this order. Then the **cheapest slot that can handle the difficulty**; on a tie — the pool

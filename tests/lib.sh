@@ -61,6 +61,8 @@ contains() {
   [[ $matched -eq 0 ]] && ok "$3" || { bad "$3"; echo "----- output -----"; echo "$1"; echo "------------------"; }
 }
 lacks() { if grep -qF -- "$2" <<<"${1//\\//}"; then bad "$3"; echo "$1"; else ok "$3"; fi; }
+# status blocks as one line, the alignment and wrapping gone: for facts that span a heading, rows and wrapped lines
+flat() { printf '%s' "$1" | tr -d '\r' | tr '\n' ' ' | tr -s ' '; }
 
 # fake codex (`codex exec --json` event stream): behaviour selected by FAKE_CODEX env
 mkdir -p "$T/fakebin" "$T/home" "$T/no-codex" || die "cannot create fake and home directories"

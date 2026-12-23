@@ -11,16 +11,16 @@ out=$($ORCH budget); contains "$out" "No current Claude subscription numbers" "b
 out=$(sl 10 $((now + 7200)) "$(week 40)")
 contains "$out" "Claude Opus 5.5 · 5h 10% → ≈1[5-7]% by [0-9][0-9]:[0-9][0-9] · week 40% → ≈7[0-9]% by [A-Z][a-z][a-z] .*surplus: Claude first" "statusline shows the usage, where each window is heading and the surplus mode"
 [[ -f "$ORCH_HOME/claude_usage.json" ]] && ok "statusline keeps the snapshot in ORCH_HOME" || bad "no snapshot"
-out=$($ORCH status); contains "$out" "SURPLUS: at the current pace (window average) about 7[0-9]% of the window would expire unused beyond the reserve" "status: surplus beyond the reserve, projected from the pace"
-out=$(echo '{}' | $ORCH hook session-start); contains "$out" "Claude subscription: 5-hour window 10% used" "session-start shows the budget"
+out=$($ORCH status); contains "$(flat "$out")" "Claude subscription — SURPLUS .*until .* give subtasks to Claude subagents, not to API-billed executors: ≈7[0-9]% of the window would expire · unused beyond the reserve at the current pace (window average)" "status: surplus beyond the reserve, projected from the pace"
+out=$(echo '{}' | $ORCH hook session-start); contains "$(flat "$out")" "Claude subscription — SURPLUS 5-hour window 10% now" "session-start shows the budget"
 out=$(echo '{}' | $ORCH hook user-prompt); grep -q "Claude subscription" <<<"$out" && bad "budget re-announced" || ok "the mode shown at session start is not repeated"
 sl 80 $((now + 7200)) >/dev/null
-out=$(echo '{}' | $ORCH hook user-prompt); contains "$out" "💡 Claude subscription:" "budget mode event marker"
-contains "$out" "5-hour window 80% used.*TIGHT" "a mode change → event (tight)"
+out=$(echo '{}' | $ORCH hook user-prompt); contains "$out" "💡 🟡 Claude subscription — TIGHT" "budget mode event marker"
+contains "$(flat "$out")" "Claude subscription — TIGHT 5-hour window 80% now" "a mode change → event (tight)"
 out=$(echo '{}' | $ORCH hook user-prompt); grep -q "Claude subscription" <<<"$out" && bad "event repeated" || ok "a mode change is announced once"
 $ORCH budget clear >/dev/null     # usage never goes down within a window: a lower reading needs a fresh snapshot
 sl 10 $((now + 7200)) "$(week 95)" >/dev/null
-out=$($ORCH budget); contains "$out" "weekly limit is tight" "no surplus while the weekly limit is tight"
+out=$($ORCH budget); contains "$(flat "$out")" "weekly limit is tight" "no surplus while the weekly limit is tight"
 $ORCH budget clear >/dev/null
 sl 10 $((now + 17400)) >/dev/null
 out=$($ORCH budget); grep -q "SURPLUS\|TIGHT" <<<"$out" && bad "projected too early: $out" || ok "no projection in the window's first hour"
@@ -40,7 +40,7 @@ out=$($ORCH budget); grep -q "SURPLUS" <<<"$out" && bad "threshold ignored" || o
 $ORCH profile set claude main --opt surplus=200 >/dev/null 2>&1; [[ $? -ne 0 ]] && ok "surplus out of range refused" || bad "surplus=200 accepted"
 rm -f "$ORCH_HOME/profiles.json"
 $ORCH budget set --used 20 --resets +3h --week 50 >/dev/null
-out=$($ORCH budget); contains "$out" "20% used.*reported by the operator.*SURPLUS" "numbers reported by the operator"
+out=$($ORCH budget); contains "$(flat "$out")" "SURPLUS 5-hour window 20% .*source reported by the operator" "numbers reported by the operator"
 out=$(echo '{}' | $ORCH statusline --then "echo mine"); contains "$out" "^mine  " "statusline --then keeps your own status line first"
 # reserve and the pace of all sessions: snap USED [BASE_USED MINUTES_AGO] — window resets in 2 h (SNAP_LEFT minutes),
 # optional sample
@@ -58,45 +58,45 @@ EOF
 snap 50
 out=$($ORCH budget); grep -q "TIGHT\|SURPLUS" <<<"$out" && bad "50% after 3 h: $out" || ok "default reserve: 50% after 3 h is neither tight nor surplus"
 $ORCH profile set claude r --opt reserve=20 >/dev/null && $ORCH profile use claude r >/dev/null
-out=$($ORCH budget); contains "$out" "reserve 20%.*TIGHT: at the current pace (window average) it reaches the reserve" "a larger reserve turns the same pace tight"
+out=$($ORCH budget); contains "$(flat "$out")" "TIGHT .*reserve 20% .*at the current pace (window average) it reaches the reserve" "a larger reserve turns the same pace tight"
 $ORCH profile set claude r --opt reserve=95 >/dev/null 2>&1; [[ $? -ne 0 ]] && ok "reserve out of range refused" || bad "reserve=95 accepted"
 rm -f "$ORCH_HOME/profiles.json"
 snap 35
-out=$($ORCH budget); contains "$out" "SURPLUS: at the current pace (window average)" "35% after 3 h at the window average: surplus"
+out=$($ORCH budget); contains "$(flat "$out")" "SURPLUS .*beyond the reserve at the current pace (window average)" "35% after 3 h at the window average: surplus"
 snap 35 10 40
-out=$($ORCH budget); contains "$out" "TIGHT: at the current pace (last 4[0-9] min, all sessions)" "the recent pace of all sessions wins: 10% → 35% in 40 min is tight"
+out=$($ORCH budget); contains "$(flat "$out")" "TIGHT .*at the current pace (last 4[0-9] min, all sessions)" "the recent pace of all sessions wins: 10% → 35% in 40 min is tight"
 # early in the window a projection is too thin to act on: a five-hour projection needs 60 minutes of the window
 # behind it, the recent pace a base sample at least 30 minutes old; a used share at the reserve is TIGHT at once
 SNAP_LEFT=270 snap 5 0 15
-out=$($ORCH budget); contains "$out" "5-hour window 5% used" "early window: the line is shown"
+out=$($ORCH budget); contains "$(flat "$out")" "5-hour window 5% used" "early window: the line is shown"
 grep -q "TIGHT\|SURPLUS" <<<"$out" && bad "5% used, a 15-min burst, 30 min in: $out" || ok "30 min in: a short burst is not projected over the window"
 SNAP_LEFT=241 snap 40
 out=$($ORCH budget); grep -q "TIGHT\|SURPLUS" <<<"$out" && bad "59 min in: $out" || ok "59 min in: the window average is not yet a projection"
 SNAP_LEFT=239 snap 40
-out=$($ORCH budget); contains "$out" "TIGHT: at the current pace (window average)" "61 min in: the window average projects, and 40% is tight"
+out=$($ORCH budget); contains "$(flat "$out")" "TIGHT .*at the current pace (window average)" "61 min in: the window average projects, and 40% is tight"
 SNAP_LEFT=255 snap 1
 out=$($ORCH budget); grep -q "TIGHT\|SURPLUS" <<<"$out" && bad "45 min in, 1% used: $out" || ok "45 min in: no surplus from a window too young to project"
 SNAP_LEFT=225 snap 1
-out=$($ORCH budget); contains "$out" "SURPLUS: at the current pace (window average)" "75 min in: the same light use is a surplus"
+out=$($ORCH budget); contains "$(flat "$out")" "SURPLUS .*at the current pace (window average)" "75 min in: the same light use is a surplus"
 SNAP_LEFT=210 snap 20 5 15
 out=$($ORCH budget); grep -q "TIGHT" <<<"$out" && bad "a 15-min sample at 90 min in: $out" || ok "90 min in: a base sample under 30 min old gives no recent pace"
 SNAP_LEFT=210 snap 40 10 40
-out=$($ORCH budget); contains "$out" "TIGHT: at the current pace (last 4[0-9] min, all sessions) it reaches the reserve" "90 min in: a squeeze measured over 40 min is tight"
+out=$($ORCH budget); contains "$(flat "$out")" "TIGHT .*at the current pace (last 4[0-9] min, all sessions) it reaches the reserve" "90 min in: a squeeze measured over 40 min is tight"
 SNAP_LEFT=290 snap 95
-out=$($ORCH budget); contains "$out" "TIGHT: at the current pace (used share) the reserve is already reached" "10 min in: a used share over the reserve is tight at once"
+out=$($ORCH budget); contains "$(flat "$out")" "TIGHT .*at the current pace (used share) the reserve is already reached" "10 min in: a used share over the reserve is tight at once"
 # the consumers: Claude Code sessions (hooks, status line), Claude executor runs; a DeepSeek-led session doesn't count
 rm -f "$ORCH_HOME/sessions.json"
 echo '{"session_id": "s-a"}' | $ORCH hook user-prompt >/dev/null
 echo '{"session_id": "s-b"}' | $ORCH hook user-prompt >/dev/null
 echo '{"session_id": "s-lead"}' | ORCH_LEAD=deepseek $ORCH hook user-prompt >/dev/null
 snap 10
-out=$($ORCH budget); contains "$out" "active: 2 sessions" "active sessions counted, a DeepSeek-led one not"
-contains "$out" "≈3[0-9]% for each of the 2 sessions" "the surplus is shared between the sessions"
+out=$($ORCH budget); contains "$(flat "$out")" "sessions 2 active" "active sessions counted, a DeepSeek-led one not"
+contains "$(flat "$out")" "≈3[0-9]% for each of the 2 sessions" "the surplus is shared between the sessions"
 contains "$out" "s-a .*session" "budget lists the active consumers"
 out=$(printf '{"session_id": "s-c", "rate_limits": {"five_hour": {"used_percentage": 10, "resets_at": %s}}}' "$((now + 7200))" | $ORCH statusline)
 contains "$out" "3 sessions" "the status line marks its session as a consumer"
 echo '{"session_id": "s-b"}' | $ORCH hook session-end >/dev/null
-out=$($ORCH budget); contains "$out" "active: 2 sessions" "SessionEnd removes the session"
+out=$($ORCH budget); contains "$(flat "$out")" "sessions 2 active" "SessionEnd removes the session"
 FAKE_CLAUDE=ok $ORCH run claude --model haiku "x" >/dev/null
 check 'any(v.get("kind") == "executor" for v in r["sessions"].values())' "a running Claude executor counts as a consumer"
 grep -q '"executor"' "$ORCH_HOME/sessions.json" && bad "finished run still listed" || ok "the run leaves the consumer list when it ends"
@@ -136,7 +136,7 @@ FAKE_CODEX=slow CLAUDE_CODE_SESSION_ID=s-wait $ORCH run codex "wait for me" >"$T
 wait_pid=$!
 for _ in $(seq 1 100); do fresh_session s-wait && break; sleep 0.1; done
 out=$($ORCH budget)
-contains "$out" "active: 1 session" "a session waiting on its run is counted as active"
+contains "$(flat "$out")" "sessions 1 active" "a session waiting on its run is counted as active"
 contains "$out" "s-wait .*session" "orch budget lists the waiting session"
 wait "$wait_pid"; expect_rc 0 $? "the waiting run finishes normally"
 # the beat repeats through the run (in process: the poll interval and the write throttle are patched, so it takes
@@ -229,8 +229,8 @@ out=$(sl 16 $((now + 7800)) "$(week 41)")
 contains "$out" "5h 16% → ≈2[0-9]% by [0-9][0-9]:[0-9][0-9] · " "status line: the 5-hour projection and the reset it is heading for"
 contains "$out" "week 41% → ≈7[0-9]% by [A-Z][a-z][a-z]" "status line: the weekly projection by the weekday of the reset"
 out=$($ORCH budget)
-contains "$out" "5-hour window 16% used (≈2[0-9]% by the reset), resets " "budget line: the 5-hour projection"
-contains "$out" "week 41% (≈7[0-9]% by the reset)" "budget line: the weekly projection"
+contains "$(flat "$out")" "5-hour window 16% now, ≈2[0-9]% by " "budget line: the 5-hour projection"
+contains "$(flat "$out")" "week 41% now, ≈7[0-9]% by " "budget line: the weekly projection"
 $ORCH budget clear >/dev/null
 out=$(sl 16 $((now + 17400)))
 lacks "$out" "5h 16% → ≈" "status line: no 5-hour projection in a window's first hour"
@@ -247,9 +247,9 @@ EOF
 out=$(echo '{}' | $ORCH statusline)
 contains "$out" "5h 40% → ≈100% by [0-9][0-9]:[0-9][0-9] · .*tight: 5h · stale: 3[0-9]m" "status line: a stale measurement keeps the projection its mode is decided on, with its age"
 out=$($ORCH budget)
-contains "$out" "5-hour window 40% used (≈100% by the reset), resets " "budget line: a stale measurement keeps its projection"
-contains "$out" "TIGHT: at the current pace" "budget line: the stale projection is the one the mode is decided on"
-contains "$out" "measured 3[0-9]m ago (stale: the next Claude reply or orch budget set refreshes it)" "budget line: an operator's old report says how old and both ways it is refreshed"
+contains "$(flat "$out")" "5-hour window 40% now, ≈100% by " "budget line: a stale measurement keeps its projection"
+contains "$(flat "$out")" "TIGHT .*at the current pace" "budget line: the stale projection is the one the mode is decided on"
+contains "$(flat "$out")" "measured 3[0-9]m ago · stale: the next Claude reply or orch budget set refreshes it" "budget line: an operator's old report says how old and both ways it is refreshed"
 $ORCH budget clear >/dev/null
 
 # Nothing is fetched to refresh old numbers (a request spends tokens and may open a 5-hour window): wherever they
@@ -274,26 +274,26 @@ claude_snap 14 10
 out=$(echo '{}' | $ORCH statusline | head -n 1)
 contains "$out" "week 10% → ≈23% by [A-Z][a-z][a-z] · .*stale: 14h" "status line: the week alone still shows its projection and the age of its measurement"
 out=$($ORCH budget)
-contains "$out" "5-hour window: the last one reset at [^,]*, week 10% (≈23% by the reset); measured 14h[ 0-9m]* ago (stale: the next Claude reply refreshes it)" "budget line: the week, its projection and age, and when the recorded 5-hour window reset"
+contains "$(flat "$out")" "5-hour window the last one reset at [^·]*· reserve 10% week 10% now, ≈23% by .*measured 14h[ 0-9m]* ago · stale: the next Claude reply refreshes it" "budget line: the week, its projection and age, and when the recorded 5-hour window reset"
 lacks "$out" "No current Claude subscription numbers" "budget line: a current week counts as numbers"
 out=$(echo '{}' | $ORCH hook session-start)
-contains "$out" "Claude subscription: 5-hour window: the last one reset at [^,]*, week 10% (≈23% by the reset); measured 14h" "session start: the week, its projection and age"
+contains "$(flat "$out")" "Claude subscription 5-hour window the last one reset at [^·]* week 10% now, ≈23% by .*measured 14h" "session start: the week, its projection and age"
 out=$($ORCH watch)
 contains "$out" "Claude weekly limit: 10% used (measured 14h[ 0-9m]* ago)" "orch watch: an old weekly measurement says how old"
 claude_snap 14 95
 out=$($ORCH budget)
-contains "$out" "5-hour window: the last one reset at [^;]*; measured 14h[ 0-9m]* ago (stale: the next Claude reply refreshes it); TIGHT: weekly" "budget line: a tight week with an old measurement says how old"
+contains "$(flat "$out")" "Claude subscription — TIGHT 5-hour window the last one reset at .*measured 14h[ 0-9m]* ago · stale: the next Claude reply refreshes it why weekly" "budget line: a tight week with an old measurement says how old"
 claude_snap 0 10
 out=$(echo '{}' | $ORCH statusline | head -n 1)
 lacks "$out" "stale" "status line: a fresh week has no age"
 out=$($ORCH budget)
-contains "$out" "5-hour window: none open now, week 10%." "budget line: a fresh week with no 5-hour window"
+contains "$(flat "$out")" "5-hour window none open now · reserve 10% week 10% now" "budget line: a fresh week with no 5-hour window"
 lacks "$out" "measured" "budget line: a fresh measurement has no age"
 OPEN=1 claude_snap 0 10 3      # a fresh 5-hour window beside a week measured three hours ago
 out=$(echo '{}' | $ORCH statusline | head -n 1)
 contains "$out" "5h 30% .*week 10% .*stale: 3h" "status line: the older window shown gives the age"
 out=$($ORCH budget)
-contains "$out" "5-hour window 30% used.*week 10%.*measured 3h[ 0-9m]* ago (stale: the next Claude reply refreshes it)" "budget line: an old week beside a fresh 5-hour window gives its age"
+contains "$(flat "$out")" "5-hour window 30% .*week 10% .*measured 3h[ 0-9m]* ago · stale: the next Claude reply refreshes it" "budget line: an old week beside a fresh 5-hour window gives its age"
 $PY - "$(native "$ORCH_HOME/claude_usage.json")" <<'EOF'      # no measurement time anywhere: stale, age unknown
 import json, sys
 p = sys.argv[1]
@@ -306,5 +306,5 @@ EOF
 out=$(echo '{}' | $ORCH statusline | head -n 1)
 contains "$out" "stale: age unknown" "status line: a window with no measurement time is stale with its age unknown"
 out=$($ORCH budget)
-contains "$out" "measured at an unknown time (stale: the next Claude reply refreshes it)" "budget line: no measurement time, said so"
+contains "$(flat "$out")" "measured at an unknown time · stale: the next Claude reply refreshes it" "budget line: no measurement time, said so"
 $ORCH budget clear >/dev/null

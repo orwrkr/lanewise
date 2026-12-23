@@ -460,7 +460,7 @@ report(r is not None and [q["method"] for q in reqs] == ["sendMessage", "sendMes
 report(reqs[0]["body"]["text"] == "proj: Done: the tests pass." and reqs[0]["body"]["chat_id"] == "4242"
        and reqs[0]["body"].get("parse_mode") == "HTML", "flush: the digest uses HTML")
 report(reqs[1]["body"]["text"] == "proj: STATUS-A" and reqs[1]["body"].get("disable_notification") is True
-       and "parse_mode" not in reqs[1]["body"]
+       and reqs[1]["body"].get("parse_mode") == "HTML"
        and reqs[2]["body"]["chat_id"] == "4242" and reqs[2]["body"]["disable_notification"] is True,
        "flush: the status message is silent and pinned without a notification")
 pinned = state()["projects"][KEY]["pinned"]
@@ -471,11 +471,15 @@ report(outbox() == [] and pinned["id"] == reqs[2]["body"]["message_id"] and stat
 settings(status="line")
 clear_outbox(); clear_log()
 stop("Turn with a line.")
-with mock.patch.object(m, "telegram_claude_line", lambda where: "Claude · 5h 12% until 18:00"):
+line_block = m.status_block("Claude subscription", "OK", short="Claude")
+m.status_row(line_block, "5-hour window", "12% used, resets 18:00 (in 2h)", phone="5h window: 12%, resets 18:00")
+m.status_row(line_block, "note", "a < b & c", phone="a < b & c")
+with mock.patch.object(m, "telegram_claude_block", lambda where: line_block):
     m.telegram_flush()
 reqs = requests()
-report(len(reqs) == 1 and reqs[0]["body"]["text"] == "proj: Turn with a line.\n\nClaude · 5h 12% until 18:00",
-       "status=line: one compact status line under the digest, no pinned status")
+report(len(reqs) == 1 and reqs[0]["body"]["text"] == "proj: Turn with a line.\n\n<b>🟢 Claude — OK</b>\n"
+       "5h window: 12%, resets 18:00\na &lt; b &amp; c" and reqs[0]["body"].get("parse_mode") == "HTML",
+       "status=line: the Claude block under the digest, escaped, no pinned status")
 settings(status=None)
 
 # waiting: a question dialog, a permission prompt (auto: only without the channel), an idle session

@@ -353,61 +353,104 @@ def balance_fragments(scopes, cache=None):
     return out
 
 
-API_KEYS_HEADING = ("API keys (spend and limit: our estimate of orch's own runs; account: the provider's figure, "
-                    "for all keys of that account):")
+API_KEYS_NOTE = "spend and limit: our estimate of orch's runs; account: the provider's figure for all its keys"
 
 
-def balance_status_lines(where):
-    """`orch status`: a line per API-billed scope active in the directory, whether or not the provider has been asked —
-    our estimate and limit (orch's own runs), and the provider's figure for the account with its age, the last failed
-    fetch, or that the provider has no balance API. Never fails."""
+def api_key_spend_fact(config, scope, where, spent, limit):
+    """(fact, note or None) of a key's spend counter against its limit: the month, or what is left of a top-up."""
+    cover = counter_cover(config, scope, where)
+    if limit is None:
+        return "spent $%.2f, limit off" % spent, cover
+    share = " (%.0f%%)" % (spent / limit * 100) if limit > 0 else ""
+    if resolve_reset(config, scope, where) != "manual":
+        return "month $%.2f of %s limit%s" % (spent, limit_text(limit), share), None
+    if spent < limit:
+        return "top-up ≈$%.2f left of %s ($%.2f spent, %.0f%%)" % (
+            limit - spent, limit_text(limit), spent, spent / limit * 100), cover
+    return "top-up used up: $%.2f spent of %s%s" % (spent, limit_text(limit), share), cover
+
+
+def api_key_account_facts(scope, entry):
+    """What is known of the provider's figure for a key's account, one fact each."""
+    if scope.partition("@")[0] not in BALANCE_PROVIDERS:
+        manual = manual_balance(entry)
+        if manual:
+            return ["Console %s (read %s)" % (money(manual[0], "USD"), human_delta(manual[1]))]
+        return ["no balance API"]
+    known = balance_known(entry)
+    if known:
+        at = parse_iso(str(entry.get("at") or ""))
+        facts = ["account " + money(*known) + (" (%s)" % human_delta(at) if at else "")]
+    else:
+        facts = ["account balance unknown" if isinstance(entry, dict) else "account balance not fetched yet"]
+    err = entry.get("error") if isinstance(entry, dict) else None
+    if isinstance(err, dict) and err.get("message"):
+        facts.append("last fetch failed: %s" % err["message"])
+    return facts
+
+
+def api_key_phone_fact(fact):
+    """A fact of a key on the phone: without its secondary note, and without the parenthesis past 40 characters."""
+    fact = fact.split(" · ")[0]
+    return fact.split(" (")[0] if len(fact) > 40 else fact
+
+
+def api_keys_block(where):
+    """The 'API keys' block of `orch status` and the Telegram status: one entry per API-billed scope active in the
+    directory, whether or not the provider has been asked — our estimate and limit (orch's own runs), the provider's
+    figure for the account with its age, the last failed fetch or that there is no balance API, a session budget, a
+    fallback. A Claude plan's API credits have their own block (credits_blocks). Never fails: None."""
     try:
-        rows, cache = shown_api_scopes(where)
-        if not rows:
-            return []
+        active = active_profiles(where)
+        notes = {prof.label: "fallback for %s (%s)" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
+                                                       fallback_cause_words(prof.fallback_cause))
+                 for prof, _ in active if prof.fallback_from}
+        shown, cache = shown_api_scopes(where)
+        rows = {prof.label: (scope, spent, limit) for prof, scope, spent, limit, _ in shown}
         config = load_spend_limits()[0]
-        lines = [API_KEYS_HEADING]
-        for prof, scope, spent, limit, _ in rows:
-            forecast = None
-            if scope_credits(scope)[0] is not None:
-                try:
-                    forecast = credits_forecast(scope, where, spent=spent)
-                except Exception:
-                    forecast = None
-            ours = "est. $%.2f" % credits_shown_spent(forecast, spent)     # plan credits: as the Console reads them
-            ours += (" of " + limit_text(limit)) if limit is not None else ", limit off"
-            ours += " (%s%s)" % (counter_cover(config, scope, where),
-                                 ", from the Console's figure" if forecast and forecast.get("console") else "")
-            parts = [ours]
-            entry = cache.get(scope)
-            if scope.partition("@")[0] not in BALANCE_PROVIDERS:
-                manual = manual_balance(entry)
-                if manual:
-                    parts.append("Console %s (read %s)" % (money(manual[0], "USD"), human_delta(manual[1])))
-                else:
-                    parts.append("no balance API")
-            else:
-                known = balance_known(entry)
-                if known:
-                    at = parse_iso(str(entry.get("at") or ""))
-                    parts.append("account " + money(*known) + (" (checked %s)" % human_delta(at) if at else ""))
-                elif not isinstance(entry, dict):
-                    parts.append("account balance not fetched yet")
-                else:
-                    parts.append("account balance unknown")
-                err = entry.get("error") if isinstance(entry, dict) else None
-                if isinstance(err, dict) and err.get("message"):
-                    parts.append("last fetch failed: %s" % err["message"])
-            if has_session_budget(prof):
-                parts.append("session: " + session_budget_text(prof))
-            lines.append("  %-18s %s" % (scope_name(scope), " · ".join(parts)))
+        block = status_block("API keys")
+        level, advice = 0, []
+        for prof, _ in active:
+            label = prof.label
+            if (label not in rows and label not in notes) or scope_credits(label)[0] is not None:
+                continue
+            name, facts, note = scope_name(label), [], None
+            if label in rows:
+                scope, spent, limit = rows[label]
+                fact, note = api_key_spend_fact(config, scope, where, spent, limit)
+                facts = [fact + (" · " + note if note else "")] + api_key_account_facts(scope, cache.get(scope))
+                ratio = spent / limit if limit else None
+                blocked = _blocked_now(scope)
+                if ratio is not None and ratio >= 1:
+                    level = 2
+                    advice.append(("%s is at its limit: %s" % (name, _way_out(config, scope, where)),
+                                   "%s: at its limit" % name))
+                elif ratio is not None and ratio >= SPEND_WARN_PCT / 100.0:
+                    level = max(level, 1)
+                    advice.append(("%s is at %.0f%% of its limit: orch spend" % (name, ratio * 100),
+                                   "%s: %.0f%% of its limit" % (name, ratio * 100)))
+                if blocked:
+                    level = 2
+                    facts.append("blocked (orch quota show)")
+                if has_session_budget(prof):
+                    facts.append("session: " + session_budget_text(prof))
+            if label in notes:
+                facts.append(notes[label])
+            status_row(block, name, facts, phone=[name] + [api_key_phone_fact(f) for f in facts])
             if prof.fallback_from:
                 configured = resolve_profile(prof.provider, where, follow=False)
                 if has_session_budget(configured):
-                    lines.append("  %-18s session: %s" % (scope_name(configured.label), session_budget_text(configured)))
-        return lines
+                    status_row(block, scope_name(configured.label), "session: " + session_budget_text(configured),
+                               phone=False)
+        if not block["items"]:
+            return None
+        block["verdict"] = ("OK", "TIGHT", "EXHAUSTED")[level]
+        for text, phone in advice:
+            status_advice(block, text, phone=phone)
+        status_foot(block, API_KEYS_NOTE)
+        return block
     except Exception:
-        return []
+        return None
 
 
 def balance_secret(var, secrets):

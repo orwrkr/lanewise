@@ -177,7 +177,7 @@ def week_mode():
     assert m.claude_budget()[0] == "tight" and "99% projected" in m.claude_budget()[1], m.claude_budget()
     promos([("claude", 0.5, H(-24), H(100))])
     mode, line = m.claude_budget()
-    assert mode != "tight" and "week 70% (≈87% by the reset)" in line, (mode, line)
+    assert mode != "tight" and "70% now, ≈87% by " in line, (mode, line)
 
 
 def week_exhaustion():
@@ -371,7 +371,7 @@ check("a Codex reading marks Codex's free reset used", codex_reading)
 # ── what is shown ───────────────────────────────────────────────────────────────────────────────────────────────────
 def texts():
     promos()
-    assert m.promo_text("claude") == "" and m.promo_marks("claude") == [] and m.promo_line("claude", "x.") == "x."
+    assert m.promo_text("claude") == "" and m.promo_marks("claude") == [] and m.promo_block("claude", None) is None
     promos([("claude", 0.5, H(-1), H(400))], [("claude", H(60)), ("claude", H(-1))])
     assert m.promo_text("claude") == ("usage counts ×0.5 until %s; free limit reset available until %s "
                                       "(claude.ai Settings > Usage)" % (m.promo_clock(H(400)), m.promo_clock(H(60))))
@@ -389,17 +389,17 @@ def telegram_status():
     promos([("claude", 0.5, H(-1), H(400))], [("claude", H(60))])
     snapshot(week=(84, RW), week_history=WEEK)
     text = m.telegram_status_text(PROJ)
-    assert "week 84% → ≈" in text and " · ×0.5 · ↺ free reset by " in text.splitlines()[0], text
-    assert "\nClaude offer: usage counts ×0.5 until " in text and "free limit reset available until " in text, text
+    assert text.startswith("<b>") and "\nWeek: 84% → ≈" in text, text
+    assert "\n🎁 usage ×0.5 until " in text and "\n🎁 free reset until " in text, text
 
 
 def question():
     promos(resets=[("claude", H(60))])
     snap = snapshot(five=(90, H(2)), week=(30, RW))
     text = m.watch_question([m.watch_five(snap, (90.0, H(2)), CFG)])
-    assert (" A free limit reset is available until %s: it clears the 5-hour and the weekly usage (their reset times "
-            "stay). The person uses it in claude.ai Settings > Usage; after that, work can simply continue. Ask the "
-            "user" % m.promo_clock(H(60))) in text, text
+    assert ("offer A free limit reset is available until %s: it clears the 5-hour and the weekly usage (their reset "
+            "times stay). The person uses it in claude.ai Settings > Usage; after that, work can simply continue. → Ask "
+            "the user" % m.promo_clock(H(60))) in " ".join(text.split()), text
     assert [a in text for a in ("answer pause`", "answer continue`", "answer continue-session`")] == [True] * 3
     promos(resets=[("claude", H(60), {"used": m.promo_iso(H(-1))}), ("claude", H(-2)), ("codex", H(60))])
     assert "free limit reset" not in m.watch_question([m.watch_five(snap, (90.0, H(2)), CFG)])
@@ -471,9 +471,14 @@ def cli(name, fn):
         print("NO " + name + " :: " + traceback.format_exc().replace("\n", " | "))
 
 
+def flat(text):
+    """A status text with its alignment and wrapping gone."""
+    return " ".join(str(text).split())
+
+
 def expect(code, needle, *args, **kw):
     rc, out = orch(*args, **kw)
-    assert rc == code and needle in out and "Traceback" not in out, (args, rc, out)
+    assert rc == code and flat(needle) in flat(out) and "Traceback" not in out, (args, rc, out)
     return out
 
 
@@ -547,7 +552,7 @@ def unreadable():
         for args in (["promo"], ["promo", "reset", "claude", "--by", ahead(9)], ["promo", "remove", "claude", "--all"]):
             expect(1, "cannot read", *args)
         assert m.PROMO_FILE.read_text(encoding="utf-8") == text, "an unreadable file is left as it is"
-        expect(0, "Claude subscription:", "status")
+        expect(0, "Claude subscription", "status")
         expect(0, "week 40%", "statusline", data=LINE)
         assert "Traceback" not in expect(0, "", "hook", "user-prompt", data='{"session_id": "pm-2"}')
 
@@ -561,19 +566,20 @@ def shown():
     m.write_json(m.USAGE_SNAPSHOT, {})
     promos([("claude", 0.5, real_now() - dt.timedelta(hours=1), real_now() + dt.timedelta(hours=300))],
            [("claude", real_now() + dt.timedelta(hours=60)), ("codex", real_now() + dt.timedelta(hours=60))])
-    expect(0, "Claude subscription: no current numbers. Offer: usage counts ×0.5 until ", "status")
+    expect(0, "Claude subscription numbers no current numbers offer usage counts ×0.5 until ", "status")
     out = expect(0, " · ×0.5 · ↺ free reset by ", "statusline", data=LINE)
     before = m.PROMO_FILE.read_bytes()
     assert out.startswith("Claude Opus 5.6 · 5h 20%") and "week 40%" in out, out
     out = expect(0, "free limit reset available until ", "hook", "session-start", data='{"session_id": "pm-3"}')
-    line = next(l for l in out.splitlines() if l.startswith("Claude subscription: 5-hour window 20% used"))
-    assert "Offer: usage counts ×0.5 until " in line and "(claude.ai Settings > Usage)." in line, line
-    assert "Codex subscription: no current numbers. Offer: free limit reset" in out, out
-    expect(0, "Offer: usage counts ×0.5", "budget")
+    block = flat(next(b for b in out.split("\n\n") if "Claude subscription" in b.split("\n")[0]))
+    assert "5-hour window 20% " in block and "offer usage counts ×0.5 until " in block, block
+    assert "free limit reset available until " in block and " · claude.ai Settings > Usage" in block, block
+    assert "Codex subscription numbers no current numbers offer free limit reset" in flat(out), out
+    expect(0, "offer usage counts ×0.5", "budget")
     assert m.PROMO_FILE.read_bytes() == before, "showing changes nothing"
     promos()
     out = orch("status")[1] + orch("statusline", data=LINE)[1]
-    assert "Offer" not in out and "×" not in out and "free reset" not in out, out
+    assert "usage counts" not in out and "×" not in out and "free reset" not in out, out
 
 
 cli("orch promo add, list, remove: UTC in the file, newest first, an overlap refused", add_list_remove)

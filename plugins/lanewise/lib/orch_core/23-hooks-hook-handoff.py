@@ -55,6 +55,8 @@ def cmd_hook(a):
             activity_prune()          # activity files untouched for 60 days; one directory listing
             return 0
         has_state = (project_dir() / state_dir_name()).exists()
+        if private_lead():
+            return private_lead_hook(a, sid, has_state, activity)
         entrypoint = os.environ.get("CLAUDE_CODE_ENTRYPOINT") or ""
         if not entrypoint.startswith("sdk"):
             # an active instance (for the budget's consumer count); a headless run doesn't count. With the channel
@@ -144,6 +146,44 @@ def cmd_hook(a):
             return 0
     except Exception:
         return 0
+    return 0
+
+
+def private_lead_hook(a, sid, has_state, activity):
+    """The hooks of a private session (orch launch local): its status, the manual lane's events and the activity
+    record; nothing about the Claude, Codex or API budgets, which it may not use, and nothing for Telegram. The session
+    is no Claude consumer."""
+    if a.event == "session-start":
+        print(io_capture(lambda: cmd_status(SimpleNamespace(brief=True))).rstrip())
+        print("Route tasks with the lanewise:orchestrate skill: in this private session only `orch run local` runs "
+              "(orch guide lead, Local lead).")
+        daily_maintenance(sid)
+        return 0
+    if a.event == "user-prompt":
+        daily_maintenance(sid)
+        events = check_events(mark=True) if has_state else []
+        if events:
+            print("Lanewise (private session) — events since the last message:\n" + "\n".join(events))
+        return 0
+    if a.event == "post-tool":
+        events = [activity] if activity else []
+        if has_state:
+            stamp = state_dir() / ".last_hook_check"
+            last = stamp.stat().st_mtime if stamp.exists() else 0
+            if time.time() - last >= a.throttle:
+                stamp.touch()
+                events += check_events(mark=True, fast=True)
+        if events:
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": "Lanewise (private session) — event:\n" + "\n".join(events)}}, ensure_ascii=False))
+        return 0
+    if a.event == "stop" and has_state:
+        events = check_events(mark=True)
+        if events:
+            print(json.dumps({"decision": "block", "reason":
+                "Lanewise: manual lane events came in while you were working. Handle them per the "
+                "lanewise:orchestrate skill, then continue:\n" + "\n".join(events)}, ensure_ascii=False))
     return 0
 
 

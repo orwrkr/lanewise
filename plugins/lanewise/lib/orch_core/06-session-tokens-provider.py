@@ -24,6 +24,8 @@ PARSE_BYTES_PER_RUN = 8 * 1024 * 1024
 
 
 def transcript_provider(model):
+    if private_lead():                 # every model of a private session (orch launch local) is on this machine
+        return "local"
     m = str(model or "").lower()
     return "deepseek" if m.startswith("deepseek") else "claude"
 
@@ -590,7 +592,10 @@ def cmd_statusline(a):
         model = (data.get("model") or {}).get("display_name") if isinstance(data.get("model"), dict) else None
         if data.get("session_id") and not api_billed:
             quietly(heartbeat, str(data["session_id"]), cwd)  # this session counts among the Claude consumers
-        if not api_billed:
+        if private_lead():             # a model on this machine: no Claude windows, nothing that leaves it
+            parts.append("Private · %s · %s" % (scope_name(os.environ.get("ORCH_LEAD")),
+                                                claude_status_name(model or os.environ.get("ORCH_LEAD_MODEL"))))
+        elif not api_billed:
             claude_line = claude_status_line(Path(cwd) if cwd else None, claude_status_name(model))
             if claude_line:
                 parts.append(claude_line)
@@ -605,11 +610,13 @@ def cmd_statusline(a):
         cwd = (data.get("workspace") or {}).get("current_dir") if isinstance(data.get("workspace"), dict) else None
         sid = data.get("session_id")
         where = Path(cwd) if cwd else None
-        quietly(refresh_codex, where)
-        spend = (quietly(spend_status_items, where) or []) if where else []   # always shown, beside the tokens
+        private = private_lead()       # its tokens only: the paid lanes' limits and spend are not its business
+        if not private:
+            quietly(refresh_codex, where)
+        spend = (quietly(spend_status_items, where) or []) if where and not private else []   # beside the tokens
         session_line = session_status_part(str(sid) if sid else None, data.get("transcript_path"), where, spend)
-        pause_line = quietly(watch_pause_line, str(sid) if sid else None)     # read-only: the status line only reads
-        extra = [p for p in (pause_line, quietly(codex_status_part, where), session_line) if p]
+        pause_line = None if private else quietly(watch_pause_line, str(sid) if sid else None)     # read-only
+        extra = [p for p in (pause_line, None if private else quietly(codex_status_part, where), session_line) if p]
         quietly(sweep_orch_home)
     except Exception:
         extra = []

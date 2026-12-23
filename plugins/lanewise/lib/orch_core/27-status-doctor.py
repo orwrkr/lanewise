@@ -37,7 +37,8 @@ def profiles_block(where):
 def status_blocks(brief):
     """What `orch status` shows, as blocks by source."""
     killed = sweep_orphan_runs()       # first: the spend figures below must count what a killed run spent
-    if not brief:                      # the SessionStart hook (brief) starts a detached fetch instead of waiting for one
+    private = private_lead()           # a private session uses no paid lane: their blocks would only mislead it
+    if not brief and not private:      # the SessionStart hook (brief) starts a detached fetch instead of waiting for one
         balance_refresh_stale(project_dir())
     data = load_avail()
     blocks = [lead_block()]
@@ -52,6 +53,7 @@ def status_blocks(brief):
         if note:
             status_raw(registry, "⚠ " + note)
         blocks.append(registry)
+    paid = len(blocks)                 # the paid lanes' blocks start here
     mode, claude = claude_block()
     if mode != "api":                  # the offers on the limits show without current numbers too
         claude = promo_block("claude", claude)
@@ -65,6 +67,8 @@ def status_blocks(brief):
         codex = promo_block("codex", codex)
     blocks.append(codex)
     blocks.append(api_keys_block(project_dir()))
+    if private:
+        del blocks[paid:]
     blocks.append(quietly(local_status_block, project_dir()))
     blocks.append(quietly(private_status_block, project_dir()))
     blocks.append(restrictions_block(data))

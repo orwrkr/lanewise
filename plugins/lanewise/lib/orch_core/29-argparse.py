@@ -252,10 +252,12 @@ def build_parser():
     x.add_argument("--python", help="install: the Python 3.10+ to make the environment with (default: found here)")
     x.set_defaults(fn=cmd_agent_sdk)
 
-    x = sub.add_parser("launch", help="start Claude Code with another model as the lead (e.g. deepseek)")
-    x.add_argument("provider", help="an adapter declaring `# orch-launch: env` (deepseek)")
+    x = sub.add_parser("launch", help="start Claude Code with another model as the lead (deepseek; local: a private "
+                                      "session on a model on this machine)")
+    x.add_argument("provider", help="an adapter declaring `# orch-launch: env` (deepseek, local)")
     x.add_argument("--profile", help="the lead's profile (key, models) instead of the project's")
-    x.add_argument("--model", help="the lead's model (default: the profile's first, else the adapter's default)")
+    x.add_argument("--model", help="the lead's model (default: the profile's first, else the adapter's default; "
+                                   "local: medium, else small)")
     x.add_argument("--no-claude", action="store_true", help="no Claude models at all in this session (claude=off)")
     x.add_argument("--use", action="append", metavar="PROVIDER=PROFILE",
                    help="session-wide profile choice, e.g. codex=alt (repeatable)")
@@ -591,6 +593,11 @@ def main(argv=None):
     _statusline_run = a.cmd == "statusline"
     if a.cmd == "handoff":
         refuse_in_worker()
+        refusal = private_lead_refusal("orch handoff %s (a manual agent works in the cloud)" % a.action) \
+            if a.action in ("new", "offer", "take") else None
+        if refusal:
+            print(refusal)
+            return EXIT_QUOTA
     try:
         return a.fn(a) or 0
     except StateError as ex:

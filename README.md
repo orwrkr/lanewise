@@ -21,7 +21,8 @@ spend — a manual counter for prepaid keys, a monthly budget otherwise — `orc
 **usage log**: which model did what and how many tokens it spent. A **budget mode** watches the Claude
 subscription's 5-hour window: when it would expire largely unused, Claude takes the work that would otherwise cost
 money on API keys. **DeepSeek can lead instead of Claude** (`orch launch deepseek`), with Claude models switched off
-entirely if you want.
+entirely if you want; **a model on your machine can lead a private session** (`orch launch local`), where nothing
+reaches a cloud model.
 
 Works with Claude Code in WSL/Linux and natively on Windows. Needs Claude Code itself (installed and logged in),
 Python ≥ 3.8 (standard library only) and git; npm only for the optional Codex line below.
@@ -89,7 +90,7 @@ The orchestrator then spends them while the Claude week is tight or they would e
 | `/lanewise:profile …` | "no DeepSeek in this project", "Codex on the second account" |
 | `/lanewise:usage` | who did what and how many tokens it took |
 | `/lanewise:activity` | when each session worked and when it only waited, and for what |
-| `/lanewise:lead` | a new terminal window where DeepSeek leads, on this project's key |
+| `/lanewise:lead` | a new terminal window where DeepSeek leads, on this project's key (`local`: a model on this machine, privately) |
 
 All ten commands, including `/lanewise:quota`, `/lanewise:done` and `/lanewise:away`:
 [plugin documentation](plugins/lanewise/README.md#usage).

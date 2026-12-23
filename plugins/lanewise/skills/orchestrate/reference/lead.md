@@ -1,6 +1,7 @@
-# Non-Claude lead: `orch launch deepseek`
+# Non-Claude lead: `orch launch deepseek`, `orch launch local`
 
-Use it when Claude limits are exhausted, to save Claude quota, or for a setup without Claude at all.
+Use DeepSeek when Claude limits are exhausted, to save Claude quota, or for a setup without Claude at all. Use a model
+on this machine (`orch launch local`) when nothing of the session may leave it: see [Local lead](#local-lead-private).
 
 ## Launch (from a terminal, in the project)
 
@@ -75,6 +76,22 @@ the setting named. Remove the entry from the file's `env`, or give the profile a
 - `orch run deepseek` workers are separate isolated instances: use them for parallel or write tasks in their own
   worktree, exactly as in a Claude-led session.
 - Cross-review: the lead's own code is DeepSeek-family code, so it is reviewed by Codex or the Claude lane.
+
+## Local lead (private)
+
+`orch launch local` (`/lanewise:lead local`) starts the session on a model in Ollama or LM Studio on this machine, set
+up as a private agent run of the local lane: no cloud model, credential, web tool, MCP server or Telegram, and the
+model must have the context the lead's prompt needs (profile field `lead_ctx`). Setup, checks and limits: `orch guide
+local` (A local lead). Orchestrating there:
+
+- `orch status` starts with `Lead: Local@<profile> · <model> (orch launch) — private`.
+- **Only the local lane**: `orch run local` (single requests and agent runs). `orch run` of any other provider,
+  `orch handoff new|offer|take` and `orch launch` of another provider answer `PRIVATE_LEAD` (exit 75). There is no
+  fallback: do the work here, or tell the operator what it needs.
+- No orch-* subagents (denied). A built-in subagent runs on the same local model: use one only to isolate context.
+- The Claude, Codex and API-key blocks and events are left out; there is no cross-review by another family.
+- Private paths stay guarded for you as in any session: work on them with `orch run local --private`.
+- Keep steps small: the context is `lead_ctx`, and Claude Code compacts the conversation at it.
 
 ## Limits of the mode
 

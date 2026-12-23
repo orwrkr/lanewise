@@ -55,8 +55,9 @@ class TelegramError(Exception):
 
 
 def telegram_off():
-    """ORCH_TELEGRAM=off|0|no|false: nothing is sent and nothing is queued (the self-test sets it)."""
-    return (os.environ.get("ORCH_TELEGRAM") or "").strip().lower() in ("off", "0", "no", "false")
+    """ORCH_TELEGRAM=off|0|no|false: nothing is sent and nothing is queued (the self-test sets it). Never from a private
+    session (orch launch local), which sets it off too."""
+    return (os.environ.get("ORCH_TELEGRAM") or "").strip().lower() in ("off", "0", "no", "false") or private_lead()
 
 
 def telegram_project(where=None):
@@ -1380,7 +1381,9 @@ def cmd_telegram_status(a, key, root):
 def telegram_send_now(key, root, kind, body_fn, status=False):
     """A synchronous send for test/send: → exit code, the result printed. `status`: body_fn gives the status HTML."""
     if telegram_off():
-        print("orch: sending to Telegram is off (ORCH_TELEGRAM=%s)" % os.environ.get("ORCH_TELEGRAM"), file=sys.stderr)
+        print("orch: sending to Telegram is off (%s)" % ("a private session: orch launch local" if private_lead() else
+                                                         "ORCH_TELEGRAM=%s" % os.environ.get("ORCH_TELEGRAM")),
+              file=sys.stderr)
         return 1
     entry = telegram_settings()["projects"].get(key)
     if not entry:

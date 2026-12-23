@@ -28,6 +28,22 @@ def lead_via_text():
     return "(detected: ANTHROPIC_BASE_URL)" if os.environ.get("ORCH_LEAD_VIA") == LEAD_VIA_DETECTED else "(orch launch)"
 
 
+def private_lead():
+    """This session is a private one (`orch launch local`): its lead is a model on this machine, and nothing of it may
+    reach a cloud model or a manual agent."""
+    return bool(os.environ.get("ORCH_LEAD")) and os.environ.get("ORCH_LEAD_PRIVATE") == "1"
+
+
+PRIVATE_LEAD_WHY = "this session is private (orch launch local): what it holds may not leave this machine"
+
+
+def private_lead_refusal(what):
+    """The PRIVATE_LEAD line for a lane this session may not use, or None outside a private session."""
+    if not private_lead():
+        return None
+    return "PRIVATE_LEAD %s — %s, so only the local lane runs here: orch run local." % (what, PRIVATE_LEAD_WHY)
+
+
 def normalize_endpoint(url):
     """scheme://host[:port][/path] with a lowercase host and no trailing slash; None when it is not an http(s) URL."""
     from urllib.parse import urlsplit
@@ -158,6 +174,15 @@ def lead_block():
     lead = os.environ.get("ORCH_LEAD")
     if not lead:
         return None
+    if private_lead():
+        block = status_block("Lead: %s · %s (orch launch) — private" % (
+            scope_name(lead), display_name(os.environ.get("ORCH_LEAD_MODEL")) or "?"))
+        status_row(block, "you are", "a model on this machine (%s), not Claude; no orch-* subagents"
+                   % (os.environ.get("ANTHROPIC_BASE_URL") or "?"))
+        status_row(block, "private", "nothing of this session leaves the machine: only orch run local; no other lane, "
+                                     "manual task, web tool, MCP server or Telegram")
+        status_advice(block, "Read `orch guide lead` (Local lead) before planning.")
+        return block
     try:
         claude = resolve_profile("claude", project_dir())
         lane = "off (%s)" % claude.source if claude.name == "off" else "only as an executor: orch run claude"
@@ -316,6 +341,11 @@ def start_lead(a):
     directives = adapter_directives(head)
     if directives.get("launch") != "env":
         raise SystemExit("orch: %s cannot lead a session (its adapter declares no `# orch-launch: env`)" % provider)
+    private = directives.get("billing") == "local"         # a model on this machine leads a private session
+    refusal = None if private else private_lead_refusal("orch launch %s" % provider)
+    if refusal:
+        print(refusal)
+        return EXIT_QUOTA
     choices = [c.strip().lower() for c in os.environ.get("ORCH_PROFILES", "").split(",") if c.strip()]
     for spec in a.use or []:
         if not re.fullmatch(r"[a-z0-9_.-]+=[a-z0-9_.-]+", spec.strip().lower()):
@@ -351,6 +381,9 @@ def start_lead(a):
         if not allowed:                                    # --force does not bypass a spend limit
             raise SystemExit("orch: %s" % line)
 
+    claude = os.environ.get("ORCH_CLAUDE_BIN") or shutil.which("claude")
+    if not claude:                               # before the adapter, which may load a model for the session
+        raise SystemExit("orch: claude CLI not found (or set ORCH_CLAUDE_BIN)")
     handed = sorted(set(secret_names) | set(secret_env))   # the key variables the adapter gets: never printed
     env = dict(os.environ)                       # the adapter computes the lead's environment from this one
     stored = load_secrets() if secret_names else {}
@@ -360,15 +393,22 @@ def start_lead(a):
     env.update(profile_env(prof, directives))
     env.update(secret_env)
     env.update({"ORCH_MODEL": model or "", "ORCH_PROFILE": prof.name if prof.explicit else "", "ORCH_HOME": str(ORCH_HOME)})
+    if private:
+        env.update(private_lead_files(cwd))
+        # a dry run, or the check before a window, loads nothing: the window's own launch does
+        env.update({"ORCH_LAUNCH_CHECK_ONLY": "1" if a.dry_run or a.window else "", "ORCH_TIMEOUT": "600"})
     try:
         r = subprocess.run(adapter_command(adapter, head) + ["--launch-env"], env=env, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=660 if private else 60)
         spec = json.loads(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired) as ex:
         raise SystemExit("orch: %s --launch-env failed: %s" % (adapter, ex))
     if not isinstance(spec, dict) or not isinstance(spec.get("set"), dict):
         print(redacted((r.stdout + r.stderr).decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed]))
         return r.returncode or 1
+    said = redacted(r.stderr.decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed])
+    if said:                                     # what the adapter checked and loaded
+        print(said)
 
     unset = set(spec.get("unset") or [])
     # a terminal that is itself a detected lead must not mark the launched session as detected
@@ -388,22 +428,33 @@ def start_lead(a):
     lead.update(filled)
     if choices:
         lead["ORCH_PROFILES"] = ",".join(choices)
+    lead.pop("ORCH_LEAD_PRIVATE", None)
+    if private:                                  # no key of any provider either: the session's tools could read it
+        keys = (set(load_secrets(cwd)) | profile_key_vars() | set(WORKER_LEAK_VARS)) - set(spec["set"]) - set(filled)
+        unset |= {k for k in keys if k in lead}
+        lead = {k: v for k, v in lead.items() if k not in keys}
+        lead["ORCH_LEAD_PRIVATE"] = "1"
     lead.update({"ORCH_LEAD": prof.label, "ORCH_LEAD_MODEL": str(spec.get("model") or model or ""),
                  "ORCH_LEAD_ENV": ",".join(sorted(set(spec["set"]) | set(filled)))})
-    claude = os.environ.get("ORCH_CLAUDE_BIN") or shutil.which("claude")
-    if not claude:
-        raise SystemExit("orch: claude CLI not found (or set ORCH_CLAUDE_BIN)")
     cmd = exe_command(claude) + [str(x) for x in spec.get("args") or []] + list(a.claude_args or [])
-    try:
-        claude_off = resolve_profile("claude", cwd, choices=selected).name == "off"
-    except ProfileError as ex:
-        raise SystemExit("orch: PROFILE_ERROR claude — %s" % ex)
     session = "the new window's session" if a.window else "this session"
-    print("Lead: %s · %s (background calls: %s) — every model request of %s goes to %s"
-          % (scope_name(prof.label), display_name(lead["ORCH_LEAD_MODEL"]),
-             display_name(spec.get("fast_model")) or "?", session, display_name(spec.get("endpoint") or provider)))
-    print("Claude: %s" % ("off — no Claude model is used in %s" % session if claude_off else
-                          "only as an executor (orch run claude, on your Claude login)"))
+    if private:
+        print("Lead: %s · %s — a private session: every model request of %s goes to %s, on this machine"
+              % (scope_name(prof.label), lead["ORCH_LEAD_MODEL"], session, spec.get("endpoint") or provider))
+        print("Claude: none — no Claude or cloud model and no orch-* subagents; orch run takes the local lane only, "
+              "orch handoff hands out nothing")
+        print("Off for %s: web tools, MCP servers, Telegram, balance checks, Claude Code's own traffic (a closed proxy "
+              "for all but loopback) and every key variable" % session)
+    else:
+        try:
+            claude_off = resolve_profile("claude", cwd, choices=selected).name == "off"
+        except ProfileError as ex:
+            raise SystemExit("orch: PROFILE_ERROR claude — %s" % ex)
+        print("Lead: %s · %s (background calls: %s) — every model request of %s goes to %s"
+              % (scope_name(prof.label), display_name(lead["ORCH_LEAD_MODEL"]),
+                 display_name(spec.get("fast_model")) or "?", session, display_name(spec.get("endpoint") or provider)))
+        print("Claude: %s" % ("off — no Claude model is used in %s" % session if claude_off else
+                              "only as an executor (orch run claude, on your Claude login)"))
     for n in notes:
         print("profile %s: %s" % (scope_name(prof.label), n))
     if unset:
@@ -429,13 +480,38 @@ def start_lead(a):
             raise SystemExit("orch: %s is set in this shell only, and the new terminal does not inherit it: %s, "
                              "or set ORCH_TERMINAL" % (", ".join(missing), key_line_hint(missing[0])))
         return open_window(window, cwd, prof.label)
-    if not IS_WINDOWS and not a.hold:
+    release = spec.get("release") if private and isinstance(spec.get("release"), dict) else None
+    if not IS_WINDOWS and not a.hold and not release:
         os.execve(cmd[0], cmd, lead)                # the session replaces orch
     proc = subprocess.Popen(cmd, env=lead)
     while True:
         try:
-            return proc.wait()
+            rc = proc.wait()
+            break
         except KeyboardInterrupt:                   # Ctrl+C belongs to Claude Code, not to its launcher
             continue
+    if release:                                     # the model the launch loaded for the session
+        try:
+            subprocess.run(adapter_command(adapter, head) + ["--launch-release"], stdin=subprocess.DEVNULL, timeout=60,
+                           env=dict(env, ORCH_LAUNCH_RELEASE=json.dumps(release)))
+        except (OSError, subprocess.TimeoutExpired) as ex:
+            print("orch: could not unload the session's model: %s" % ex)
+    return rc
+
+
+def private_lead_files(cwd):
+    """The files a private lead's launch writes in the project's state folder, as the adapter's environment: the
+    project rules (CLAUDE.md and AGENTS.md, which the session's user settings do not load) and the folder for its
+    settings file."""
+    folder = state_dir(create=True) / "lead"
+    folder.mkdir(parents=True, exist_ok=True)
+    rules = folder / "rules.md"
+    if not build_context(cwd, [], rules):
+        try:
+            rules.unlink()
+        except OSError:
+            pass
+    return {"ORCH_LEAD_DIR": str(folder), "ORCH_CWD": str(cwd), "ORCH_PLUGIN_ROOT": str(PLUGIN_ROOT),
+            "ORCH_CONTEXT_FILE": str(rules) if rules.is_file() else ""}
 
 

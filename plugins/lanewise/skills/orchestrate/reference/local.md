@@ -36,6 +36,7 @@ Without `small` or `medium` the lane is unavailable. Other profile fields (`--op
 | `agent_tools` | the mode's tools | agent runs: a comma list that narrows them (`Bash,Read,Edit,Write,Grep,Glob`) |
 | `agent_full_prompt` | no | agent runs: `yes` drops `--bare`, so Claude Code sends its full system prompt and tools' descriptions |
 | `agent_turn_timeout` | 900 | agent runs: seconds one request to the model may take, 300–1800 (the range Claude Code takes for a stream's idle time; the whole run is bounded by `--timeout`) |
+| `lead_ctx` | 65536 | a local lead (`orch launch local`): the context its model gets; it must hold the lead's prompt, an answer and room to work ([A local lead](#a-local-lead-orch-launch-local)) |
 
 ## Running a single request
 
@@ -146,6 +147,53 @@ that may hold private content.
 - A failed private run says why in its own words only: no text from `lms` or from a server (which can repeat the
   request) reaches the note, the log or the output, and no message points to another lane.
 - The inputs' paths and the prompt are yours and are not secret to this session: keep the content out of both.
+
+## A local lead: `orch launch local`
+
+A whole Claude Code session on a model on this machine, for work where what the operator says and what the session
+reads must stay here. From a terminal in the project (`--window` opens one, also from a session):
+
+    orch launch local [--model small|medium|ollama:<id>|lmstudio:<id>] [--window] [--dry-run] [-- <claude args>]
+
+- **The model**: `--model`, else the profile's `medium`, else its `small`. The server must be up (`ollama serve` or
+  the Ollama app; `lms server start`): it is not started for a lead, which would outlive the launch. Every check of a
+  private agent run applies first: managed settings, cloud models, LM Link clearly off on the server `lms` manages,
+  Ollama 0.14+ / LM Studio 0.4.1+, memory.
+- **The context**: the model gets `lead_ctx` tokens (profile field, default 65536). A lead's prompt is large: Claude
+  Code's full prompt and tools (≈14k tokens), the plugin's skill and lists, the project rules; with one answer
+  (`max_output`) and 16k tokens to work it must fit `lead_ctx` and the model's maximum, else the launch is refused before
+  anything loads (exit 75) with the figures and the setting to change (`orch profile set local <name> --opt
+  lead_ctx=N`). Then the context is made sure of as for an agent run (`lead_ctx` in place of `agent_ctx`). A model that
+  does not report tool use is named in a warning: a lead calls tools on almost every turn.
+- **Loading**: the launch loads the model with `lead_ctx` unless an instance with enough context is there, and unloads
+  what it loaded when the session ends (not when the launcher is killed, such as its window closed on Windows). Ollama
+  may unload an idle model and load it again on the next request, with the same context but no new memory check.
+- **The session's isolation**, as for a private agent run: every model variable (main thread, background calls,
+  subagents) names the local model, `ANTHROPIC_BASE_URL` the server, the token is `local`; none of your
+  `ANTHROPIC_*`/`CLAUDE_*` variables; Claude Code's background traffic off and the dead proxy with loopback excepted;
+  `--strict-mcp-config` (no MCP servers, the Telegram channel included) and `--setting-sources user`. Besides:
+  - its own config folder `~/.lanewise/lead/local-<platform>/`: its conversations and trust answers, no login, plugin or
+    setting of yours; the plugin comes from `--plugin-dir`;
+  - `<project>/.lanewise/lead/settings.json` (`--settings`): `WebFetch`, `WebSearch` and the `orch-*` subagents denied,
+    the project's own deny rules, orch's status line; `<project>/.lanewise/lead/rules.md`: the project's `CLAUDE.md`
+    and `AGENTS.md` (`--append-system-prompt-file`), which user settings alone do not load;
+  - no variable whose name is in `secrets.env` or a profile's `key`, or has a KEY, TOKEN, SECRET, PASSWORD or
+    CREDENTIALS part (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`);
+    `ORCH_TELEGRAM=off` and `ORCH_BALANCE=off`.
+- **Inside it** `orch run` refuses every lane but `local`, and so do `orch handoff new|offer|take` and `orch launch` of
+  another provider (exit 75, `PRIVATE_LEAD`). `orch status`, the session start and the status line say `… — private`;
+  the Claude, Codex and API-key blocks and their hook events are left out, and Telegram gets nothing. The private-path
+  guard holds for this session as for any other: work on those files with `orch run local --private`.
+- **Limits.** Not a sandbox, as for an agent run: a command the operator allows can open its own connection, and the
+  session's tools read what the account can. Claude Code features that need Anthropic's servers (web search, remote
+  control, cloud sessions) do not work. An LM Studio instance unloaded during the session is loaded again by LM Studio
+  itself, maybe with less context: keep it loaded.
+- **Verified** with the self-test's fake servers and a fake `claude` only: the refusals, the environment, the arguments
+  and settings file, loading and unloading. **Needs a live check** on a real server and Claude Code: that the session
+  starts without first-run questions in its new config folder; loads the plugin, its hooks and the status line from
+  `--plugin-dir` and `--settings`; takes `--append-system-prompt-file` interactively; offers no `orch-*` subagent
+  (`Agent(lanewise:orch-…)` deny rules); and opens no connection but loopback (`netstat -ano` / `ss -tnp`, or a
+  firewall log).
 
 ## Private paths
 

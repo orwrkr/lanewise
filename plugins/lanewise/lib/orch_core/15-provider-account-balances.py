@@ -77,8 +77,9 @@ NO_BALANCE_API = "no balance API: see `orch spend`"
 
 
 def balance_off():
-    """ORCH_BALANCE=off: no balance request is ever made (orch balance included); the cache is still shown."""
-    return os.environ.get("ORCH_BALANCE", "").strip().lower() in ("off", "0", "no", "false")
+    """ORCH_BALANCE=off: no balance request is ever made (orch balance included); the cache is still shown. Never from a
+    private session (orch launch local), which sets it off too."""
+    return os.environ.get("ORCH_BALANCE", "").strip().lower() in ("off", "0", "no", "false") or private_lead()
 
 
 def money(amount, currency):

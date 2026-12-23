@@ -111,7 +111,8 @@ class Handler(BaseHTTPRequestHandler):
             num_ctx = read("ollama-num-ctx")
             return self.reply(dict({k: hit[k] for k in ("capabilities", "details")},
                                    parameters="temperature 0.7\nnum_ctx                        %d" % num_ctx if num_ctx else "",
-                                   model_info={"llama.context_length": "__HUGE__" if hit["name"] == "bigctx:7b" else 40960}))
+                                   model_info={"llama.context_length": "__HUGE__" if hit["name"] == "bigctx:7b"
+                                               else read("ollama-max-ctx", 40960)}))
         if self.path == "/api/chat" and not body["messages"]:
             loaded.pop(body["model"], None)
             put("ollama-loaded", loaded)
@@ -136,9 +137,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"error": "Unexpected endpoint or method. (POST /v1/messages)"})
             return self.reply({"type": "error", "error": {"type": "invalid_request_error", "message": "no model"}}, 400)
         if self.path == "/api/v1/models":
-            loaded = read("lm-loaded", {})
+            loaded, top = read("lm-loaded", {}), read("lm-max-ctx")      # lm-max-ctx: vendor/small-7b's maximum
             return self.reply({"models": [dict(m, loaded_instances=[
-                {"id": i, "config": {"context_length": c}} for i, c in loaded.get(m["key"], [])]) for m in LM]})
+                {"id": i, "config": {"context_length": c}} for i, c in loaded.get(m["key"], [])],
+                **({"max_context_length": top} if top and m["key"] == "vendor/small-7b" else {})) for m in LM]})
         if self.path == "/api/v1/models/load":
             time.sleep(read("lm-load-slow", 0))
             with LOCK:
@@ -372,7 +374,7 @@ lreset() {
   rm -f "$LD"/*.jsonl "$LD/lms.log" "$LD"/ollama-loaded "$LD"/lm-loaded "$LD"/daemon "$LD"/ollama-env "$LD"/lm-counter \
     "$LD"/lm-load-mode "$LD"/lm-load-ctx "$LD"/lm-load-slow "$LD"/lm-input-tokens "$LD"/lm-chat-error "$LD"/ollama-ps \
     "$LD"/ollama-input-tokens "$LD"/ollama-chat-error "$LD"/app-pid "$LD"/status-seen "$LD"/ollama-version \
-    "$LD"/ollama-num-ctx "$LD"/ollama-default-ctx "$LD"/lm-messages
+    "$LD"/ollama-num-ctx "$LD"/ollama-default-ctx "$LD"/lm-messages "$LD"/ollama-max-ctx "$LD"/lm-max-ctx
 }
 # lstate '<python expr over s: the instances the fake LM Studio holds, {model: [[id, context]]}>' 'name'
 lstate() {

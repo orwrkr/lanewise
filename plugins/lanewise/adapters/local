@@ -6,12 +6,15 @@
 # The servers and the machine's memory: _local_servers.py beside this file. Details: orch guide local.
 # Models: ollama:<id> | lmstudio:<id> | small | medium (the last two from the profile).
 # Also: `local --scan [--json] [--start]` (orch local scan) and `local --binaries` (orch doctor).
+# And the lead of a private session (`orch launch local`): `--launch-env` makes the server and the model ready with
+# lead_ctx and prints the session's environment and arguments as JSON; `--launch-release` unloads what it loaded.
 #
 # orch-limit-detect: exit-code
 # orch-stop-grace: 45
 # orch-inputs: yes
 # orch-billing: local
-# orch-profile-env: small=ORCH_LOCAL_SMALL medium=ORCH_LOCAL_MEDIUM max_ctx=ORCH_LOCAL_MAX_CTX max_output=ORCH_LOCAL_MAX_OUTPUT ram_reserve_gb=ORCH_LOCAL_RAM_RESERVE_GB ollama_url=ORCH_LOCAL_OLLAMA_URL ollama_models=ORCH_LOCAL_OLLAMA_MODELS lmstudio_url=ORCH_LOCAL_LMSTUDIO_URL rules=ORCH_LOCAL_RULES agent_ctx=ORCH_LOCAL_AGENT_CTX agent_tools=ORCH_LOCAL_AGENT_TOOLS agent_full_prompt=ORCH_LOCAL_AGENT_FULL_PROMPT agent_turn_timeout=ORCH_LOCAL_AGENT_TURN_TIMEOUT
+# orch-launch: env
+# orch-profile-env: small=ORCH_LOCAL_SMALL medium=ORCH_LOCAL_MEDIUM max_ctx=ORCH_LOCAL_MAX_CTX max_output=ORCH_LOCAL_MAX_OUTPUT ram_reserve_gb=ORCH_LOCAL_RAM_RESERVE_GB ollama_url=ORCH_LOCAL_OLLAMA_URL ollama_models=ORCH_LOCAL_OLLAMA_MODELS lmstudio_url=ORCH_LOCAL_LMSTUDIO_URL rules=ORCH_LOCAL_RULES agent_ctx=ORCH_LOCAL_AGENT_CTX agent_tools=ORCH_LOCAL_AGENT_TOOLS agent_full_prompt=ORCH_LOCAL_AGENT_FULL_PROMPT agent_turn_timeout=ORCH_LOCAL_AGENT_TURN_TIMEOUT lead_ctx=ORCH_LOCAL_LEAD_CTX
 # Contract: adapters/_template.example. Exit 75 = the lane is not available now (never a limit, no block).
 import json
 import math
@@ -38,7 +41,8 @@ SCAN_CTX = 16384
 RECONCILE_WAIT = 10                 # seconds a model load that did not answer may still take to show up
 TEMPERATURE = 0.2
 DEFAULTS = {"max_ctx": 32768, "max_output": 4096, "ram_reserve_gb": 6.0,
-            "agent_ctx": 32768, "agent_turn_timeout": 900}        # generic: what fits is the profile's business
+            "agent_ctx": 32768, "agent_turn_timeout": 900,
+            "lead_ctx": 65536}                # generic: what fits is the profile's business
 OLLAMA_MESSAGES = (0, 14, 0)        # the first Ollama with /v1/messages
 DEAD_PROXY = "http://127.0.0.1:9"   # nothing listens there: whatever tries to leave the machine fails
 PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
@@ -54,6 +58,14 @@ AGENT_TOOL_NAMES = "Bash|Read|Edit|Write|Grep|Glob"
 # Claude Code's own system prompt and tool descriptions go with every request beside the role, the rules and the task:
 # rough sizes in tokens, rounded up, of what it sends with --bare and with its full prompt (they change between versions)
 CLAUDE_PROMPT_TOKENS = {"bare": 2000, "full": 14000}
+# A lead (orch launch local) has the full prompt, and the plugin's too: its skill (SKILL.md, measured), the session
+# start's status and the lists of skills, commands and agents (taken as this many tokens), and the project rules; and it
+# needs room for the conversation itself beyond them and one answer
+LEAD_PLUGIN_TOKENS = 1500
+LEAD_ROOM_TOKENS = 16384
+# what a private session must not use: tools that reach the network, and the plugin's Claude subagents
+KEY_PART = re.compile(r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)", re.I)  # not ..._TOKENS
+LEAD_DENY_TOOLS = ("WebFetch", "WebSearch")
 # Claude Code clamps a stream's idle timeout (CLAUDE_STREAM_IDLE_TIMEOUT_MS) to this range, in seconds
 TURN_TIMEOUT_RANGE = (300, 1800)
 MAX_RETRIES = 2                     # a failing request (a chat template's 500, say) is retried twice, not for minutes
@@ -75,10 +87,11 @@ SETUP_HINT = ("See the installed models with `orch local scan`, then: orch profi
               "small=<backend>:<id> --opt medium=<backend>:<id>, and orch profile use local <name> --default")
 stopping = False
 shield = {"depth": 0, "pending": None}
+launching = False                   # --launch-env: stdout carries the JSON, so the log goes to stderr
 
 
 def say(msg):
-    print("[local] " + msg, flush=True)
+    print("[local] " + msg, file=sys.stderr if launching else sys.stdout, flush=True)
 
 
 def orch_home():
@@ -283,8 +296,21 @@ def sweep_left_loaded():
         mark = None
     keep = False
     try:
+        keep = not unload_noted(mark, "an earlier run loaded and could not unload")     # busy: the next run tries again
+    finally:
+        if not keep:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def unload_noted(mark, why):
+    """Unload the LM Studio instance a note names ({url, model, instance, context}) if the model still has an instance
+    of that id and context. → False when the server was busy (worth another try), else True: done, gone or unusable."""
+    try:
         if not isinstance(mark, dict) or not all(isinstance(mark.get(k), str) for k in ("url", "model", "instance")):
-            return
+            return True
         url = S.loopback_url(mark["url"], "the noted LM Studio address", S.LMSTUDIO_PORT)
         for m in S._dicts(S.call(url, "/api/v1/models", timeout=10).get("models")):
             if str(m.get("key") or "") != mark["model"]:
@@ -292,18 +318,13 @@ def sweep_left_loaded():
             for inst in S._dicts(m.get("loaded_instances")):
                 ctx = S.ctx_number(S._dict(inst.get("config")).get("context_length"))
                 if inst.get("id") == mark["instance"] and ctx == mark.get("context"):
-                    say("unloading %s, which an earlier run loaded and could not unload" % mark["instance"])
+                    say("unloading %s, which %s" % (mark["instance"], why))
                     S.call(url, "/api/v1/models/unload", {"instance_id": mark["instance"]}, timeout=15)
     except (S.Refused, S.Down):
         pass
     except (S.TimedOut, S.ServerError):
-        keep = True                         # busy: the next run tries again
-    finally:
-        if not keep:
-            try:
-                path.unlink()
-            except OSError:
-                pass
+        return False
+    return True
 
 
 def chat_ollama(server, model, job, ctx):
@@ -713,33 +734,44 @@ def agent_env(url, model, ctx, max_output, turn_timeout, config_dir, tmp_dir=Non
     return env
 
 
-def check_max_ctx(server, model, ctx):
+def check_max_ctx(server, model, ctx, field="agent_ctx"):
     if model["max_ctx"] and model["max_ctx"] < ctx:
-        raise S.Unavailable("%s:%s takes a context of at most %d, below agent_ctx=%d: lower agent_ctx or use another "
-                            "model" % (server.name, model["id"], model["max_ctx"], ctx))
+        raise S.Unavailable("%s:%s takes a context of at most %d, below %s=%d: lower %s or use another model" % (
+            server.name, model["id"], model["max_ctx"], field, ctx, field))
 
 
-def ready_ollama(server, model, ctx, reserve, left):
+def check_messages(server):
+    """The server has the Anthropic-compatible /v1/messages, else exit 75."""
+    if server.name == "lmstudio":
+        if not server.serves_messages():
+            raise S.Unavailable("LM Studio at %s does not serve /v1/messages: an agent run or a lead needs LM Studio "
+                                "0.4.1 or newer" % server.url)
+        return
+    version = server.version()
+    if version is not None and version < OLLAMA_MESSAGES:
+        raise S.Unavailable("Ollama %s at %s has no Anthropic-compatible endpoint: an agent run or a lead needs %s or "
+                            "newer" % (".".join(map(str, version)), server.url, ".".join(map(str, OLLAMA_MESSAGES[:2]))))
+
+
+def ready_ollama(server, model, ctx, reserve, left, field="agent_ctx"):
     """Load the model so that requests to the Anthropic-compatible endpoint get at least `ctx` tokens of context, else
     refuse. Such a request names no context, so it gets the server's default (or the Modelfile's num_ctx): load with no
     options and see what that is. A model someone else loaded is never reloaded: it is used if its context is enough.
-    → (model to ask for, context, whether this run loaded it, load time)."""
+    `field`: the profile setting `ctx` comes from, for the messages. → (model to ask for, context, whether this run
+    loaded it, load time)."""
     spec = "ollama:%s" % model["id"]
-    version = server.version()
-    if version is not None and version < OLLAMA_MESSAGES:
-        raise S.Unavailable("Ollama %s at %s has no Anthropic-compatible endpoint: an agent run needs %s or newer"
-                            % (".".join(map(str, version)), server.url, ".".join(map(str, OLLAMA_MESSAGES[:2]))))
-    check_max_ctx(server, model, ctx)
+    check_messages(server)
+    check_max_ctx(server, model, ctx, field)
     if model.get("num_ctx") is not None and model["num_ctx"] < ctx:
         raise S.Unavailable("the context cannot be guaranteed: %s sets num_ctx %d in its Modelfile, which every request "
-                            "gets, below agent_ctx=%d" % (spec, model["num_ctx"], ctx))
+                            "gets, below %s=%d" % (spec, model["num_ctx"], field, ctx))
 
     def theirs(got):
         if got < ctx:
-            raise S.Unavailable("the context cannot be guaranteed: %s is already loaded with %s, below agent_ctx=%d, "
+            raise S.Unavailable("the context cannot be guaranteed: %s is already loaded with %s, below %s=%d, "
                                 "and a model this run did not load is not reloaded: unload it (ollama stop %s), or "
-                                "lower agent_ctx" % (spec, "a context of %d" % got if got else "an unreported context",
-                                                     ctx, model["id"]))
+                                "lower %s" % (spec, "a context of %d" % got if got else "an unreported context",
+                                              field, ctx, model["id"], field))
         say("%s is already loaded with a context of %d" % (spec, got))
         return model["id"], got, False, None
 
@@ -751,7 +783,7 @@ def ready_ollama(server, model, ctx, reserve, left):
         if now is not None and model["names"] & set(now):
             return theirs(max(now[n] for n in model["names"] if n in now))
         ours = now is not None
-    # the context the load may get: agent_ctx, a larger Modelfile num_ctx, the default of a server this run started
+    # the context the load may get: `ctx`, a larger Modelfile num_ctx, the default of a server this run started
     covered = max(ctx, model.get("num_ctx") or 0, (server.context_length or 0) if server.started else 0)
     check_model_memory(server, model, covered, reserve)
     try:
@@ -761,9 +793,9 @@ def ready_ollama(server, model, ctx, reserve, left):
         if got < ctx:
             raise S.Unavailable(
                 "the context cannot be guaranteed: requests to the Ollama server at %s get %s for %s, below "
-                "agent_ctx=%d. Set OLLAMA_CONTEXT_LENGTH for that server, give the model a Modelfile with PARAMETER "
+                "%s=%d. Set OLLAMA_CONTEXT_LENGTH for that server, give the model a Modelfile with PARAMETER "
                 "num_ctx, or quit the server so that orch starts its own" % (
-                    server.url, "a context of %d" % got if got else "an unreported context", spec, ctx))
+                    server.url, "a context of %d" % got if got else "an unreported context", spec, field, ctx))
         if got > covered * (1 + CTX_TOLERANCE):
             # more context than the memory check covered: the model is in memory now, so what decides is whether the
             # RAM reserve is still free (free_memory counts RAM above the reserve, 0 when it is reached)
@@ -771,8 +803,8 @@ def ready_ollama(server, model, ctx, reserve, left):
             if ram is None or ram <= 0:
                 raise S.Unavailable(
                     "the Ollama server at %s loaded %s with a context of %d, more than the %d the memory check covered, "
-                    "and the RAM reserve is no longer free: set agent_ctx=%d only if it fits, or lower that server's "
-                    "OLLAMA_CONTEXT_LENGTH" % (server.url, spec, got, covered, got))
+                    "and the RAM reserve is no longer free: set %s=%d only if it fits, or lower that server's "
+                    "OLLAMA_CONTEXT_LENGTH" % (server.url, spec, got, covered, field, got))
             say("%s was loaded with a context of %d, more than the %d the memory check covered; the RAM reserve is "
                 "still free" % (spec, got, covered))
     except BaseException:
@@ -782,16 +814,14 @@ def ready_ollama(server, model, ctx, reserve, left):
     return model["id"], got, ours, None
 
 
-def ready_lmstudio(server, model, ctx, reserve, left):
+def ready_lmstudio(server, model, ctx, reserve, left, field="agent_ctx"):
     """A loaded instance with at least `ctx` tokens of context: one that is there, else one this run loads. → (instance
     to ask for, context, whether this run loaded it, load time)."""
-    if not server.serves_messages():
-        raise S.Unavailable("LM Studio at %s does not serve /v1/messages: an agent run needs LM Studio 0.4.1 or newer"
-                            % server.url)
+    check_messages(server)
     if model["loaded"] and model["loaded_ctx"] >= ctx:
         say("lmstudio:%s is already loaded with a context of %d" % (model["id"], model["loaded_ctx"]))
         return model["instance"], model["loaded_ctx"], False, None
-    check_max_ctx(server, model, ctx)
+    check_max_ctx(server, model, ctx, field)
     check_model_memory(server, model, ctx, reserve)
     return load_instance(server, model, ctx, {"left": left}, short=S.Unavailable)
 
@@ -1005,6 +1035,177 @@ def run_agent(run_dir, private, name, model_id):
     return 0
 
 
+# ───────── the lead of a private session (orch launch local) ─────────
+# An interactive Claude Code whose every model is the local one, set up as a private agent run is (the same managed
+# settings check, LM Link and cloud refusals, environment, dead proxy and --strict-mcp-config), with lead_ctx for its
+# context. It loads the operator's plugin (--plugin-dir) and nothing else of theirs: its own config folder, user
+# settings only, and a settings file of its own (no web tools, no orch-* subagents, orch's status line).
+
+class NotForLead(Exception):
+    """The model or the profile cannot carry a lead: exit 75, said in the adapter's own words."""
+
+
+def plugin_root():
+    return Path(os.environ.get("ORCH_PLUGIN_ROOT") or Path(__file__).resolve().parent.parent)
+
+
+def plugin_name():
+    try:
+        name = json.loads((plugin_root() / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")).get("name")
+    except (OSError, ValueError, AttributeError):
+        name = None
+    return name if isinstance(name, str) and name else "lanewise"
+
+
+def file_chars(path):
+    try:
+        return len(Path(path).read_text(encoding="utf-8")) if path else 0
+    except OSError:
+        return 0
+
+
+def lead_need(max_output):
+    """(tokens of context a lead needs, what they are as text): Claude Code's full prompt and tools, the plugin's skill
+    and lists, the project rules, one answer, and room for the conversation itself."""
+    skill = int(math.ceil(file_chars(plugin_root() / "skills" / "orchestrate" / "SKILL.md") / CHARS_PER_TOKEN))
+    rules = int(math.ceil(file_chars(os.environ.get("ORCH_CONTEXT_FILE")) / CHARS_PER_TOKEN))
+    parts = [("Claude Code's prompt and tools ≈", CLAUDE_PROMPT_TOKENS["full"]),
+             ("the plugin's skill and lists ≈", skill + LEAD_PLUGIN_TOKENS), ("the project rules ≈", rules),
+             ("an answer (max_output) ", max_output), ("room to work ", LEAD_ROOM_TOKENS)]
+    return sum(n for _, n in parts), ", ".join("%s%d" % (what, n) for what, n in parts if n)
+
+
+def lead_model():
+    """(backend, model id) of the lead: --model, else the profile's medium (the larger one), else its small."""
+    wanted = (os.environ.get("ORCH_MODEL") or "").strip()
+    if not wanted and (os.environ.get("ORCH_LOCAL_MEDIUM") or "").strip():
+        wanted = "medium"
+    return resolve_model(wanted)
+
+
+def lead_config_dir():
+    """The session's own Claude Code folder: its conversations, its trust answers; no login, plugin or setting of the
+    operator's. A new one is marked as set up, so the session does not start with the first-run questions."""
+    folder = orch_home() / "lead" / ("local-" + sys.platform)
+    folder.mkdir(parents=True, exist_ok=True)
+    state = folder / ".claude.json"
+    if not state.exists():
+        state.write_bytes(json.dumps({"hasCompletedOnboarding": True}).encode("utf-8"))
+    return folder
+
+
+def lead_settings(folder):
+    """The session's --settings file: no web tools, none of the plugin's Claude subagents, the project's own deny rules
+    (--setting-sources user skips the project's settings) and orch's status line."""
+    deny = list(LEAD_DENY_TOOLS)
+    deny += ["Agent(%s:%s)" % (plugin_name(), p.stem) for p in sorted((plugin_root() / "agents").glob("orch-*.md"))]
+    deny += H.settings_deny(say)
+    orch = plugin_root() / "bin" / "orch"
+    data = {"permissions": {"deny": list(dict.fromkeys(deny))},
+            "statusLine": {"type": "command",
+                           "command": '"%s" "%s" statusline' % (Path(sys.executable).as_posix(), orch.as_posix())}}
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "settings.json"
+    path.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
+    return path
+
+
+def lead_ready(server, model, ctx, reserve, check_only):
+    """(model id to ask for, its context, what --launch-release unloads or None). `check_only`: the checks that need
+    no load (a dry run, or the check before a window opens: the window's own launch loads it)."""
+    name = server.name
+    if check_only:
+        check_messages(server)
+        if not (model["loaded"] and model["loaded_ctx"] >= ctx):
+            check_max_ctx(server, model, ctx, "lead_ctx")
+            check_model_memory(server, model, ctx, reserve)
+        return (model["instance"] if name == "lmstudio" and model["loaded"] and model["loaded_ctx"] >= ctx
+                else model["id"]), ctx, None
+    ready = ready_ollama if name == "ollama" else ready_lmstudio
+    request_model, loaded_ctx, ours, _ = ready(server, model, ctx, reserve, time_left(), "lead_ctx")
+    if not ours:
+        return request_model, loaded_ctx, None
+    if name == "lmstudio":
+        forget_loaded(request_model)        # the session holds it: --launch-release unloads it, not the next local run
+    return request_model, loaded_ctx, {"backend": name, "url": server.url, "model": model["id"],
+                                       "instance": request_model, "context": loaded_ctx}
+
+
+def launch_env():
+    """`orch launch local`: make the server and the model ready, then print the session's environment changes and
+    Claude Code arguments as JSON. The server must be up already: it would have to outlive this command."""
+    check_only = os.environ.get("ORCH_LAUNCH_CHECK_ONLY") == "1"
+    name, model_id = lead_model()
+    spec = "%s:%s" % (name, model_id)
+    ctx, max_output = setting("lead_ctx"), setting("max_output")
+    reserve, turn_timeout = setting("ram_reserve_gb"), setting("agent_turn_timeout")
+    low, high = TURN_TIMEOUT_RANGE
+    if not low <= turn_timeout <= high:
+        raise S.NotConfigured("the profile's agent_turn_timeout=%d is outside %d–%d seconds, the range Claude Code takes "
+                              "for a stream's idle time" % (turn_timeout, low, high))
+    need, parts = lead_need(max_output)
+    if need > ctx:
+        raise NotForLead("a lead needs ≈%d tokens of context (%s), over the profile's lead_ctx=%d: raise it if the model "
+                         "and the memory allow (orch profile set local <name> --opt lead_ctx=%d)"
+                         % (need, parts, ctx, (need + CTX_STEP - 1) // CTX_STEP * CTX_STEP))
+    if not H.find_claude():
+        raise S.Failed("claude CLI not found: the lead is an interactive Claude Code (or set ORCH_CLAUDE_BIN)")
+    check_managed(True)
+    with run_lock():                    # not while a local run loads or unloads
+        sweep_left_loaded()
+        server = S.backend(name, server_url(name))
+        if not server.up():
+            raise S.Unavailable("%s is not running at %s: start it (%s), then launch again. A lead's server is not "
+                                "started for it, since it would have to outlive this command" % (
+                                    S.BACKEND_NAMES[name], server.url,
+                                    "ollama serve, or the Ollama app" if name == "ollama" else "lms server start"))
+        say("%s is up at %s" % (S.BACKEND_NAMES[name], server.url))
+        model = checked_model(server, model_id, True)
+        if model["max_ctx"] and model["max_ctx"] < need:
+            raise NotForLead("%s takes a context of at most %d, and a lead needs ≈%d (%s): choose a model with a larger "
+                             "context (--model, or the profile's medium)" % (spec, model["max_ctx"], need, parts))
+        if model["caps"] is not None and "tools" not in model["caps"]:
+            say("warning: %s does not report tool use, which a lead needs on almost every turn" % spec)
+        request_model, loaded_ctx, release = lead_ready(server, model, ctx, reserve, check_only)
+    say("lead: %s with a context of %d%s" % (spec, loaded_ctx, " (checked, not loaded)" if check_only else ""))
+    config_dir = lead_config_dir()
+    env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir)
+    env.update({"ORCH_TELEGRAM": "off", "ORCH_BALANCE": "off"})        # the plugin's own requests
+    for var in [k for k in env if KEY_PART.search(k) and k != "ANTHROPIC_AUTH_TOKEN"]:
+        del env[var]                    # no credential of any cloud: the session's tools could read it
+    args = ["--model", request_model, "--strict-mcp-config", "--setting-sources", "user",
+            "--plugin-dir", str(plugin_root()),
+            "--settings", str(lead_settings(Path(os.environ.get("ORCH_LEAD_DIR") or config_dir)))]
+    rules = os.environ.get("ORCH_CONTEXT_FILE")
+    if rules and Path(rules).is_file():         # the project's CLAUDE.md and AGENTS.md: user settings load neither
+        args += ["--append-system-prompt-file", rules]
+    out = {"set": {k: v for k, v in env.items() if os.environ.get(k) != v},
+           "unset": sorted(k for k in os.environ if k not in env),
+           "args": args, "model": spec, "fast_model": spec, "endpoint": server.url, "context": loaded_ctx,
+           "private": True}
+    if release:
+        out["release"] = release
+    print(json.dumps(out))
+    return 0
+
+
+def launch_release():
+    """After the session: unload the model its launch loaded (ORCH_LAUNCH_RELEASE), if it is still as it was left."""
+    try:
+        mark = json.loads(os.environ.get("ORCH_LAUNCH_RELEASE") or "")
+    except ValueError:
+        mark = None
+    if not isinstance(mark, dict) or not isinstance(mark.get("url"), str) or not isinstance(mark.get("model"), str):
+        say("nothing to unload: ORCH_LAUNCH_RELEASE is not a note of a launch")
+        return 1
+    if mark.get("backend") == "lmstudio":
+        return 0 if unload_noted(mark, "this session's launch loaded") else 75
+    server = S.backend("ollama", mark["url"])
+    say("unloading %s, which this session's launch loaded" % mark["model"])
+    unload(server, mark["model"])
+    return 0
+
+
 # ───────── a single request ─────────
 
 def run(run_dir, private):
@@ -1205,13 +1406,22 @@ def main(args):
     for name in ("SIGTERM", "SIGHUP", "SIGINT", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), on_signal)
+    global launching
     scanning = "--scan" in args
-    run_dir = None if scanning else Path(os.environ["ORCH_RUN_DIR"])
-    private = os.environ.get("ORCH_PRIVATE") == "1"
+    launching = "--launch-env" in args or "--launch-release" in args
+    run_dir = None if scanning or launching else Path(os.environ["ORCH_RUN_DIR"])
+    private = launching or os.environ.get("ORCH_PRIVATE") == "1"      # a lead is a private session
     try:
         if scanning:
             return scan("--json" in args, "--start" in args)
+        if "--launch-release" in args:
+            return launch_release()
+        if launching:
+            return launch_env()
         return run(run_dir, private)
+    except NotForLead as ex:
+        stop_note(run_dir, str(ex), "config")
+        return 75
     except S.NotConfigured as ex:
         stop_note(run_dir, "%s. %s." % (ex, SETUP_HINT), "config")
         return 75

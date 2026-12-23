@@ -85,6 +85,16 @@ and `orch migrate` moves it to the new name.
   `--private` run does not start and any other run gets a warning. With `--private`, tool arguments, file contents,
   the answer, Claude Code's config and its temporary files are kept in the run's folder (the last two removed after
   it), out of the session's log. A file the model wrote is in your folder, like any other edit.
+- **A local lead** (`orch launch local`) is a whole interactive Claude Code session on the local server, set up as a
+  `--private` agent run (the same managed settings check, environment, switches and dead proxy), so what you type, the
+  project rules and the files the session reads go to that server and nowhere else. It has its own Claude Code folder
+  (`~/.lanewise/lead/local-<platform>/`, holding its conversations), loads this plugin but none of your other plugins,
+  settings or MCP servers, has no web tools and no Claude subagents, gets no variable of yours that holds a key or
+  token, and the plugin sends nothing to Telegram and asks no provider for a balance from it. Inside it, `orch run`
+  starts no executor but the local one and `orch handoff` hands out no task. The same limits apply as above: it is not
+  a sandbox, so a command you allow can still open its own connection, and Claude Code features that need Anthropic's
+  servers do not work there. The plugin's checks of this were made with stand-ins for Claude Code and the servers;
+  `orch guide local` (A local lead) lists what to verify on your own machine.
 - **What the servers do themselves** is theirs, under their own terms, and the plugin does not control it:
   - Ollama checks for updates, and serves cloud models through the same local address. The plugin refuses a cloud
     model, and a server it starts has `OLLAMA_NO_CLOUD=1`. For a server you run yourself, set it there.

@@ -10,7 +10,7 @@ Claude Code stays in charge: it breaks the task down and decides on its own who 
 
 It takes into account subscription limits and balance (which you report in plain words or which executors report themselves), your availability and the project's executor profiles, and it caps API-billed spend with a **spend limit** (`orch spend`, default $10 — a manual counter for prepaid keys, a monthly budget otherwise) so DeepSeek or a key profile cannot run up the bill. It keeps the manual channel off the critical path so you don't become the bottleneck, and for every session it keeps a log: which model did what and how many tokens it spent.
 
-Claude doesn't have to be the lead: `orch launch deepseek` starts the same setup with DeepSeek as the orchestrator, and `--no-claude` keeps Claude models out of it entirely (see [DeepSeek as the lead](#deepseek-as-the-lead)).
+Claude doesn't have to be the lead: `orch launch deepseek` starts the same setup with DeepSeek as the orchestrator, and `--no-claude` keeps Claude models out of it entirely (see [DeepSeek as the lead](#deepseek-as-the-lead)). `orch launch local` starts a private session on a model on this machine, where nothing reaches a cloud model (see [A local lead](#a-local-lead-a-private-session)).
 
 ```
                 ┌──────────────── Claude Code (orchestrator, skill orchestrate) ────────────────┐
@@ -97,7 +97,9 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
   - DeepSeek: headless Claude Code (`claude -p`) → `https://api.deepseek.com/anthropic` with your DeepSeek key (`ORCH_DEEPSEEK_BASE_URL` changes the address);
   - Claude: headless Claude Code on your own Claude login or API key → Anthropic;
   - Claude SDK: the official Claude Agent SDK on the API key of a `claude-sdk` profile → Anthropic (`https://api.anthropic.com`), with no Claude login;
-  - `orch launch deepseek`: an interactive Claude Code session whose every model request goes to DeepSeek.
+  - `orch launch deepseek`: an interactive Claude Code session whose every model request goes to DeepSeek;
+  - `orch launch local`: an interactive Claude Code session whose every model request goes to the local server below,
+    with the isolation of a private agent run ([A local lead](#a-local-lead-a-private-session)).
 - **The local lane** (`orch run local`, `orch local scan`) talks only to model servers on this machine: Ollama
   (`http://127.0.0.1:11434`, or `OLLAMA_HOST`) and LM Studio (`http://127.0.0.1:1234`, or the port `lms server status`
   reports). Only loopback addresses are accepted (127.x, `::1`, `localhost`), through no proxy and following no
@@ -277,6 +279,30 @@ orch run local --model medium --mode write --cd <worktree> --task "rename" "Rena
 
 Profile fields, the memory rule and the servers: `orch guide local`.
 
+#### A local lead: a private session
+
+`orch launch local` starts Claude Code with a model on this machine as the orchestrator, so that what you say and what
+the session reads stay here:
+
+```bash
+orch launch local                          # the profile's medium (else small) leads; the server must be running
+orch launch local --model ollama:<id> --window   # another model, in a new terminal window
+orch launch local --dry-run                # the checks, the command and the environment; nothing is loaded
+```
+
+- Its every model (main thread, background calls, subagents) is the local one, set up as a private agent run: the
+  managed settings check, no cloud model, LM Link off, none of your `ANTHROPIC_*`/`CLAUDE_*` variables and no key
+  variable, Claude Code's background traffic off with a dead proxy for all but loopback, no MCP servers, no web tools,
+  no `orch-*` subagents, Telegram off. It has its own config folder (`~/.lanewise/lead/local-<platform>/`) and loads
+  this plugin, not your other plugins or settings.
+- Inside it, `orch run` takes only the local lane; other lanes, manual tasks and other leads answer `PRIVATE_LEAD`
+  (exit 75). `orch status` and the status line say `… — private`.
+- The lead's prompt is large: the launch is refused (exit 75) unless it fits, with an answer and room to work, in the
+  profile's `lead_ctx` (default 65536) and the model's maximum, and the reason names the setting to change. The model
+  is loaded for the session and unloaded after it.
+- Not a sandbox: a command you allow can still open its own connection. What was checked only with the self-test's
+  fakes, and what to check on a real server, is in `orch guide local` (A local lead).
+
 ### Private paths
 
 Files that must not reach Claude or a cloud executor are listed once and then enforced, not left to the model's good
@@ -379,7 +405,7 @@ command, storage and scope.
 | `/lanewise:away until 19:00` / `back` | close or reopen the manual channel |
 | `/lanewise:usage` · `list` | session usage: which model did what and how many tokens it spent |
 | `/lanewise:activity` · `yesterday` | each session's work and idle intervals, what it waited for, and the sums ([below](#session-activity-work-and-idle-time)) |
-| `/lanewise:lead` · `no claude` | a new terminal window where DeepSeek leads in this project ([below](#deepseek-as-the-lead)) |
+| `/lanewise:lead` · `no claude` · `local` | a new terminal window where DeepSeek leads in this project ([below](#deepseek-as-the-lead)), or privately a model on this machine ([A local lead](#a-local-lead-a-private-session)) |
 
 You can also report limits without commands, in plain words: "Sol is out until 9 am tomorrow", "Argon's weekly quota ran out, it resets on Wednesday", "Opus is running low — go easy on it". Restrictions with a stated time lift on their own. If Codex hits a limit or DeepSeek runs out of balance, exit code 75 signals it: the block is set automatically and the task goes to a fallback.
 
@@ -628,6 +654,7 @@ Project rules are private requirements for the orchestrator, independent of prof
 | `fast_model`, `base_url` | DeepSeek: model for light background calls, endpoint | `orch` |
 | `small`, `medium`, `max_ctx`, `max_output`, `ram_reserve_gb`, `ollama_url`, `lmstudio_url`, `ollama_models`, `rules` | `local` only, set with `--opt`: the two models (`ollama:<id>` or `lmstudio:<id>`), context and answer limits, RAM left free, loopback server addresses, the Ollama model folder, whether the project rules are sent. See `orch guide local` | `orch` |
 | `agent_ctx`, `agent_tools`, `agent_full_prompt`, `agent_turn_timeout` | `local` agent runs, set with `--opt`: the context the model gets (default 32768, at least 8192), a comma list narrowing the mode's tools, `yes` for Claude Code's full prompt instead of `--bare`, and seconds per request (default 900, 300–1800) | `orch` |
+| `lead_ctx` | `local`, set with `--opt`: the context of a local lead's model (`orch launch local`, default 65536) | `orch` |
 | `credits`, `cycle_day` | `claude-sdk`: a Claude plan's monthly API credits in USD and the day of the month they renew (at 00:00 UTC); the spend counter follows that period, and the key is refused for Claude Code | `orch` |
 | `credits_reserve` | `claude-sdk` with `credits`: USD left untouched (default 3); a run that would not fit above it is refused, a running one stops at it (`CREDITS_RESERVE`, `SPEND_LIMIT`, exit 75) | `orch` |
 | `off` (instead of a profile) | the executor is not started: `orch run` / `orch handoff new` → `PROFILE_OFF`, exit 75 (`--force` doesn't help) | `orch` |
@@ -878,9 +905,11 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/prices/` | one folder per `orch prices check` run: the task written for an agent, then its report |
 | `~/.lanewise/workers/deepseek-<platform>/` | isolated Claude Code config for the DeepSeek executor |
 | `~/.lanewise/workers/local-<platform>/` | isolated Claude Code config for the local lane's agent runs (a `--private` run uses one inside its run folder and removes it) |
+| `~/.lanewise/lead/local-<platform>/` | the Claude Code config folder of a local lead's sessions (`orch launch local`): their conversations and trust answers; no login, plugin or setting of yours |
 | `~/.lanewise/.local-loaded.json` | the LM Studio instance a local run loaded (address, model, instance id, context), while it holds it: the next local run unloads it if a stop left it loaded |
 | `~/.lanewise/agent-sdk/` | the Claude Agent SDK for `claude-sdk`: its virtual environment (`venv/`, made by `orch agent-sdk install`) and the Claude config folder of its runs (`config/`) |
 | `<project>/.lanewise/runs/` | executor runs: prompt, role, project rules, response, log, tokens |
+| `<project>/.lanewise/lead/` | a local lead's settings file (`settings.json`: denied tools, the project's deny rules, the status line) and the project rules it is given (`rules.md`), rewritten at each `orch launch local` |
 | `<project>/.lanewise/secrets.env` | API keys for this project only, the same format as `~/.lanewise/secrets.env`; read by `orch` working in the project; the DeepSeek and Claude executors are denied reading it |
 | `<project>/.lanewise/handoffs/AG-…/` | manual tasks: meta, BODY.md, TASK.md, RESULT.md |
 | `<project>/.lanewise/MANUAL.md` | the manual task board: pool, assigned, completed |

@@ -16,6 +16,7 @@ quietly crowd out the product, and this rule keeps it in view.
 - **A local lead: `orch launch local` as a fully private session.** *product* The whole session on a model on this
   machine, with no Claude or cloud executor: what the operator says and the files it reads stay here. It builds on the
   agent runs of the local lane (isolation, context, traffic), and needs a model that copes with the lead's prompt.
+  In progress as 0.59.0.
 - **Status layout: blocks, verdicts in headings, one fact per line.** *product* `orch status`, the hook events and
   the Telegram status as blocks per source with a marked verdict (SURPLUS, TIGHT, …), aligned facts, advice on its own
   line and merged API key entries; one block model, three renderers. In progress as 0.57.0.

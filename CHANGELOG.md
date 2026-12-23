@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.59.0
+
+- **A local lead: `orch launch local`.** An interactive Claude Code session whose every model (the main thread,
+  background calls, subagents) is a model on this machine, in Ollama or LM Studio, so that what you say and what the
+  session reads stay here. The model is chosen as the local lane chooses: `--model`, else the profile's `medium`, else
+  its `small`; `--window` and `--dry-run` work as for `orch launch deepseek`.
+- **Isolated as a private agent run is**, with the same code: the managed settings check that refuses a private run,
+  cloud models refused, LM Link clearly off on the server `lms` manages, the memory check, the scrubbed environment
+  (none of your `ANTHROPIC_*`/`CLAUDE_*` variables), Claude Code's background traffic off, the dead proxy for all but
+  loopback, `--strict-mcp-config` and `--setting-sources user`. Also: its own config folder
+  `~/.lanewise/lead/local-<platform>/` (no login, plugin or setting of yours), the plugin loaded with `--plugin-dir`,
+  a settings file of its own (`<project>/.lanewise/lead/settings.json`: `WebFetch`, `WebSearch` and the `orch-*`
+  subagents denied, the project's own deny rules, orch's status line), the project rules from
+  `<project>/.lanewise/lead/rules.md`, no variable named in `secrets.env` or a profile or with a KEY, TOKEN, SECRET,
+  PASSWORD or CREDENTIALS part in its name, and `ORCH_TELEGRAM=off`, `ORCH_BALANCE=off`.
+- **A model that cannot lead is refused up front** (exit 75): the lead's prompt (Claude Code's full prompt and tools,
+  the plugin's skill and lists, the project rules) plus an answer and room to work must fit the new profile field
+  `lead_ctx` (default 65536) and the model's maximum; the refusal gives the figures and the setting to change. The
+  context is then made sure of as for an agent run; a model that does not report tool use is named in a warning.
+- The server must already run (a lead's server is not started for it). The launch loads the model with `lead_ctx`
+  unless an instance with enough context is there, and unloads what it loaded when the session ends.
+- **Inside the session** `orch run` refuses every lane but `local`, and `orch handoff new|offer|take` and `orch launch`
+  of another provider refuse too (exit 75, `PRIVATE_LEAD`). `orch status`, the session start and the status line say
+  `… — private`; the status and the hooks leave out the Claude, Codex and API-key blocks and events, Telegram sends
+  nothing, and the session's tokens count as local, at $0.
+- Verified with the self-test's fake servers and a fake `claude`; what needs a live check is listed in
+  `orch guide local` (A local lead).
+
 ## 0.58.0
 
 - **Plan credits: a forecast past the Claude week's reset.** The credits were `SURPLUS` only in their period's last

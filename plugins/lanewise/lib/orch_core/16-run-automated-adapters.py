@@ -798,8 +798,12 @@ def cmd_run(a):
     if os.environ.get("ORCH_WORKER"):
         raise SystemExit("orch: you are an executor (ORCH_WORKER=%s) — nested delegation is not allowed, "
                          "return your result to the orchestrator" % os.environ["ORCH_WORKER"])
-    sweep_orphan_runs()
     provider = a.provider.lower()
+    refusal = private_lead_refusal("orch run %s" % provider) if provider != "local" else None
+    if refusal:                                 # a private session: every other lane is a cloud model
+        print(refusal)
+        return EXIT_QUOTA
+    sweep_orphan_runs()
     adapter = find_adapter(provider)
     if adapter is None:
         raise SystemExit("orch: no adapter for %r (looked in %s/adapters and %s/adapters)" % (provider, ORCH_HOME, PLUGIN_ROOT))

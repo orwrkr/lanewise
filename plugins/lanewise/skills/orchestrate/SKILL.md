@@ -20,7 +20,8 @@ Detailed sections of this skill: `orch guide <section>` (`manual`, `quota`, `pro
 
 1. `orch status` — availability restrictions, this project's executor profiles, manual tasks (pooled, handed out).
    If it starts with `Lead: …`, you are not Claude: read `orch guide lead` first (orch-* subagents run on your own
-   model there; Claude is reachable only as `orch run claude`, if its profile allows).
+   model there; Claude is reachable only as `orch run claude`, if its profile allows). A `— private` lead (`orch
+   launch local`) has only `orch run local`.
    `🔵 Claude subscription — SURPLUS` (or a `💡` event) — the 5-hour window would expire with much unused beyond the
    reserve: Claude goes first (except the task types an API key with budget has `prefer for` — its `→` names them),
    also ahead of Codex on a tie, within your session's share; `TIGHT` — treat Claude as

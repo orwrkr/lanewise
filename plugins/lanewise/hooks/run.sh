@@ -3,7 +3,7 @@
 # No Python → silent exit 0: a hook must never break a Claude Code session.
 # Inside a Lanewise worker (ORCH_WORKER set) hooks are a no-op: events belong to the orchestrator.
 # The one exception is `private-guard` (the PreToolUse guard of private paths, see `orch private`; its hook timeout in
-# hooks.json is 30 s): it also guards a Claude Code that runs inside a worker, it exits at once when the home folder
+# hooks.json is 60 s): it also guards a Claude Code that runs inside a worker, it exits at once when the home folder
 # can be searched and $ORCH_HOME/private_paths.json is certainly not there (most sessions have no private paths, and no
 # Python starts; a folder that cannot be searched is not "no list"), and, unlike every other hook, it fails closed: with
 # the list present and no Python 3.8+ it prints a denial instead of staying silent.
@@ -19,16 +19,31 @@ case "$0" in    # hooks.json passes ".../hooks/run.sh": no `dirname` process the
   *) HERE="$(dirname "$0")" ;;
 esac
 ORCH="$HERE/../bin/orch"
+# The personal folder, found exactly as orch finds it (00-header.py): ORCH_HOME; else under Python's home folder, which
+# on Windows is USERPROFILE, not Git Bash's HOME (the two can differ, and a guard that looked in the wrong place would
+# take the fast exit while orch enforces a list).
+BASE="$HOME"
+case "${OSTYPE:-}" in
+  msys* | cygwin*) WINBASE=1 ;;
+  *) WINBASE="" ;;
+esac
+if [ -z "${ORCH_HOME:-}" ] && [ -n "${USERPROFILE:-}" ]; then
+  if [ -n "$WINBASE" ]; then
+    BASE="$USERPROFILE"    # Git Bash and Cygwin take the Windows form as it is: no cygpath process on every hook
+  elif command -v cygpath >/dev/null 2>&1; then
+    B="$(cygpath -u "$USERPROFILE" 2>/dev/null)" && [ -n "$B" ] && BASE="$B"
+  fi
+fi
 if [ -n "${ORCH_HOME:-}" ]; then
   HOME_DIR="$ORCH_HOME"
-elif [ -d "$HOME/.lanewise" ]; then
-  HOME_DIR="$HOME/.lanewise"
-elif [ -d "$HOME/.partitura" ]; then
-  HOME_DIR="$HOME/.partitura"
-elif [ -d "$HOME/.orchestra" ]; then
-  HOME_DIR="$HOME/.orchestra"
+elif [ -d "$BASE/.lanewise" ]; then
+  HOME_DIR="$BASE/.lanewise"
+elif [ -d "$BASE/.partitura" ]; then
+  HOME_DIR="$BASE/.partitura"
+elif [ -d "$BASE/.orchestra" ]; then
+  HOME_DIR="$BASE/.orchestra"
 else
-  HOME_DIR="$HOME/.lanewise"
+  HOME_DIR="$BASE/.lanewise"
 fi
 if [ "${1:-}" = private-guard ]; then
   # `-e` is false for "no such file" and for "cannot look": the fast exit needs a folder that can be searched

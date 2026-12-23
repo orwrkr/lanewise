@@ -565,6 +565,11 @@ def cmd_run(a):
         raise SystemExit("orch: no prompt (pass text, --prompt-file or stdin)")
     if not prompt.strip():
         raise SystemExit("orch: empty prompt")
+    if provider != "local":                 # a cloud executor would read what its prompt points to
+        problem = private_prompt_text_refusal(prompt, cwd)
+        if problem:
+            print("orch: %s" % problem, file=sys.stderr)
+            return 2
 
     handoff = a.handoff.upper() if a.handoff else None
     if handoff:
@@ -586,7 +591,12 @@ def cmd_run(a):
     role_file.write_text(WORKER_BRIEF.format(provider=provider, model=model or "default model",
                                              effort=effort or "default", mode=a.mode, cwd=cwd,
                                              mode_rule=MODE_RULES[a.mode]), encoding="utf-8")
-    context = build_context(cwd, directives.get("context-native", "").split(), run_dir / "context.md")
+    left_out = []           # private files the project instructions import: they reach no cloud executor
+    context = build_context(cwd, directives.get("context-native", "").split(), run_dir / "context.md",
+                            private_context_filter(cwd, left_out) if provider != "local" else None)
+    if left_out:
+        print("orch: a private file the project instructions import is left out of the executor's instructions (orch "
+              "private list)", file=sys.stderr)
 
     extra = {"ORCH_MODEL": model or "", "ORCH_EFFORT": effort or "", "ORCH_MODE": a.mode,
              "ORCH_CWD": str(cwd), "ORCH_PROMPT_FILE": str(run_dir / "prompt.md"),

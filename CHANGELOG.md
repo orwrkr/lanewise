@@ -29,6 +29,25 @@
   tracked files only: a tracked private file is in it too) or to `orch run local --private`. A `local` run refuses a
   private `--input` or `--prompt-file` without `--private`; every other executor refuses a private `--prompt-file`.
 - `orch status` and the session start show `Private paths: 3 rules, 12 files (…)` for a project that has any.
+- **What a security review of the guard found, fixed before release.** The guard never touches the network: a URL or
+  `user@host:path` in a command is not read as a path, and a path on another machine (`\\server\share\…`) is judged by
+  its text alone (looking at one opened an SMB connection and could time the hook out); `\\localhost\C$\…` counts as
+  `C:\…`. `hooks/run.sh` finds the personal folder as `orch` does (on Windows under `USERPROFILE`, not Git Bash's
+  `HOME`), so a different `HOME` no longer turns the guard off. `Monitor` and `LSP` are guarded. PowerShell commands are
+  read with PowerShell's quoting (a backslash is literal, the backtick escapes). Moving, renaming or deleting a folder
+  that holds private paths or a rule's directory is denied, and so are `Copy-Item`, `robocopy`, `xcopy`,
+  `Compress-Archive`, `scp`, and `git add -A`/`.`, `git commit -a`, `git stash -u`, `git archive` over private files
+  git does not ignore; a tree lister in a substitution (`cat $(git ls-files)`) feeds its command like a pipe.
+- **Fewer false denials, faster scans.** `Grep` and `rg` count only files git does not ignore; names stay unprotected
+  in fact (`ls`, `stat`, `du`, `find` without `-exec`, `fd` without `-x` may name private paths); a rule that starts
+  with `**` does not send a search into `node_modules`, `.venv`, `build` and the like unless it names them; a folder is
+  scanned once per decision, and one found clean is trusted for 60 s (`~/.lanewise/.private-scan-cache.json`).
+  `orch run` and the manual lane look for private paths up to the project's root only (a rule on `~` no longer refuses
+  every run below it), and the refusal names the rules' directories and the file count.
+- **Project instructions and prompts.** A private `@import` of `CLAUDE.md`/`AGENTS.md` is left out of what `orch run`
+  hands a cloud executor (a marker line, and a note); `orch private add` and `orch status` warn about one, since
+  Claude Code loads imports itself. `orch run` refuses to send a cloud executor a prompt that names a private path.
+  The launcher's code cache (`.pycache/orch_core.*.bin`) is guarded like the interpreter cache.
 
 ## 0.54.0
 

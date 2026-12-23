@@ -34,12 +34,12 @@
         ]
       },
       {
-        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Grep|Glob|Bash|PowerShell|LS",
+        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|LSP|Grep|Glob|Bash|PowerShell|Monitor|LS",
         "hooks": [
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" private-guard",
-            "timeout": 30,
+            "timeout": 60,
             "onFailure": "block"
           }
         ]

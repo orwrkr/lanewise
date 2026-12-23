@@ -69,22 +69,34 @@ it; `*` stays inside one folder, `**` crosses folders). `--path DIR` names anoth
 What is enforced, and where:
 
 - **You and your subagents** (a PreToolUse hook, which also runs for subagents' calls): `Read`, `Edit`, `Write`,
-  `MultiEdit`, `NotebookEdit` of a private path are denied; so is `Grep` over a private path or a tree that holds one
-  (narrow `path`, or `glob` / `type` so that none can match). `Glob` and `LS` give file names only and are allowed:
-  names are not protected. The denial names the rule, never the content. Do not look for another route to the file.
-- **Bash and PowerShell** are checked best effort, on the text of the command: a word that is a private path (after
-  `~`, `..`, quotes, `=`, `$(…)`, a `cd`), a wildcard that expands to one, or a program that reads trees or folders
-  (`grep -r`, `rg`, `git grep`, `find`, `tar`, `zip`, `cp -r`, `rsync`, `diff -r`, `cat`, `Get-Content`, `xargs`, …) over
-  a folder that holds one, also fed by a pipe from a tree lister (`Get-ChildItem -Recurse | Get-Content`). Even naming
-  a private file in `echo` is denied; the `--input` values of `orch run local --private` are not read as paths. Left
-  open: a script, a variable, `git diff` / `git log -p` of a tracked private file, a bare name for a file that does not
-  exist yet, other MCP tools. The list, its folder and the hook's interpreter cache are not changed from a shell
-  (denied), and only the operator runs `orch private remove`; you may `orch private add` at their word.
+  `MultiEdit`, `NotebookEdit`, `NotebookRead`, `LSP` of a private path are denied; so is `Grep` over a private path or
+  a tree that holds one that git does not ignore (narrow `path`, or `glob` so that none can match; `type` never
+  narrows). `Glob` and `LS` give file names only and are allowed: names are not protected. The denial names the rule,
+  never the content. Do not look for another route to the file.
+- **Bash, PowerShell and Monitor** are checked best effort, on the text of the command: a word that is a private path
+  (after `~`, `..`, quotes, `=`, `$(…)`, a `cd`), a wildcard that expands to one, or a program that reads trees or
+  folders (`grep -r`, `rg`, `git grep`, `find -exec`, `tar`, `zip`, `cp -r`, `Copy-Item`, `robocopy`, `rsync`,
+  `diff -r`, `cat`, `Get-Content`, `xargs`, `git add -A`, `git stash -u`, `git archive`, …) over a folder that holds
+  one, also fed by a pipe or a substitution from a tree lister (`Get-ChildItem -Recurse | Get-Content`,
+  `cat $(git ls-files)`). `rg` and the git forms count only what git does not ignore. Moving, renaming or deleting a
+  folder that holds private paths, or a rule's directory (`mv`, `Move-Item`, `rm -r`, `Remove-Item -Recurse`,
+  `git clean`, …), is denied. Naming a private file is denied (even in `echo`), except to a program that shows names
+  only (`ls`, `dir`, `stat`, `du`, `find` without `-exec`, …); the `--input` values of `orch run local --private` are
+  not read as paths. For a rule that starts with `**`, a search skips `node_modules`, `.venv`, `build`, `dist`,
+  `target` and the like unless the rule names them. Left open: a script, a variable, `git diff` / `git log -p` of a
+  tracked private file, a bare name for a file that does not exist yet, other MCP tools, `LSP`'s `workspaceSymbol`.
+  The list, its folder and the hook's caches are not changed from a shell (denied), and only the operator runs
+  `orch private remove`; you may `orch private add` at their word.
 - **Cloud executors** (`codex`, `deepseek`, `claude`, `claude-sdk`) and **manual agents** read their working folder
-  themselves: `orch run` and `orch handoff new|offer|take` refuse (exit 2) where it holds private paths. Run them in a
-  worktree (`orch worktree add`): untracked and ignored files are not copied, but a private path that git tracks is, and
-  then only the local lane can work on it. The `claude`, `claude-sdk` and `deepseek` executors load no plugin hooks;
-  this refusal is what protects them.
+  themselves: `orch run` and `orch handoff new|offer|take` refuse (exit 2) where it holds private paths (scanned up to
+  the project's root; a rule above the project does not count), and `orch run` refuses a prompt that names one that
+  exists. Run them in a worktree (`orch worktree add`): untracked and ignored files are not copied, but a private path
+  that git tracks is, and then only the local lane can work on it. That keeps private files out of where they are sent,
+  not out of reach: Codex reads outside `--cd`. The `claude`, `claude-sdk` and `deepseek` executors load no plugin
+  hooks; this refusal is what protects them.
+- **Project instructions**: a private `@import` in `CLAUDE.md`/`AGENTS.md` is left out of what `orch run` hands a cloud
+  executor (a marker line instead), but Claude Code loads it itself for you and the `claude` executor: never import a
+  private file (`orch private add` and `orch status` warn).
 - A list that cannot be read, or a guard that fails, denies these tools for every path until fixed.
 
 ## Memory and servers

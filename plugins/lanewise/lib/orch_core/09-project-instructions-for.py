@@ -53,8 +53,9 @@ def main_folder_twin(cwd):
     return twin
 
 
-def expand_imports(path, native, seen, depth=0, twin=None, source=None):
-    """Text of an instruction file with whole-line @imports inlined (files the agent reads itself are skipped)."""
+def expand_imports(path, native, seen, depth=0, twin=None, source=None, private=None):
+    """Text of an instruction file with whole-line @imports inlined (files the agent reads itself are skipped). With
+    `private`, an import that it says is private (the file or the main folder's copy of it) becomes a marker line."""
     seen.add(path.resolve())
     text = (source or path).read_text(encoding="utf-8", errors="replace")
 
@@ -64,19 +65,27 @@ def expand_imports(path, native, seen, depth=0, twin=None, source=None):
         native_present = target.name in native and target.is_file()
         if native_present or target in seen or depth >= 3 or not source.is_file():
             return "" if native_present or target in seen else m.group(0)
-        return expand_imports(target, native, seen, depth + 1, twin, source)
+        if private and (private(target) or (source != target and private(source))):
+            seen.add(target)
+            return PRIVATE_LEFT_OUT
+        return expand_imports(target, native, seen, depth + 1, twin, source, private)
     return IMPORT_RE.sub(inline, text)
 
 
-def build_context(cwd, native, out):
-    """Write the project instructions an agent does not load natively to `out`; None if there are none."""
+def build_context(cwd, native, out, private=None):
+    """Write the project instructions an agent does not load natively to `out`; None if there are none. `private(path)`
+    says which files must not reach the agent (private paths, for a cloud executor): each is a marker line instead."""
     parts, seen = [], set()
     twin = main_folder_twin(cwd)
     for d, name, source in instruction_files(cwd, twin):
         p = (d / name).resolve()
         if (name in native and source.resolve() == p) or p in seen:     # a native file the agent can't find still goes in
             continue
-        text = expand_imports(p, native, seen, twin=twin, source=source).strip()
+        if private and (private(p) or (source.resolve() != p and private(source))):
+            seen.add(p)
+            parts.append("# Project instructions (%s)\n\n%s" % (name, PRIVATE_LEFT_OUT))
+            continue
+        text = expand_imports(p, native, seen, twin=twin, source=source, private=private).strip()
         if text:
             if len(text) > CONTEXT_LIMIT:
                 text = text[:CONTEXT_LIMIT] + "\n…[truncated]"

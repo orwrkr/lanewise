@@ -86,19 +86,30 @@ and `orch migrate` moves it to the new name.
 directories and globs, never content), and Lanewise enforces it on your machine:
 
 - **Enforced.** A hook denies Claude and its subagents `Read`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`,
-  `NotebookRead` of a private path and `Grep` over one, naming the rule and never the content. `orch run` refuses to start Codex, DeepSeek,
-  `claude` or `claude-sdk`, and `orch handoff` refuses to hand a manual agent a task, in a folder that holds private
-  paths; `orch run local --private --input …` is the one way to process them, with a model on this machine. An
-  unreadable list denies instead of allowing.
-- **Best effort.** Bash and PowerShell commands are checked as text: a command can still read a private file in a way
-  that check does not see (a script, a variable, `git diff` or `git log -p` of a tracked private file, a bare name for
-  a file that does not exist yet, another program), and tools of other MCP servers are not checked. The list, its
-  folder and the hook's interpreter cache are guarded against edits from a shell, and `orch private remove` is denied
-  there, but this is a guard against accidents, not a sandbox against an agent that sets out to get around it. The hook does not reach into the headless Claude Code of the `claude`, `claude-sdk` and `deepseek`
-  executors; the refusal to start them in a folder with private paths is what protects them.
-- **Not protected.** **The names** of private files and folders: `Glob` and `LS`, `ls` and the like are allowed, and the
-  rules and a count of matching files are shown in the session (`orch status`, `orch private list`), so your model
-  provider sees them. A file you already showed the session earlier is not recalled.
+  `NotebookRead` and `LSP` of a private path and `Grep` over one, naming the rule and never the content. `orch run`
+  refuses to start Codex, DeepSeek, `claude` or `claude-sdk`, and `orch handoff` refuses to hand a manual agent a task,
+  in a folder that holds private paths (up to the project's root); `orch run` also refuses a prompt that names one, and
+  leaves a private `@import` of the project's instructions out of what it hands a cloud executor. `orch run local
+  --private --input …` is the one way to process them, with a model on this machine. An unreadable list denies instead
+  of allowing.
+- **Best effort.** Bash, PowerShell and Monitor commands are checked as text: a command can still read a private file
+  in a way that check does not see (a script, a variable, `git diff` or `git log -p` of a tracked private file, a bare
+  name for a file that does not exist yet, another program), and tools of other MCP servers are not checked. A search
+  for a rule that starts with `**` does not walk dependency and build folders (`node_modules`, `.venv`, `build`, …)
+  unless the rule names them, and a folder found free of private paths is trusted for 60 s. The list, its folder and
+  the hook's interpreter and code caches are guarded against edits from a shell, and `orch private remove` is denied
+  there, but this is a guard against accidents, not a sandbox against an agent that sets out to get around it. The
+  hook does not reach into the headless Claude Code of the `claude`, `claude-sdk` and `deepseek` executors; the refusal
+  to start them in a folder with private paths is what protects them. That refusal is not a sandbox either: Codex's
+  sandbox limits writes, not reads, so it can read files outside its working folder if it goes looking.
+- **Not checked by any hook:** an `@import` in `CLAUDE.md` or `AGENTS.md`, which Claude Code loads itself for the session
+  and for the `claude` executor. Do not import a private file; `orch private add` and `orch status` warn when one is.
+- **No network.** The guard never connects anywhere: a URL or `user@host:path` in a command is not read as a path, and a
+  path on another machine (`\\server\share\…`) is judged by its text alone.
+- **Not protected.** **The names** of private files and folders: `Glob` and `LS`, `ls`, `dir`, `stat`, `find` without
+  `-exec` and the like are allowed, and the rules and a count of matching files are shown in the session
+  (`orch status`, `orch private list`), so your model provider sees them. A file you already showed the session earlier
+  is not recalled.
 
 What those providers do with the data is governed by their own privacy policies:
 

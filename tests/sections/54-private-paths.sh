@@ -303,7 +303,9 @@ bdeny "rm -rf $ORCH_HOME"
 ballow "ls $ORCH_HOME"
 ballow "cd $ORCH_HOME && ls"
 ballow "cat $ORCH_HOME/usage.jsonl"
-FAKEPY=/opt/fake/bin/python3; PPCACHE="$PPH/.hook-python-test"; printf '%s\n' "$FAKEPY" > "$PPCACHE"
+# outside the personal folder, and with a drive on Windows, as a real cache holds (sys.executable): a rooted path with
+# no drive resolves against whichever drive the resolving process is on
+FAKEPY="$(native "$T/fake-interp/bin/python3")"; PPCACHE="$PPH/.hook-python-test"; printf '%s\n' "$FAKEPY" > "$PPCACHE"
 bdeny "echo x > $ORCH_HOME/.hook-python-test"
 bdeny "echo x > $ORCH_HOME/.hook-python-posix"                # not there yet: still the cache's name
 bdeny "rm $ORCH_HOME/.hook-python-*"

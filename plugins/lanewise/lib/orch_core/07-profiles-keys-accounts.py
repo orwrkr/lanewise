@@ -356,6 +356,15 @@ def model_allowed(model, models):
             or bool(fam and fam[1] in allowed))
 
 
+def profile_effort(prof, effort):
+    """The effort a run of this profile gets: `effort`, lowered to the profile's `max_effort` (as profile_limits does)."""
+    cap = str(prof.data.get("max_effort") or "").lower()
+    e = str(effort or "").lower()
+    if cap in EFFORT_ORDER and e in EFFORT_ORDER and EFFORT_ORDER.index(e) > EFFORT_ORDER.index(cap):
+        return cap
+    return effort
+
+
 def profile_limits(prof, model, effort, mode):
     """Hard limits of a profile for `orch run` → (model, effort, notes, denial or None)."""
     d, notes = prof.data, []

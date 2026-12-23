@@ -34,38 +34,56 @@ def norm_key(key):
 
 def key_chain(key):
     """codex/gpt-5.6-sol -> [codex/gpt-5.6-sol, codex/sol, codex]: a versioned model is also blocked by its family;
-    deepseek@work/deepseek-flash -> [deepseek@work/deepseek-flash, deepseek/deepseek-flash, deepseek@work, deepseek]"""
+    deepseek@work/deepseek-flash -> [deepseek@work/deepseek-flash, deepseek/deepseek-flash, deepseek@work, deepseek];
+    a [variant] is also blocked without it: deepseek/deepseek-v4-pro[1m] -> [deepseek/deepseek-v4-pro[1m],
+    deepseek/deepseek-v4-pro, deepseek/deepseek-pro, deepseek]"""
     parts = norm_key(key).split("/")
     head, _, prof = parts[0].partition("@")
     out = []
+
+    def add(*keys):
+        for k in keys:
+            if k not in out:
+                out.append(k)
     for i in range(len(parts) - 1, -1, -1):
         tail = "".join("/" + x for x in parts[1:i + 1])
         if prof:
-            out.append(head + "@" + prof + tail)
-        out.append(head + tail)
+            add(head + "@" + prof + tail)
+        add(head + tail)
         if i == 1 and len(parts) == 2:
-            fam = model_family(parts[1], head)
-            if fam and fam[1] != split_variant(parts[1])[0]:
+            base, variant = split_variant(parts[1])
+            if variant and base:
                 if prof:
-                    out.append(head + "@" + prof + "/" + fam[1])
-                out.append(head + "/" + fam[1])
+                    add(head + "@" + prof + "/" + base)
+                add(head + "/" + base)
+            fam = model_family(parts[1], head)
+            if fam and fam[1] != base:
+                if prof:
+                    add(head + "@" + prof + "/" + fam[1])
+                add(head + "/" + fam[1])
     return out
 
 
-def availability(key):
-    """Return (available: bool, entry or None, matched_key). A family (codex/sol) is also checked as the version it
-    resolves to now (from what is stored, nothing is read)."""
+def availability(key, label=None):
+    """Return (available: bool, entry or None, matched_key): the worst restriction along the key chain (an unavailable
+    entry anywhere wins over a `low` one), the most specific of its kind. A family (codex/sol) is also checked as the
+    version it resolves to now (from what is stored, nothing is read), under `label` (a profile label such as
+    codex@work) when given: the profile a run here would use."""
     entries = load_avail()["entries"]
     keys = key_chain(key)
     parts = norm_key(key).split("/")
-    if len(parts) == 2 and is_family(parts[0].partition("@")[0], parts[1]):
-        resolved = resolve_cached(parts[0].partition("@")[0], parts[0], parts[1])
-        if resolved != parts[1]:
-            keys = key_chain(parts[0] + "/" + resolved)       # the version first, then the family and the provider
-    for k in keys:
-        e = entries.get(k)
-        if e:
-            return (e.get("status") == "low", e, k)
+    provider = parts[0].partition("@")[0]
+    if len(parts) == 2 and is_family(provider, parts[1]):
+        at = label or parts[0]
+        resolved = resolve_cached(provider, at, parts[1])
+        if resolved != parts[1] or at != parts[0]:
+            keys = key_chain(at + "/" + resolved) + [k for k in keys if k not in key_chain(at + "/" + resolved)]
+    found = [(k, entries[k]) for k in keys if entries.get(k)]
+    for k, e in found:
+        if e.get("status") != "low":
+            return (False, e, k)
+    if found:
+        return (True, found[0][1], found[0][0])
     return (True, None, None)
 
 
@@ -129,7 +147,11 @@ def cmd_quota(a):
         print("\n".join("%s: restriction cleared" % k for k in gone) or "%s: was not restricted" % key)
         return 0
     if a.action == "check":
-        ok, e, k = availability(a.key)
+        parts = norm_key(a.key).split("/")
+        label = None          # a family: as it resolves under the profile a run here would use (codex@work)
+        if len(parts) == 2 and "@" not in parts[0] and is_family(parts[0], parts[1]):
+            label = model_profile_label(parts[0], project_dir())
+        ok, e, k = availability(a.key, label)
         if e is None:
             print("%s: available" % norm_key(a.key))
             return 0

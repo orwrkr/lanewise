@@ -172,10 +172,12 @@ newest Sol the provider lists (`codex debug models`, DeepSeek's `GET /models`; r
 `~/.lanewise/models.json`), or the family's own name when the provider lists it. A full id (`gpt-6.2-sol`) pins the
 version. The brief view shows a family slot as `sol→gpt-6.2-sol`; `orch registry models [--refresh]` lists every
 family's version now, the one it replaced and when the list was read; without a list it is the newest version the
-plugin knows, marked unchecked. A move to a newer version: one line in `orch run`, once in `orch status`. A version
-not priced yet is estimated like its family's newest priced one (`price assumed from <id>`). A profile's `models`
-naming a family allow every version of it; `orch registry update` keeps a version you set in a copy where the
-built-in moved to a family. `ORCH_MODEL_LISTS=off` reads no list.
+plugin knows, marked unchecked. A dated id (`deepseek-v4.1-pro-1214`) is no member: the family stays on the newest
+plain id. A move to a newer version: one line in `orch run`, once in `orch status` (also the status at session start).
+A version not priced yet is estimated like its family's newest priced one (`price assumed from <id>`). A profile's
+`models` naming a family allow every version of it; naming versions, a family slot runs the newest of them.
+`orch registry update` keeps a version you set in a copy where the built-in moved to a family.
+`ORCH_MODEL_LISTS=off` reads no list and uses none stored.
 
 It holds the **slots** (provider × model × effort, with cost, `max_difficulty`, `good_for`), the **routes**
 (`routing`), `policy.never_auto` (slots that need explicit permission), and the **`operator`** manual-lane parameters

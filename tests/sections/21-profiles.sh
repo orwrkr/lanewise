@@ -108,6 +108,12 @@ assert m.key_chain("codex/gpt-5.6-sol") == ["codex/gpt-5.6-sol", "codex/sol", "c
 assert m.key_chain("codex@alt/gpt-6.2-sol") == ["codex@alt/gpt-6.2-sol", "codex/gpt-6.2-sol", "codex@alt/sol", "codex/sol",
                                                 "codex@alt", "codex"]
 assert m.key_chain("codex/sol") == ["codex/sol", "codex"]
+chain = m.key_chain("deepseek@work/deepseek-v4-pro[1m]")       # a [variant]: also the id without it, then its family
+assert chain == ["deepseek@work/deepseek-v4-pro[1m]", "deepseek/deepseek-v4-pro[1m]", "deepseek@work/deepseek-v4-pro",
+                 "deepseek/deepseek-v4-pro", "deepseek@work/deepseek-pro", "deepseek/deepseek-pro", "deepseek@work",
+                 "deepseek"], chain
+assert m.key_chain("deepseek/deepseek-flash[1m]") == ["deepseek/deepseek-flash[1m]", "deepseek/deepseek-flash", "deepseek"]
+assert m.key_chain("deepseek/deepseek-pro[1m]") == ["deepseek/deepseek-pro[1m]", "deepseek/deepseek-pro", "deepseek"]
 EOF
 # a project's own secrets file: a key that exists only there
 mkdir -p "$REPO/.lanewise"

@@ -198,28 +198,27 @@ REGISTRY_MODEL_LINE = re.compile(r"^(\s*model:\s*)([^\s#]+)(.*)$")
 
 
 def registry_pin_hunk(ours, base, theirs):
-    """A conflicting hunk resolved line by line → (lines, [(your model, family)]), or None when it cannot be. Where the
-    built-in moved a slot from a version to its family (model: gpt-6.2-sol → model: sol) and your copy names another
-    model there, yours is kept: a version is a pin, the way to opt one slot out of the newest version."""
+    """A conflicting hunk resolved line by line → (lines, [(your model, family)]), or None when it cannot be. Only a hunk
+    whose one change is a `model:` line both sides changed, where the built-in moved a slot from a version to its
+    family (model: gpt-6.2-sol → model: sol) and your copy names another model there: yours is kept, as a version is a
+    pin, the way to opt one slot out of the newest version. Any other line changed in the hunk, on either side (an
+    `effort:` next to it), leaves the hunk a conflict."""
     if base is None or not len(ours) == len(base) == len(theirs):
         return None
     out, pins = [], []
     for o, b, t in zip(ours, base, theirs):
-        if o == b or o == t:
-            out.append(t)
-            continue
-        if t == b:
+        if o == b == t:
             out.append(o)
             continue
         mo, mb, mt = (REGISTRY_MODEL_LINE.match(x) for x in (o, b, t))
-        if not (mo and mb and mt):
+        if not (mo and mb and mt) or o == b or t == b or o == t:
             return None
         fam = model_family(mt.group(2))
         if not fam or mt.group(2).lower() != fam[1] or model_family(mb.group(2)) != fam:
             return None
         out.append(o)
         pins.append((mo.group(2), fam[1]))
-    return out, pins
+    return (out, pins) if pins else None
 
 
 def registry_resolve(merged, prefer=None):
@@ -641,26 +640,38 @@ def registry_header(key, prov):
     return "%s: %s" % (key, " · ".join(parts))
 
 
-def registry_model_cell(model, families):
-    """A slot's model; a family as `sol→gpt-6.2-sol`, the version it runs now."""
-    info = (families or {}).get(split_variant(model)[0].lower()) if model else None
-    if not info:
+def registry_model_cell(model, pv, effort=None):
+    """A slot's model; a family as `sol→gpt-6.2-sol`, the version a run of the slot (its effort) runs now. `pv`: the
+    provider's entry of model_families_view."""
+    fams = (pv or {}).get("families") if isinstance(pv, dict) else None
+    if not model or not fams or split_variant(model)[0].lower() not in fams:
         return model
-    return "%s→%s%s" % (model, split_variant(info["model"])[0], split_variant(model)[1])
+    info = resolve_model(pv["provider"], pv["label"], model, record=False, effort=effort, allow=pv.get("allow"),
+                         entry=pv.get("entry") or {})
+    return "%s→%s" % (model, info["model"])
 
 
 def registry_families(view, key):
     v = (view or {}).get(str(key).lower())
-    return v.get("families") if isinstance(v, dict) else None
+    return v if isinstance(v, dict) else None
 
 
 def registry_families_line(view):
-    """The brief view's line on families: what `a→b` means and where each provider's versions come from."""
+    """The brief view's line on families: what `a→b` means and where each provider's versions come from; a provider
+    whose profile is off or unreadable says so (its slots show the family alone)."""
     parts = []
     for provider, v in (view or {}).items():
+        if v.get("profile_error"):
+            parts.append("%s: PROFILE_ERROR %s, no list read" % (provider, v["profile_error"]))
+            continue
+        if v.get("off"):
+            parts.append("%s: off here" % provider)
+            continue
         if not v.get("families"):
             continue
-        read = parse_iso((v.get("entry") or {}).get("read_at"))
+        entry = v.get("entry") or {}
+        read = parse_iso(entry.get("read_at")) if isinstance(entry.get("models"), list) and not model_lists_off() \
+            else None
         parts.append("%s: %s" % (provider, "listed %s" % read.strftime("%Y-%m-%d") if read else "unchecked"))
     if not parts:
         return None
@@ -673,7 +684,7 @@ def registry_slot_lines(prov, families=None):
         if not isinstance(s, dict):
             continue
         cells = [registry_text(s.get("id")) or "?",
-                 registry_model_cell(registry_text(s.get("model")), families) or "-",
+                 registry_model_cell(registry_text(s.get("model")), families, registry_text(s.get("effort"))) or "-",
                  registry_text(s.get("effort")) or "-",
                  "c%s d%s" % (registry_text(s.get("cost")) or "-", registry_text(s.get("max_difficulty")) or "-")]
         tail = [registry_text(s.get("good_for"))] if "good_for" in s else []
@@ -777,14 +788,17 @@ def registry_model_view(providers, only=None):
 
 
 def registry_json_models(providers, view):
-    """--json: a slot naming a family gets `resolved_model`, the version it runs now."""
+    """--json: a slot naming a family gets `resolved_model`, the version a run of it (its effort) runs now."""
     for key, prov in providers.items():
-        families = registry_families(view, key)
-        slots = registry_map(prov).get("slots") if families else None
+        pv = registry_families(view, key)
+        slots = registry_map(prov).get("slots") if pv else None
         for x in slots if isinstance(slots, list) else []:
-            if isinstance(x, dict) and registry_model_cell(registry_text(x.get("model")), families) != registry_text(
-                    x.get("model")):
-                x["resolved_model"] = families[split_variant(registry_text(x["model"]))[0].lower()]["model"]
+            if not isinstance(x, dict):
+                continue
+            model = registry_text(x.get("model"))
+            cell = registry_model_cell(model, pv, registry_text(x.get("effort")))
+            if cell != model:
+                x["resolved_model"] = cell.split("→", 1)[1]
 
 
 def registry_show(a):

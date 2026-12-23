@@ -876,15 +876,17 @@ def cmd_run(a):
                 "Ask the operator, or wait; private content goes to no other lane." if a.private
                 else "Assign the task to another provider.", provider))
             return EXIT_QUOTA
-        # a family (sol, deepseek-pro) runs its newest version: the list is read first when a day old
+        # a family (sol, deepseek-pro) runs its newest version, of those the profile allows and that support the
+        # effort: the list is read first when a day old. Without --model, the profile's first model may name one.
+        requested = a.model or (str(prof.data["models"][0]) if prof.data.get("models") else None)
         family = None
-        if is_family(provider, a.model):
+        if is_family(provider, requested):
             refresh_model_list(provider, prof, cwd)
-            family = resolve_model(provider, prof.label, a.model)
-        model, effort, notes, denied = profile_limits(prof, family["model"] if family else a.model, a.effort, a.mode)
-        if not a.model and is_family(provider, model):        # the profile's first model names a family
-            refresh_model_list(provider, prof, cwd)
-            family = resolve_model(provider, prof.label, model)
+            family = resolve_model(provider, prof.label, requested, effort=profile_effort(prof, a.effort),
+                                   allow=prof.data.get("models") or None)
+        model, effort, notes, denied = profile_limits(prof, family["model"] if family and a.model else a.model,
+                                                      a.effort, a.mode)
+        if family and not a.model:
             model = family["model"]
         for line in model_run_notes(provider, prof.label, family):
             print(line)

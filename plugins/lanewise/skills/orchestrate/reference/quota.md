@@ -8,6 +8,7 @@ No reset time given — don't make one up: set it without `--until` and say the 
 |---|---|
 | "Codex hit its limit until 18:00" | `orch quota set codex exhausted --until 18:00` |
 | "Sol is out until 9 am tomorrow" | `orch quota set codex/sol exhausted --until "tomorrow 09:00"` (every Sol version) |
+| "Sol works again" | `orch quota clear codex/sol` |
 | "the weekly Argon quota is used up, resets on Wednesday" | `orch quota set antigravity/gemini-4-argon exhausted --until "<Wednesday's date> 09:00"` |
 | "Opus is running low" | `orch quota set claude/opus low --note "conserve"` |
 | "Codex works again" | `orch quota clear codex` |

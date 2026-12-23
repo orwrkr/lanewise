@@ -6,28 +6,41 @@
   Codex `luna`, `terra`, `sol`, `astra` and DeepSeek `deepseek-pro`. `orch` runs the newest version the provider lists:
   the highest version number among the listed, non-hidden ids of the family, compared as numbers (`gpt-6.10-sol` is
   newer than `gpt-6.9-sol`). When the provider lists the family's name itself, that name is passed as is. A full id
-  (`gpt-6.2-sol`) is a pin and passes unchanged. Claude's aliases and `deepseek-flash` already follow the newest model.
+  (`gpt-6.2-sol`) is a pin and passes unchanged; a dated id (`deepseek-v4.1-pro-1214`) is no member of the family.
+  Claude's aliases and `deepseek-flash` already follow the newest model. Only the ids Codex lists for its picker count
+  (`visibility` absent or `list`). A run whose effort the newest version does not support (Codex lists each version's
+  efforts) runs the newest that supports it, and a profile whose `models` name versions runs the newest of those it
+  allows; the run says why it is not the newest. A list that has no model of a family is "not listed", with a warning.
 - **The built-in registry names the families**: the Codex slots `luna`, `terra`, `sol`, `astra`, DeepSeek Pro
   `deepseek-pro`; its header gives the rule. `orch registry update` brings them to a personal copy that still holds
-  the old built-in versions, and keeps a version you set where the built-in now names the family (it says which).
-- **Where the versions come from**: `codex debug models` (run with the profile's `CODEX_HOME`; Codex answers from its
-  catalog cache and refreshes it from OpenAI with your login when that is a few minutes old) and DeepSeek's
-  `GET https://api.deepseek.com/models` with the key a run uses. They are read at most once a day (an hour after a
-  failed read, which keeps the stored list) by `orch run codex|deepseek` with a family, `orch registry show` and the
-  new `orch registry models [--refresh]`, never by a hook or the status line, and kept in `~/.lanewise/models.json`.
-  Without a list a family runs the newest version this release knows, and the output says it is unchecked.
-  `ORCH_MODEL_LISTS=off` reads no list.
+  the old built-in versions, and keeps a version you set where the built-in now names the family (it says which), when
+  that `model:` line is the hunk's only change; any other change in the hunk stays a conflict.
+- **Where the versions come from**: `codex debug models`, in the environment a run of the profile gets (its
+  `CODEX_HOME` and key; no lead's, operator's or other profile's key; the command takes no `--profile`, so a profile's
+  config layer does not apply to the list), its whole process tree stopped on the 20-second timeout; Codex answers from
+  its catalog cache and refreshes it from OpenAI with your login when that is a few minutes old. And DeepSeek's
+  `GET https://api.deepseek.com/models` with the key a run uses, only while runs go to DeepSeek: with another
+  `ORCH_DEEPSEEK_BASE_URL` no list is read unless `ORCH_DEEPSEEK_MODELS_URL` names one (https; http only on loopback).
+  They are read at most once a day (an hour after a failed read, which keeps the stored list) by
+  `orch run codex|deepseek` with a family, `orch registry show` and the new `orch registry models [--refresh]`, never by
+  a hook or the status line, never for a profile that is off or while the profiles cannot be read (both commands show
+  the profile error), and kept in `~/.lanewise/models.json`. Without a list a family runs the newest version this
+  release knows, and the output says it is unchecked. `ORCH_MODEL_LISTS=off` reads no list and uses none stored.
 - **Visible, not silent**: `orch registry show` gives a family slot as `sol→gpt-6.2-sol`; `orch registry models`
   shows every family's version now, the version it replaced and when the list was read. When a family moves to a
-  newer version, `orch run` says so in one line and `orch status` shows it once. The usage log records the version
-  that ran.
+  newer version, `orch run` says so in one line and `orch status` shows it once; only a run records it, so the query
+  commands take nothing of that notice. The usage log records the version that ran.
 - **Quota keys**: a block on a version (`codex/gpt-6.2-sol`) stops a family run that resolves to it, and one on the
-  family (`codex/sol`) stops every version of it; `orch quota check codex/sol` also sees the block on the version it
-  resolves to. A profile's `--models sol` allows every Sol version; a version there does not allow a newer one.
+  family (`codex/sol`) stops every version of it, each also for its `[1m]` variant; `orch quota check codex/sol` also
+  sees the block on the version it resolves to under the project's bound profile. A check takes the worst restriction
+  along the key chain (a `low` on `codex/sol` no longer hides `codex` exhausted). A profile's `--models sol` allows
+  every Sol version; `--models gpt-6.2-sol` makes a `sol` slot run gpt-6.2-sol, and one that allows no Sol refuses it.
 - **Prices**: estimates use the version that ran. One that `prices.json` does not price yet is priced like the newest
-  priced version of its family (not the default rate, never $0), so spend limits hold; the run says `price assumed
-  from <id>` and the usage log keeps it as `price_from`. The DeepSeek executor treats every DeepSeek Pro version as
-  unable to see images, as V4 Pro is. DeepSeek's prices are unchanged (checked 2026-12-23).
+  version of its family with a price in force, of the same major version; a newer major version at the higher of that
+  and the default rate, rate by rate; never $0, so spend limits hold. The order is the exact id, the family, the
+  existing prefix rule (now only at a boundary: `gpt-6.1` prices `gpt-6.1-sol`, not `gpt-6.10-sol`), the default. The
+  run says `price assumed from <id>` and the usage log keeps it as `price_from`. The DeepSeek executor treats every
+  DeepSeek Pro version as unable to see images, as V4 Pro is. DeepSeek's prices are unchanged (checked 2026-12-23).
 - `orch launch deepseek --model deepseek-pro` starts the lead on the version stored for the family.
 - The `registry-brief` size budget is raised from 1950 to 2300 tokens (measured 1956): the family slots show the
   version they run.

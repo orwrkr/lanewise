@@ -122,36 +122,69 @@ def price_source(provider):
     return PRICE_PROVIDER_ALIASES.get(provider, provider)
 
 
-def price_entry(model, provider):
+def price_entry(model, provider, when=None):
     """The raw rates entry (dict or dated list) for a model, else the default; None when nothing is priced."""
-    return price_lookup(model, provider)[0]
+    return price_lookup(model, provider, when)[0]
 
 
-def price_assumed_from(model, provider):
-    """The priced id a model's estimate borrows when it has no price of its own (a newer version of a family that
-    prices.json does not list yet), else None."""
+def price_assumed_from(model, provider, when=None):
+    """What a model's estimate borrows when it has no price of its own (a newer version of a family that prices.json
+    does not list yet): the priced id, or '<id> or the default rate, the higher'; else None."""
     try:
-        return price_lookup(model, provider)[1]
+        return price_lookup(model, provider, when)[1]
     except Exception:
         return None
 
 
-def price_family_entry(m, rates):
-    """(entry, id) of the newest priced version of the family `m` belongs to (gpt-6.4-sol → gpt-6.2-sol), else None:
-    a version not priced yet costs what its family's newest priced one does, never nothing or the default."""
+PRICE_FIELDS = ("input", "cache_read", "cache_write", "output")
+
+
+def price_family_entry(m, rates, default=None, when=None):
+    """(rates, assumed from) for a version prices.json does not price, from its family's versions priced at `when` (a
+    dated entry that ended or has not begun does not count), else None. The same major version: the newest priced one
+    of that major (gpt-6.11-sol → gpt-6.2-sol). A newer major version (deepseek-v5-pro beside deepseek-v4-pro), or the
+    family's own name: each rate the higher of the family's newest priced version and the default. An older major
+    version borrows nothing. Never $0."""
     fam = model_family(m)
     if fam is None:
         return None
-    priced = [(family_version(fam[0], fam[1], k), k) for k in rates]
-    priced = [p for p in priced if p[0]]
-    if not priced:
+    active = []
+    for k, e in rates.items():
+        v = family_version(fam[0], fam[1], k)
+        if v and isinstance(_active_rate(e, when), dict):
+            active.append((v, k))
+    if not active:
         return None
-    key = max(priced)[1]
-    return rates[key], key
+    mine = family_version(fam[0], fam[1], m)
+    if mine:
+        same = [x for x in active if x[0][0] == mine[0]]
+        if same:
+            key = max(same)[1]
+            return _active_rate(rates[key], when), key
+        if mine[0] < max(active)[0][0]:
+            return None
+    key = max(active)[1]
+    rate = _active_rate(rates[key], when)
+    base = _active_rate(default, when) if default else None
+    if not isinstance(base, dict):
+        return rate, key
+    merged = dict(rate)
+    for f in PRICE_FIELDS:
+        if f in rate or f in base:
+            merged[f] = max(float(rate.get(f) or 0), float(base.get(f) or 0))
+    if merged == rate:
+        return rate, key
+    return merged, "%s or the default rate, the higher" % key
 
 
-def price_lookup(model, provider):
-    """(entry, assumed from) — price_entry, and the priced id it borrowed when the model has none of its own."""
+def price_prefix(m, key):
+    """A rates key prefixes a model id only at a boundary: gpt-6.1 prices gpt-6.1-sol, not gpt-6.10-sol."""
+    return m == key or (m.startswith(key) and m[len(key)] in "-_")
+
+
+def price_lookup(model, provider, when=None):
+    """(entry, assumed from) — price_entry, and what it borrowed when the model has no price of its own. The order: the
+    exact id, then (not Claude) a family borrow, then the longest rates key that prefixes the id, then the default."""
     prices = load_prices()
     rates = prices.get("usd_per_1m_tokens") or {}
     default = prices.get("default")
@@ -172,15 +205,15 @@ def price_lookup(model, provider):
                     break
     if entry is None and m in rates:
         entry = rates[m]
-    if entry is None:
-        for key in sorted(rates, key=len, reverse=True):   # gpt-6.1-sol-… → gpt-6.1-sol; gpt-5.6-terra → gpt-5.6
-            if m.startswith(key):
-                entry = rates[key]
-                break
     if entry is None and provider != "claude":
-        borrowed = price_family_entry(m, rates)
+        borrowed = price_family_entry(m, rates, default, when)
         if borrowed:
             return borrowed
+    if entry is None:
+        for key in sorted(rates, key=len, reverse=True):   # gpt-6.1-sol-20261201 → gpt-6.1-sol
+            if price_prefix(m, key):
+                entry = rates[key]
+                break
     if entry is None:
         entry = default if default else None
     return entry, None
@@ -189,7 +222,7 @@ def price_lookup(model, provider):
 def price_for(model, provider, when=None):
     """{input, cache_read, cache_write?, output} rates (USD per 1M tokens) for a model at `when`, else None when
     unpriced. Dated entries and peak windows are resolved here, so the returned numbers are already scaled."""
-    entry = price_entry(model, provider)
+    entry = price_entry(model, provider, when)
     if entry is None:
         return None
     rates = _active_rate(entry, when)

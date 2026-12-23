@@ -80,6 +80,15 @@ with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
 if args[:2] == ["login", "status"]:
     print("Logged in using ChatGPT"); sys.exit(0)
 if args[:2] == ["debug", "models"]:      # the model catalog: FAKE_CODEX_MODELS names a JSON file, else it fails
+    if os.environ.get("FAKE_CODEX_MODELS_ENV"):     # the environment it got, for the isolation checks
+        json.dump(dict(os.environ), open(os.environ["FAKE_CODEX_MODELS_ENV"], "w", encoding="utf-8"))
+    if os.environ.get("FAKE_CODEX_MODELS_HANG"):    # hangs, with a child that writes the file named a few seconds later
+        import subprocess
+        late = os.environ["FAKE_CODEX_MODELS_HANG"]
+        subprocess.Popen([sys.executable, "-c", "import sys, time; time.sleep(6); open(sys.argv[1], 'w').write('late')",
+                          late], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        open(late + ".started", "w").write("started")
+        time.sleep(30); sys.exit(0)
     path = os.environ.get("FAKE_CODEX_MODELS")
     if not path or not os.path.isfile(path):
         print("error: no model catalog", file=sys.stderr); sys.exit(1)

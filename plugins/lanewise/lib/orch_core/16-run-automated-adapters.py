@@ -351,6 +351,11 @@ def orphan_candidates(runs_dir, t_now):
                 except OSError:
                     pass
             last = max(times) if times else (run_dir / "meta.json").stat().st_mtime
+            if adapter_alive(meta):
+                # its orch was killed (SIGKILL) while the adapter, in a group of its own, runs on and spends: stop it;
+                # it is logged once quiet, at a later sweep
+                stop_orphan_adapter(meta)
+                continue
             if meta.get("pid") is not None:
                 if t_now - last < ORPHAN_QUIET_SECONDS or activity_pid_alive(meta["pid"], parse_iso(meta.get("started"))):
                     continue
@@ -428,8 +433,70 @@ LIVE_RUN_MAX_DAYS = ORPHAN_PROJECT_DAYS     # an entry older than this is droppe
 _live_runs_memo = {"at": None, "runs": None}
 
 
+def adapter_alive(meta):
+    """True/False when the run's meta.json records its adapter process (adapter_pid, adapter_started) and it can be
+    judged here; None when it does not or cannot (another machine, an older orch). A process created more than a
+    minute after the adapter started is another one that got the id (activity_pid_alive)."""
+    pid = meta.get("adapter_pid")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or not orphan_pid_here(meta):
+        return None
+    return activity_pid_alive(pid, parse_iso(str(meta.get("adapter_started") or "")))
+
+
+def orch_alive(meta):
+    """True while the `orch run` that started the run (meta pid) runs, judged here."""
+    return meta.get("pid") is not None and orphan_pid_here(meta) and activity_pid_alive(
+        meta["pid"], parse_iso(str(meta.get("started") or "")))
+
+
+def stop_orphan_adapter(meta):
+    """Stop a run's adapter whose `orch run` is gone (POSIX: SIGKILLed with nothing to stop its group, which it led
+    from its start: start_new_session): SIGTERM to the recorded process group, a moment, then SIGKILL. Only that
+    recorded tree, recognised by its start time and as the leader of its own group, never by name. On Windows the
+    job object closes with orch and takes the tree with it. True when it sent the signals."""
+    import signal
+    if IS_WINDOWS or orch_alive(meta) or not adapter_alive(meta):
+        return False
+    pid = meta["adapter_pid"]
+    try:
+        if os.getpgid(pid) != pid:          # not the group the adapter led: another process has the id
+            return False
+        os.killpg(pid, signal.SIGTERM)
+        for _ in range(20):
+            time.sleep(0.1)
+            if not activity_pid_alive(pid):
+                break
+        else:
+            os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        return False
+    return True
+
+
+def stop_orphan_adapters(scope, where):
+    """stop_orphan_adapter for each run in progress on `scope` (runs_live.json): the plan credits are at their reserve."""
+    for _, entry, _, _, _ in live_scope_runs(scope, where):
+        meta = read_json(Path(str(entry["dir"])) / "meta.json", None)
+        if isinstance(meta, dict) and not meta.get("status"):
+            stop_orphan_adapter(meta)
+
+
+@locked("home")
+def credits_claim(run_id, entry, scope, where, likely):
+    """A run on plan credits checks the reserve again (credits_start, the runs in progress of every session counted
+    with what they likely still spend) and lists itself in runs_live.json in one step under the home lock: of runs
+    started together, each sees those before it. → the refusal, or None once listed."""
+    _live_runs_memo.update(at=None, runs=None)
+    refusal = credits_start(scope, where, likely, exclude=run_id)
+    if refusal:
+        return refusal
+    live_runs_note(run_id, entry)
+    return None
+
+
 def live_run_state(entry, t_now=None):
-    """'running', 'dead' (its process is gone, the run not logged yet) or None (over, gone, or not a run entry)."""
+    """'running', 'dead' (its process is gone, the run not logged yet) or None (over, gone, or not a run entry). A run
+    whose adapter process is recorded is running while that process is (its `orch` may be gone)."""
     if not isinstance(entry, dict) or not entry.get("dir"):
         return None
     t_now = time.time() if t_now is None else t_now
@@ -440,6 +507,9 @@ def live_run_state(entry, t_now=None):
     started = parse_iso(str(meta.get("started") or entry.get("started") or ""))
     if started is None or t_now - started.timestamp() > LIVE_RUN_MAX_DAYS * 86400:
         return None
+    alive = adapter_alive(meta)
+    if alive is not None:
+        return "running" if alive else "dead"
     if meta.get("pid") is not None and orphan_pid_here(meta):
         return "running" if activity_pid_alive(meta["pid"], started) else "dead"
     times = []
@@ -559,6 +629,7 @@ def sweep_orphan_runs():
 
 
 def cmd_run(a):
+    import shutil
     import signal
     import subprocess
     if os.environ.get("ORCH_WORKER"):
@@ -668,9 +739,11 @@ def cmd_run(a):
     spend_kill = None
     cap = parse_run_cap(a.max_usd)                           # --max-usd: the run's own cost stops it there
     credits = bool(scope) and scope_credits(scope)[0] is not None
+    likely = None
     if scope:
-        # plan credits: the run's likely cost must fit above their reserve (its cap, else the model's recent average)
-        likely = ((cap, "its cap --max-usd") if cap is not None else run_likely_cost(scope, model)) if credits else None
+        # plan credits: the run's likely cost must fit above their reserve beside what the runs in progress likely still
+        # spend (its cap, else the model's recent average, else a multiple of the reserve)
+        likely = run_likely(scope, model, cap, credits_reserve(scope)) if credits else None
         allowed, line = spend_start(scope, cwd, likely)
         if line:
             print(line)
@@ -711,12 +784,28 @@ def cmd_run(a):
             "allow": a.allow or [], "pid": os.getpid(), "label": prof.label, "billing": billing, "handoff": handoff,
             "host": run_host(), "platform": sys.platform}      # where the pid lives: only that orch can judge it
     write_json(run_dir / "meta.json", meta)
-    try:                    # a run in progress counts in the spend lines and the plan credits of every session
-        live_runs_note(run_id, {"dir": str(run_dir), "label": prof.label, "provider": provider, "model": model,
-                                "project": canon_path(project_root(cwd)), "session": meta["session"],
-                                "started": meta["started"], "billing": billing})
-    except Exception:
-        pass
+    # a run in progress counts in the spend lines and the plan credits of every session
+    live_entry = {"dir": str(run_dir), "label": prof.label, "provider": provider, "model": model,
+                  "project": canon_path(project_root(cwd)), "session": meta["session"], "started": meta["started"],
+                  "billing": billing, "cap": cap}
+    if credits:
+        # checked again and listed in one step under the home lock, so runs started together each see the others; a
+        # run that cannot list itself would be invisible to every other run's reserve check, so it does not start
+        try:
+            refusal = credits_claim(run_id, live_entry, scope, cwd, likely)
+        except Exception as ex:
+            refusal = ("CREDITS_RESERVE %s — the run could not list itself in %s (%s), so no other run would count its "
+                       "spend: not started. Retry, or give the work to the subscription or another provider." % (
+                           scope_name(scope), LIVE_RUNS_FILE, str(ex) or type(ex).__name__))
+        if refusal:
+            shutil.rmtree(str(run_dir), ignore_errors=True)       # nothing ran
+            print(refusal)
+            return EXIT_QUOTA
+    else:
+        try:
+            live_runs_note(run_id, live_entry)
+        except Exception:
+            pass
     role_file = run_dir / "role.md"
     role_file.write_text(WORKER_BRIEF.format(provider=provider, model=model or "default model",
                                              effort=effort or "default", mode=a.mode, cwd=cwd,
@@ -762,6 +851,11 @@ def cmd_run(a):
         except OSError as ex:
             raise SystemExit("orch: cannot start adapter %s: %s" % (adapter, ex))
         job = win_job(proc) if IS_WINDOWS else None
+        try:        # the adapter's own process (POSIX: its group): judged alive, and stopped, if this orch dies
+            meta.update(adapter_pid=proc.pid, adapter_started=iso(now()))
+            write_json(run_dir / "meta.json", meta)
+        except Exception:
+            pass
 
         def stop(signum, frame):
             kill_tree(proc, job, grace)
@@ -771,6 +865,7 @@ def cmd_run(a):
                 signal.signal(getattr(signal, name), stop)
         deadline = (time.time() + timeout) if timeout else None
         spend_killed = None             # why a spend check stopped the run: cap, limit or reserve (run_stop_reason)
+        spend_own = 0.0                 # the run's own cost then
         try:
             while True:
                 heartbeat_session(meta["session"])     # at most one write a minute; a busy lock skips this beat
@@ -799,7 +894,7 @@ def cmd_run(a):
                             if why:
                                 kill_tree(proc, job, grace)
                                 rc = EXIT_QUOTA
-                                spend_killed = why
+                                spend_killed, spend_own = why, own
                                 log.write("\n[orch] killed: %s (%s)\n" % (RUN_STOP_WORDS[why], scope or provider))
                                 break
                     except KeyboardInterrupt:      # a Ctrl-C during the poll must stop the run, not escape the handler
@@ -831,7 +926,7 @@ def cmd_run(a):
         report = re.search(r"^[ \t]*STATUS:[ \t]*(DONE|BLOCKED|PARTIAL)\b", output, re.M)
     status = (report.group(1) if report and report.group(1) != "DONE" else "OK") if rc == 0 else "FAILED"
     if spend_killed:
-        status = "SPEND_LIMIT"
+        status = "RUN_CAP" if spend_killed == "cap" else "SPEND_LIMIT"
     quota_note = ""
     if rc != 0 and rc != EXIT_TIMEOUT and not spend_killed:
         # adapters that report limits themselves opt out of scanning the log (worker output may mention "quota")
@@ -935,8 +1030,8 @@ def cmd_run(a):
                       "only this model is blocked until %s" % until.astimezone().strftime("%H:%M"))
         print("Model at capacity at the provider, not your limit; %s. Take a fallback or another model of the provider. "
               "Whatever the run already changed stays in its folder: check it before running the task again." % scope_note)
-    if status == "SPEND_LIMIT":
-        print(run_stop_text(spend_killed, scope, cwd, cap))
+    if status in ("SPEND_LIMIT", "RUN_CAP"):
+        print(run_stop_text(spend_killed, scope, cwd, cap, run_id, spend_own))
     if a.private:
         # no answer text and no log: only the STATUS word it starts with, and why it failed in the adapter's own words
         if report:

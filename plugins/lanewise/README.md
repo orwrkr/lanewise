@@ -199,20 +199,25 @@ is counted from the first use in the period (the first recorded run, or the time
 earlier; at least one day), not from the period's start: credits are often first used mid-period and in bursts.
 The forecast looks past the Claude week's next reset: when no `TIGHT` Claude week is expected before the credits expire
 (the week's own pace, carried over the following weeks), they are `SURPLUS` now and Claude work goes to them (`why  no
-TIGHT Claude expected before Dec 27`); when one is, they are kept for it and the block says from when. Without a week
-forecast (no status line, a short history, Claude on a key) the old rule holds: `SURPLUS` only within the period's last
-week. The status line shows the same state next to the key's spend, the Telegram status the same block as `orch status`.
+TIGHT Claude expected before Dec 27`); when one is, they are kept for what it can use (its hours × the burn of a
+Claude task, else the credits' own pace) and the rest is `SURPLUS` now, or all of them are kept and the block says from
+when. Without a week forecast (no status line or a stale one, a short history, Claude on a key) the old rule holds:
+`SURPLUS` only within the period's last week. The status line shows the same state next to the key's spend, the Telegram status the same block as `orch status`.
 
 Runs in progress count: every `orch run` lists itself in `~/.lanewise/runs_live.json` while it runs, so the spend
 lines, the credits' balance and the forecast of every session add what its `usage_live.json` reports (`running  2 runs,
 ≈$3.10 so far, counted above`). A run whose process died is counted until the sweep logs it as `KILLED`, and is no
-longer counted as a running Claude executor.
+longer counted as a running Claude executor. A run whose `orch` was killed while its executor ran on (POSIX) counts as
+running while that process does, and the sweep stops that recorded process group. "Every session" is every session of
+this `~/.lanewise`: Windows and WSL keep separate homes, and a Codex run on a key counts $0 until it ends.
 
 The credits never go below zero: a **reserve** (default $3, `--credits-reserve 5` on the profile) stays untouched. A
-run that would not fit above it is refused (exit 75 `CREDITS_RESERVE`): its likely cost is the average of the model's
-last ten runs on the key in 30 days, or the cap `orch run --max-usd 2` gives it. A run in progress stops (exit 75
-`SPEND_LIMIT`) when the runs on the key, from every session, bring the credits down to the reserve, or when it reaches
-its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the period's end
+run that would not fit above it, beside what the runs in progress likely still spend, is refused (exit 75
+`CREDITS_RESERVE`; `--force` does not bypass it): its likely cost is the cap `orch run --max-usd 2` gives it, else the
+average of the model's last ten runs on the key in 30 days, else twice the reserve. Runs started together check and list
+themselves one at a time, and a run that cannot list itself does not start. A run in progress stops (exit 75
+`SPEND_LIMIT`) when the runs on the key, from every session, bring the credits down to the reserve, or (exit 75
+`RUN_CAP`) when it reaches its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the period's end
 (`left  none: blocked until Dec 27`) instead of an estimate. With under 15% left, or runs spending on an old or missing
 Console figure, the status line, `orch status` and Telegram ask for a fresh one (`Console figure?`). The provider's
 "credit balance is too low" stays the last line of defence.
@@ -857,7 +862,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/activity/sleep.json` | the computer's sleep spans `orch activity` read from the system log (their start and end only), kept 60 days so they outlive the log's rotation |
 | `~/.lanewise/activity/transcripts/<session>.json` | what `orch activity` read from a session transcript of 1 MB or more, so the next report reads only the lines added since: the same kinds of events, the session's title and working folder, the bytes where the reading stopped; never a command; removed 60 days after its last update |
 | `~/.lanewise/sessions.json` | active Claude Code sessions and Claude executor runs: the budget's consumer count |
-| `~/.lanewise/runs_live.json` | the `orch run` runs in progress on this machine, from every session: run ID, run folder, provider, label, model, project, session and start; a run leaves it when it ends, so spend lines count the cost its `usage_live.json` reports |
+| `~/.lanewise/runs_live.json` | the `orch run` runs in progress on this machine, from every session: run ID, run folder, provider, label, model, project, session, start and `--max-usd` cap; a run leaves it when it ends, so spend lines count the cost its `usage_live.json` reports |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
 | `~/.lanewise/promotions.json` | the limit promotions you recorded (`orch promo`): windows in which usage counts at a factor, free limit resets with their deadline, when you plan to use one, when one was used and which reminders were given; local only, nothing is fetched or sent for it |
 | `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`); and, for a Claude plan's API credits, the figure you typed in from the Console (`orch balance SCOPE --set`) |

@@ -25,8 +25,8 @@
 # Paces are work rates and projections count the time ahead at the provider's usage factor (04-limit-promotions.py).
 # A free limit reset the operator plans to use (orch promo reset claude --plan) ends the week for the forecast: what is
 # unused by then counts as expiring (week_end). Plan credits ask whether the week is expected TIGHT at any time before
-# they expire, the following weeks included (claude_tight_before). In the last 12 hours of a week with a noticeable
-# share unused, a reminder names the pace that would use it (week_reminder).
+# they expire, the following weeks included, and for how long (claude_tight_stretches). In the last 12 hours of a week
+# with a noticeable share unused, a reminder names the pace that would use it (week_reminder).
 
 USAGE_SNAPSHOT = ORCH_HOME / "claude_usage.json"
 SESSIONS_FILE = ORCH_HOME / "sessions.json"
@@ -525,23 +525,24 @@ def week_unused(snap, cfg):
 WEEK_AHEAD_MAX = 60       # weeks the forecast past the reset looks ahead at most
 
 
-def claude_tight_before(until, where=None):
-    """(time or None, known): the first moment before `until` at which the Claude week is expected TIGHT (its used
-    share at the cap less the week reserve) at the usual pace (week_rate: the last 7 days, a work rate, so a promotion's
-    factor counts ahead): the current week to its end (week_end), after a planned free reset the rest of it from 0, then
-    each following week in full from its reset. `known` is False without a forecast — Claude bills a key, no current
-    week or measurement, a thin estimate —, and the caller keeps its own rule then."""
+def claude_tight_stretches(until, where=None):
+    """([(from, to)], known): the stretches before `until` in which the Claude week is expected TIGHT (its used share at
+    the cap less the week reserve) at the usual pace (week_rate: the last 7 days, a work rate, so a promotion's factor
+    counts ahead): the current week to its end (week_end), after a planned free reset the rest of it from 0, then each
+    following week in full from its reset; a stretch lasts from the moment the cap is reached to that week's end or
+    `until`. `known` is False without a forecast — Claude bills a key, no current week or a stale measurement, a thin
+    estimate —, and the caller keeps its own rule then."""
     if profile_key("claude", where, follow=False):
-        return None, False
+        return [], False
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
     week = usage_window(snap, "seven_day")
     measured = measured_at(snap, "seven_day")
-    if not week or week[1] is None or measured is None:
-        return None, False
+    if not week or week[1] is None or measured is None or is_stale(measured):
+        return [], False                # an old measurement says nothing of where the week stands now
     used, reset = week
     rate, _ = week_rate(snap.get("week_history"), used, reset, measured, provider="claude")
     if rate is None:
-        return None, False
+        return [], False
     reserve = budget_settings(where)["week_reserve"]
     end, planned = week_end(snap, reset)
     spans = [(measured, end, float(used), week_reserve(reserve, reset, measured))]
@@ -551,17 +552,24 @@ def claude_tight_before(until, where=None):
     while t < until and len(spans) < WEEK_AHEAD_MAX:
         spans.append((t, t + dt.timedelta(days=7), 0.0, float(reserve)))
         t += dt.timedelta(days=7)
+    out, t_now = [], now()
     for start, stop, base, kept in spans:
         if start >= until:
             break
         room = 100 - kept - base
-        if room <= 0:
-            return max(start, now()), True
-        if rate > 0:
-            hit = promo_reach(start, room / rate, "claude")
+        hit = start if room <= 0 else promo_reach(start, room / rate, "claude") if rate > 0 else None
+        if hit is not None and hit < min(stop, until):
+            hit = max(hit, t_now)
             if hit < min(stop, until):
-                return hit, True
-    return None, True
+                out.append((hit, min(stop, until)))
+    return out, True
+
+
+def claude_tight_before(until, where=None):
+    """(time or None, known): the first moment before `until` at which the Claude week is expected TIGHT
+    (claude_tight_stretches); `known` is False without a forecast."""
+    stretches, known = claude_tight_stretches(until, where)
+    return (stretches[0][0] if stretches else None), known
 
 
 TASK_BURN_DAYS = 7          # days of Claude runs a task's burn is measured over
@@ -610,8 +618,12 @@ def tasks_text(n):
 
 def week_tasks(snap, share, end, measured=None):
     """Parallel Claude tasks that would spend `share` points of the week by `end` (the time ahead counted at the
-    promotion's factor), from the kept value of a point and burn of a task; None without them."""
+    promotion's factor), from the value of a point and the burn of a task (week_point_value keeps them; estimated here
+    when missing, except in the status line, which only reads them); None without them."""
     usd_point, usd_task = task_burn(snap)
+    if not (usd_point and usd_task) and not _statusline_run:
+        quietly(week_point_value, snap)          # estimated here at most hourly and kept; never in the status line
+        usd_point, usd_task = task_burn(snap)
     measured = measured or now()
     hours = promo_seconds(measured, end, "claude") / 3600.0 if end > measured else 0
     if not (usd_point and usd_task and hours > 0):
@@ -651,7 +663,10 @@ WEEK_REMIND_SHARE = 5      # % of the week unused beyond its reserve that a remi
 
 def week_reminder(snap, cfg, t=None):
     """(hours mark, share, end, planned) while the week ends within 12 hours with WEEK_REMIND_SHARE % or more of it
-    unused beyond its reserve at the current pace (a fresh measurement), else None."""
+    unused beyond its reserve at the current pace (a fresh measurement), else None; never with week_surplus off (the
+    claude profile's --opt week_surplus=off, or the profile off)."""
+    if cfg.get("week_surplus", 0) <= 0:
+        return None
     unused = quietly(week_unused_share, snap, cfg)
     if not unused or unused[0] < WEEK_REMIND_SHARE:
         return None
@@ -682,9 +697,11 @@ def week_remind_event():
         return []
 
     def sent(s):
+        # the marks sent for this week's end: a reset time reported a little differently is the same week
         seen = s.get("week_reminded") if isinstance(s.get("week_reminded"), dict) else {}
-        marks = seen.get("marks") if seen.get("end") == iso(due[2]) and isinstance(seen.get("marks"), list) else []
-        return marks
+        end = parse_iso(str(seen.get("end") or ""))
+        same = end is not None and abs((end - due[2]).total_seconds()) < WEEK_NEW_WINDOW_H * 3600
+        return seen.get("marks") if same and isinstance(seen.get("marks"), list) else []
 
     if due[0] in sent(snap):
         return []
@@ -1078,6 +1095,34 @@ def budget_changed(snap, field, session, value):
     return True
 
 
+BOTH_BEHIND_ON = 0.8      # behind the pace both expiring need: below this share of it …
+BOTH_BEHIND_OFF = 1.0     # … and no longer once back at it
+BOTH_COOLDOWN_H = 3       # hours before a session hears again that it fell behind, or that both cannot be used
+
+
+def both_news(snap, session, info):
+    """(news, what to record) of the both-expiring block for a session from both_surplus's {side, ratio, cannot}: news
+    when it appears or changes side, and on a move into behind the pace (under BOTH_BEHIND_ON of the pace needed,
+    cleared at BOTH_BEHIND_OFF) or into both cannot be used, the last two at most once per BOTH_COOLDOWN_H hours. A
+    move held back by the cooldown is not recorded, so it is news once the cooldown is over if it still holds."""
+    seen = snap.get("announced_both") if isinstance(snap.get("announced_both"), dict) else {}
+    prev = seen.get(session or "-")
+    prev = prev if isinstance(prev, dict) else {}
+    ratio, t = info.get("ratio"), now()
+    was = bool(prev.get("behind"))
+    behind = ratio is not None and (ratio < BOTH_BEHIND_ON or (was and ratio < BOTH_BEHIND_OFF))
+    cannot = bool(info.get("cannot"))
+    last = parse_iso(str(prev.get("warned") or ""))
+    cooled = last is None or not 0 <= (t - last).total_seconds() < BOTH_COOLDOWN_H * 3600
+    rise = (behind and not was) or (cannot and not prev.get("cannot"))
+    if rise and not cooled:
+        behind, cannot = behind and was, cannot and bool(prev.get("cannot"))
+    news = prev.get("side") != info.get("side") or (rise and cooled)
+    value = {"side": info.get("side"), "behind": behind, "cannot": cannot,
+             "warned": iso(t) if rise and cooled else prev.get("warned")}
+    return news, value
+
+
 @locked("home")
 def _budget_event(session, announce, both):
     mode, block = claude_block()
@@ -1089,9 +1134,10 @@ def _budget_event(session, announce, both):
         events.append(block)
         changed = True
     if both:
-        if budget_changed(snap, "announced_both", session, both[2] if len(both) > 2 else both[0]):
+        news, value = both_news(snap, session, both[2])
+        if news:
             events.append(both[1])     # it appeared, changed side, fell behind the pace, or both can no longer be used
-            changed = True
+        changed = budget_changed(snap, "announced_both", session, value) or changed
     elif (snap.get("announced_both") or {}).get(session or "-") and not is_stale(measured_at(snap, "seven_day")):
         # gone on current numbers, so its return is news again; an old measurement says nothing either way
         changed = budget_changed(snap, "announced_both", session, None) or changed

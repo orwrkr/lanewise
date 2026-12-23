@@ -108,6 +108,7 @@ CREDITS_ASK_NEAR_H = 1        # … unless the last one is younger than this man
 CREDITS_ASK_OLD_H = 6         # runs spending while the last Console figure is older than this: asked too
 RUN_LIKELY_RUNS = 10          # a run's likely cost: the average of the model's last runs on the key …
 RUN_LIKELY_DAYS = 30          # … within this many days
+RUN_UNKNOWN_RESERVES = 2      # … and without one (nor a --max-usd) this many reserves (at least the default one)
 PACE_RECENT_H = 2             # hours over which the actual pace of both expiring is measured
 
 
@@ -152,7 +153,7 @@ def _blocked_now(scope):
     return False
 
 
-def credits_forecast(scope, where, records=None, spent=None, past=True):
+def credits_forecast(scope, where, records=None, spent=None, past=True, exclude=None, own=0.0):
     """The period of a plan-credit scope at the current pace: {limit, spent, left, end, pace (USD a day, counted from the
     first use in the period, not from its start), expire (USD left over at the end), reserve, live, runs, running,
     state, cause, tight_at, blocked, console, ask}. What the runs in progress of every session have spent so far counts
@@ -161,12 +162,17 @@ def credits_forecast(scope, where, records=None, spent=None, past=True):
              starts, running ones stop);
       tight — at this pace they come down to the reserve before the period ends;
       surplus — past (the Claude week is not expected TIGHT before they expire, so after its reset they have no use
-             left) · week (without a Claude forecast: some would expire within the period's last week);
-      keep — tight_at (a TIGHT Claude week is expected then) · None.
-    A surplus needs $1 beyond the reserve left over. `ask`: why a fresh Console figure is wanted, or None.
+             left) · beyond (TIGHT Claude stretches are expected before they expire, but they can use only `need` USD
+             of them: what is left above that and the reserve has no use) · week (without a Claude forecast, or
+             without a burn to price the stretches: some would expire within the period's last week);
+      keep — tight_at (a TIGHT Claude week is expected then, and could use what is left) · None.
+    A surplus needs $1 beyond the reserve left over; `expire` is then what would be left unused. `tight_h`: the hours
+    of TIGHT Claude expected before the end, `need`: what they could use (credits_tight_use). `ask`: why a fresh
+    Console figure is wanted, or None.
     `spent`, when the caller has it, is the ledger's spend of the scope (runs in progress are added here); the records
     are still read, from the cache, for the first use. `past=False` skips the Claude forecast (a check during a run
-    needs only what is left)."""
+    needs only what is left). `exclude` and `own`: a run checking itself passes its id and its own cost so far, which
+    then counts whatever runs_live.json says of it (its entry is best effort)."""
     config = load_spend_limits()[0]
     credits, day = scope_credits(scope)
     limit = _limit_number(resolve_spend(config, scope, where))
@@ -184,12 +190,15 @@ def credits_forecast(scope, where, records=None, spent=None, past=True):
         records, _ = spend_cache_update()
     if spent is None:
         spent = current_spend(scope, where, records)
-    live, runs, running = live_spend(scope, where, config=config)
+    live, runs, running = live_spend(scope, where, exclude=exclude, config=config)
+    live += own
     spent += live
     console = manual_balance(balance_cache().get(scope))
     left = None
     if console and period <= console[1] <= t:           # the Console's figure of this period, less orch's runs since
-        left = min(max(console[0] - spend_since(scope, where, console[1], records) - live, 0.0), limit)
+        # a run already going when the figure was read had spent part of its cost in it: only its share after counts
+        live_after = live_spend(scope, where, exclude=exclude, config=config, since=console[1])[0] + own
+        left = min(max(console[0] - spend_since(scope, where, console[1], records) - live_after, 0.0), limit)
         spent = max(credits - left, 0.0)
     else:
         console = None                                  # an entry of an earlier period says nothing about this one
@@ -210,7 +219,7 @@ def credits_forecast(scope, where, records=None, spent=None, past=True):
     expire = max(left - pace * remaining, 0.0)
     reserve = credits_reserve(scope)
     blocked = _blocked_now(scope)
-    tight_at, cause = None, None
+    tight_at, cause, tight_h, need = None, None, None, None
     if blocked:
         state, cause = "used", "blocked"
     elif left <= 0:
@@ -222,18 +231,37 @@ def credits_forecast(scope, where, records=None, spent=None, past=True):
     else:
         state = "keep"
         if expire - reserve >= 1:
-            tight_at, known = claude_tight_before(end, where) if past else (None, False)
-            if known and tight_at is None:
+            stretches, known = claude_tight_stretches(end, where) if past else ([], False)
+            if known and stretches:
+                tight_at = stretches[0][0]
+                tight_h = sum((b - a).total_seconds() for a, b in stretches) / 3600.0
+                use = credits_tight_use(pace)
+                need = tight_h * use if use else None
+            if known and not stretches:
                 state, cause = "surplus", "past"
-            elif known:
+            elif need is not None and min(expire, left - need) - reserve >= 1:
+                # the TIGHT stretches can use `need` of them; what is left above it and the reserve would expire
+                state, cause, expire = "surplus", "beyond", min(expire, left - need)
+            elif need is not None:
                 cause = "tight_at"
             elif remaining <= CREDITS_SURPLUS_DAYS:
                 state, cause = "surplus", "week"
+            elif known:
+                cause = "tight_at"
     f = {"limit": limit, "spent": spent, "left": left, "end": end, "pace": pace, "expire": expire, "state": state,
-         "cause": cause, "tight_at": tight_at, "reserve": reserve, "live": live, "runs": runs, "running": running,
-         "blocked": blocked, "console": console}
+         "cause": cause, "tight_at": tight_at, "tight_h": tight_h, "need": need, "reserve": reserve, "live": live,
+         "runs": runs, "running": running, "blocked": blocked, "console": console}
     f["ask"] = credits_ask(f, t)
     return f
+
+
+def credits_tight_use(pace):
+    """USD an hour the plan credits could take while Claude is TIGHT: the burn of one Claude task (task_burn, as
+    week_point_value last kept it: a read), else their own pace so far (USD a day / 24); None without either."""
+    usd_task = task_burn(read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True))[1]
+    if usd_task:
+        return usd_task
+    return pace / 24.0 if pace > 0 else None
 
 
 def credits_ask(f, t=None):
@@ -266,6 +294,8 @@ def credits_tag(f):
     if f["state"] == "surplus":
         if f.get("cause") == "past":
             return "SURPLUS: no TIGHT Claude expected before %s, ≈$%.0f would expire%s" % (until, f["expire"], ask)
+        if f.get("cause") == "beyond":
+            return "SURPLUS: ≈$%.0f beyond what a TIGHT Claude can use would expire %s%s" % (f["expire"], until, ask)
         return "SURPLUS: ≈$%.0f would expire %s%s" % (f["expire"], until, ask)
     if f["state"] == "tight":
         return "TIGHT: run out before %s%s" % (until, ask)
@@ -359,6 +389,12 @@ def credits_blocks(where):
                 status_row(block, "why", "no TIGHT Claude expected before %s: after the week's reset they have no use "
                                          "left" % end.strftime("%b %d"),
                            phone="no TIGHT Claude before %s" % end.strftime("%b %d"))
+            elif cause == "beyond":
+                status_row(block, "why", "the TIGHT Claude expected from %s (≈%d h of it before %s) can use ≈$%.2f "
+                                         "of them; the rest has no use" % (
+                                             status_when(f["tight_at"]), max(1, round(f["tight_h"])),
+                                             end.strftime("%b %d"), f["need"]),
+                           phone="a TIGHT Claude can use ≈$%.0f of them" % f["need"])
             status_advice(block, "give Claude work to orch run claude-sdk")
         else:
             over = "≈$%.2f would be left over" % cents_down(f["expire"])
@@ -471,11 +507,45 @@ def run_likely_cost(scope, model=None):
         len(costs), "" if len(costs) == 1 else "s", " on %s" % model if model else "")
 
 
-def credits_start(scope, where, likely=None):
+def run_likely(scope, model, cap, reserve):
+    """(USD, basis) a run on plan credits likely costs: its cap (--max-usd), else the model's recent average on the key
+    (run_likely_cost), else RUN_UNKNOWN_RESERVES times the reserve (at least the default reserve): a run with no
+    history may cost anything, and the reserve must hold all the same."""
+    if cap is not None:
+        return cap, "its cap --max-usd"
+    got = run_likely_cost(scope, model)
+    if got:
+        return got
+    return (RUN_UNKNOWN_RESERVES * max(reserve or 0.0, CREDITS_RESERVE_DEFAULT),
+            "no recent run%s to go by: %d× the reserve" % (" on %s" % model if model else "", RUN_UNKNOWN_RESERVES))
+
+
+def live_pending(scope, where, reserve, exclude=None):
+    """(USD, runs) the runs in progress on `scope` (every session) likely still spend: for each running one, what it
+    likely costs (its cap, else run_likely) less what it has spent so far, never below 0."""
+    memo, total, n = {}, 0.0, 0
+    for _, entry, state, _, cost in live_scope_runs(scope, where, exclude=exclude):
+        if state != "running":
+            continue
+        cap = entry.get("cap")
+        if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0:
+            likely = float(cap)
+        else:
+            model = entry.get("model") or None
+            if model not in memo:
+                memo[model] = run_likely(scope, model, None, reserve)[0]
+            likely = memo[model]
+        total += max(likely - cost, 0.0)
+        n += 1
+    return total, n
+
+
+def credits_start(scope, where, likely=None, exclude=None):
     """The refusal of a new run on plan credits, or None: they are used (exhausted, blocked or down to the reserve:
-    exit 75, as for an exhausted balance), or the run's likely cost ((USD, basis) — its cap, else the model's recent
-    average) does not fit above the reserve. What is left counts the runs in progress of every session."""
-    f = credits_forecast(scope, where, past=False)
+    exit 75, as for an exhausted balance), or the run's likely cost ((USD, basis): run_likely) does not fit above the
+    reserve beside what the runs in progress of every session likely still spend (live_pending). `exclude`: the run's
+    own id once it is listed in runs_live.json."""
+    f = credits_forecast(scope, where, past=False, exclude=exclude)
     running = " (%s)" % credits_runs_text(f).replace(", counted above", "") if f.get("runs") else ""
     left = "≈$%.2f of %s left by orch's estimate%s" % (cents_down(f["left"]), limit_text(f["limit"]), running)
     way = "until %s, or after a fresh Console figure (orch balance %s --set AMOUNT)" % (
@@ -486,10 +556,14 @@ def credits_start(scope, where, likely=None):
         else:
             why = "%s, the reserve is %s: no run starts on them %s" % (left, limit_text(f["reserve"]), way)
         return "CREDITS_RESERVE %s — %s.%s" % (scope_name(scope), why, scope_fallback_note(scope))
-    if likely and f["left"] - likely[0] < f["reserve"]:
-        return ("CREDITS_RESERVE %s — %s; this run likely costs ≈$%.2f (%s), which does not fit above the %s reserve. "
-                "Give it a smaller --max-usd, or the work to the subscription or another provider.%s" % (
-                    scope_name(scope), left, likely[0], likely[1], limit_text(f["reserve"]), scope_fallback_note(scope)))
+    pending, n = live_pending(scope, where, f["reserve"], exclude)
+    if likely and f["left"] - pending - likely[0] < f["reserve"]:
+        others = ("; the %d run%s in progress likely spend%s ≈$%.2f more" % (n, "" if n == 1 else "s",
+                                                                          "s" if n == 1 else "", pending)) if n else ""
+        return ("CREDITS_RESERVE %s — %s%s; this run likely costs ≈$%.2f (%s), which does not fit above the %s "
+                "reserve. Give it a smaller --max-usd%s, or the work to the subscription or another provider.%s" % (
+                    scope_name(scope), left, others, likely[0], likely[1], limit_text(f["reserve"]),
+                    ", wait for the runs in progress" if n else "", scope_fallback_note(scope)))
     return None
 
 
@@ -500,25 +574,28 @@ RUN_STOP_WORDS = {"cap": "its cost reached --max-usd", "limit": "spend limit rea
 def run_stop_reason(scope, where, run_id, own, kill_at, cap, credits):
     """Why a run must stop now, or None: `cap` (its own cost reached --max-usd), `limit` (the scope's spend with every
     run in progress of every session counted reached the stop threshold), `reserve` (what is left of the plan
-    credits, every run in progress counted, came down to their reserve). `own` is the run's own cost so far."""
+    credits, every run in progress counted, came down to their reserve). `own` is the run's own cost so far, counted
+    here whatever runs_live.json says of the run. At the reserve, the adapters of runs whose `orch` is gone are
+    stopped too (stop_orphan_adapters): nothing else would stop them."""
     if cap is not None and own >= cap:
         return "cap"
     if scope and kill_at is not None:
         if current_spend(scope, where) + live_spend(scope, where, exclude=run_id)[0] + own >= kill_at:
             return "limit"
     if scope and credits:
-        f = credits_forecast(scope, where, past=False)
+        f = credits_forecast(scope, where, past=False, exclude=run_id, own=own)
         if f["left"] <= f["reserve"]:
+            quietly(stop_orphan_adapters, scope, where)
             return "reserve"
     return None
 
 
-def run_stop_text(why, scope, where, cap=None):
+def run_stop_text(why, scope, where, cap=None, run_id=None, own=0.0):
     """What `orch run` says after a spend check stopped the run."""
     if why == "cap":
         return "The run's cost reached its cap ($%.2f, --max-usd) and it was stopped." % cap
     if why == "reserve":
-        f = credits_forecast(scope, where, past=False)
+        f = credits_forecast(scope, where, past=False, exclude=run_id, own=own)
         return ("The plan credits came down to their reserve (%s: ≈$%.2f left, reserve %s, every run in progress "
                 "counted) and the run was stopped; no run starts on them until %s or a fresh Console figure (orch "
                 "balance %s --set AMOUNT). Claude work goes to the subscription or other providers." % (
@@ -532,7 +609,7 @@ def run_stop_text(why, scope, where, cap=None):
 def both_pace(snap, cfg, sides, where):
     """The pace that would use both before each expires, in parallel Claude tasks at the recent burn of one
     (task_burn: USD at API rates per task-hour, and per week point): {tasks, week, credits, week_end, credits_end,
-    behind [texts], cannot, usd_task}. The week needs all its room above the reserve by its end (week_end), the
+    behind [texts], ratio (the actual pace over the needed one, the lower of the two), cannot, usd_task}. The week needs all its room above the reserve by its end (week_end), the
     credits all they hold above their reserve by theirs; the actual pace of the last PACE_RECENT_H hours is behind
     when it is below either. None without the value of a point or the burn of a task."""
     usd_point, usd_task = task_burn(snap)
@@ -555,19 +632,23 @@ def both_pace(snap, cfg, sides, where):
         need = max(f["left"] - (f.get("reserve") or 0.0), 0.0) / left_h                          # USD/h
         need_credits += need
         tasks_credits += need / usd_task
-        recent_credits += (spend_since(scope, where, t - dt.timedelta(hours=PACE_RECENT_H))
-                           + live_spend(scope, where)[0]) / PACE_RECENT_H
+        since = t - dt.timedelta(hours=PACE_RECENT_H)     # a run's cost spread over its time: only its last hours
+        recent_credits += (spend_since(scope, where, since) + live_spend(scope, where, since=since)[0]) / PACE_RECENT_H
         ends.append(f["end"])
-    behind = []
+    behind, ratios = [], []
     recent_week = week_short_pace(snap, PACE_RECENT_H)
-    if recent_week is not None and recent_week < need_week:
-        behind.append("the week %.1f%%/h of ≈%.1f%%/h needed" % (recent_week, need_week))
-    if need_credits > 0 and recent_credits < need_credits:
-        behind.append("the credits $%.2f/h of ≈$%.2f/h needed" % (recent_credits, need_credits))
+    if recent_week is not None and need_week > 0:
+        ratios.append(recent_week / need_week)
+        if recent_week < need_week:
+            behind.append("the week %.1f%%/h of ≈%.1f%%/h needed" % (recent_week, need_week))
+    if need_credits > 0:
+        ratios.append(recent_credits / need_credits)
+        if recent_credits < need_credits:
+            behind.append("the credits $%.2f/h of ≈$%.2f/h needed" % (recent_credits, need_credits))
     total = tasks_week + tasks_credits
     return {"tasks": total, "week": tasks_week, "credits": tasks_credits, "week_end": end,
-            "credits_end": min(ends) if ends else None, "behind": behind, "cannot": total > cfg["parallel"],
-            "usd_task": usd_task}
+            "credits_end": min(ends) if ends else None, "behind": behind, "ratio": min(ratios) if ratios else None,
+            "cannot": total > cfg["parallel"], "usd_task": usd_task}
 
 
 def both_surplus(where):
@@ -577,8 +658,8 @@ def both_surplus(where):
     week is compared with the expiring share of the credits left. The two are only compared, never added. With the
     burn of a task known, the block also names the pace that would use both (both_pace), says when the last hours
     ran behind it, and once both cannot be used (more parallel tasks than the claude profile's `parallel`) tells to
-    stop drawing the credits when the week weighs more. `key`: the side, with ' behind' / ' cannot' when they hold —
-    what a session was last told (budget_event)."""
+    stop drawing the credits when the week weighs more. `key`: {side, ratio, cannot}, what budget_event announces
+    from (the side, and a move into behind the pace or both cannot be used)."""
     if profile_key("claude", where, follow=False):
         return None
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
@@ -641,8 +722,7 @@ def both_surplus(where):
     if side == "week" and claude_budget(where)[0] == "tight":    # the week has room, so it is the 5-hour window
         advice += " (once the 5-hour window is no longer TIGHT)"
     status_advice(block, advice)
-    key = side + (" behind" if plan and plan["behind"] else "") + (" cannot" if cannot else "")
-    return side, block, key
+    return side, block, {"side": side, "ratio": plan["ratio"] if plan else None, "cannot": cannot}
 
 
 def credits_available(where):

@@ -91,9 +91,13 @@ A `💡` event says the same when it appears or changes side.
 ```
 
 A task's burn is the cost per hour of the `claude` and `claude-sdk` runs of the last 7 days (at least an hour of them),
-in week points through the value of a point; without it there are no pace rows. The week needs its unused share by its
-end, the credits what would expire less their reserve by the period's end. `behind` (the last two hours' rise of the
-week and spend of the credits under what is needed) is also a `💡` event. When more tasks would be needed than run at
+in week points through the value of a point; without it there are no pace rows. The pace needed is the whole room
+left: the week all of it above the week reserve by its end, the credits all they hold above their reserve by the
+period's end (at the current pace alone some of either would expire; this is the pace that uses it all). `behind` (the
+last two hours' rise of the week and spend of the credits under what is needed; a run's cost spread over its time, so
+only its last two hours count) is also a `💡` event, sent when the pace falls under 80% of what is needed and cleared
+once back at 100%, at most once in 3 hours per session, as is `at most` below; a block that appears or changes side is
+news at once. When more tasks would be needed than run at
 once (the `claude` profile's `--opt parallel=N`, default 4), both cannot be used: the row says `at most 4 at once`, and
 when the week is the bigger loss the advice is `→ stop drawing the plan credits (their reserve stays): give the
 remaining Claude work to Claude subagents, not to orch run claude-sdk`. Follow it; `orch` does not enforce it.
@@ -281,14 +285,24 @@ time. Credits spent outside `orch` are invisible to it: `orch balance claude-sdk
 types in the Console's figure, and the block then reads `left   $91.02 of $100 …` with a row `console   $92.77 at
 00:39; left is that less orch's runs since`. Runs in progress count too (`running  2 runs, ≈$3.10 so far, counted
 above`): each `orch run` lists itself in `~/.lanewise/runs_live.json`, priced from its `usage_live.json`, from every
-session; a dead one counts until the sweep logs it. The states:
+session; a dead one counts until the sweep logs it. "Every session" means every session of this `~/.lanewise`: Windows
+and WSL keep separate homes and see only their own runs, and a Codex run reports its cost only through its rollout
+(counted $0 while it runs). With a Console figure, a run already going when it was read counts only the share of its
+cost after that time (its cost spread evenly over its time; a run logged by an older orch counts whole, so less is
+left, never more). Under a project's own spend limit (`orch spend limit <scope> N --project`) the credits' estimate
+and the reserve see only that project's runs, while the credits are one balance for the key: keep plan credits on the
+shared counter. The states:
 
 - `SURPLUS` — no `TIGHT` Claude week is expected before the credits expire, and at least $1 above the reserve would
   expire: spend them now, Claude work first (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions
   and other keys — unless the Claude week would expire too and is the bigger loss (The week that would expire). The
   `why` row says `no TIGHT Claude expected before Dec 27`. The week's forecast carries its own pace over the weeks
-  after its reset (a planned free reset included); without one (no status line, a short history, Claude on a key) only
-  the period's last 7 days are `SURPLUS`.
+  after its reset (a planned free reset included). A `TIGHT` stretch expected before they expire keeps only what it
+  can use: its hours (to its week's end or the credits' end) × the burn of a Claude task (else the credits' own pace
+  per hour); what is left above that and the reserve is `SURPLUS` now (`why   the TIGHT Claude expected from Thu 03:00
+  (≈5 h of it before Dec 27) can use ≈$10.00 of them; the rest has no use`). Without a week forecast (no status line or
+  a stale one, a short history, Claude on a key), or without a burn to price the stretch, only the period's last 7 days
+  are `SURPLUS`.
 - `TIGHT` — at this pace they come down to the reserve before the period ends: use them only while Claude is `TIGHT`.
 - neither (`keep them for the TIGHT Claude week expected from …`) — use them only while Claude is `TIGHT`; then they
   come before Codex and DeepSeek, and the Claude `TIGHT` advice names them.
@@ -299,10 +313,16 @@ session; a dead one counts until the sweep logs it. The states:
   verdict, and a credits profile that stands in for another says so (`fallback   for … (at its limit)`).
 
 **Never below zero.** The profile's `credits_reserve` (default $3; `orch profile set claude-sdk <name>
---credits-reserve 5`) stays untouched. `orch run` refuses a run whose likely cost does not fit above it (exit 75
-`CREDITS_RESERVE`): the average of the model's last 10 runs on the key in 30 days, or the run's own cap `--max-usd`. A
-run in progress stops (exit 75 `SPEND_LIMIT`) when the runs on the key from every session reach the reserve, or at its
-`--max-usd`. With under 15% left and a Console figure over an hour old (or none), or runs spending on one over six
+--credits-reserve 5`) stays untouched. `orch run` refuses a run whose likely cost does not fit above it beside what the
+runs in progress of every session likely still spend (exit 75 `CREDITS_RESERVE`). A run's likely cost is its own cap
+`--max-usd`, else the average of the model's last 10 runs on the key in 30 days, else (no such run) twice the reserve
+(at least $6): give `--max-usd` to say less. A run in progress likely still spends that less what it has spent. The
+check and the run's entry in `runs_live.json` are one step under the home lock, so runs started together see each
+other; a run that cannot write its entry does not start. `--force` bypasses none of this: it is money. A run in
+progress stops (exit 75 `SPEND_LIMIT`) when the runs on the key from every session, its own cost included, reach the
+reserve, or (exit 75 `RUN_CAP`) at its own `--max-usd`. A run whose `orch` was killed while its executor ran on
+(POSIX: the executor has a process group of its own) counts as running while that recorded process does, and the
+sweep, or a reserve stop of another run, stops that process group, recognised by its start time, never by name. With under 15% left and a Console figure over an hour old (or none), or runs spending on one over six
 hours old, the block, the status line (`Console figure?`) and Telegram ask for a fresh one: `→ read the Console's
 figure and type it in: orch balance claude-sdk@credits --set AMOUNT`. Ask the operator for it. The provider's "credit
 balance is too low" remains the last line of defence.

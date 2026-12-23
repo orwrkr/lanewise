@@ -429,6 +429,25 @@ def record_spend(rec):
     return []
 
 
+def run_began(rec):
+    """When a run record's run started (its end less elapsed_s), or None: a span to prorate its cost over."""
+    if not isinstance(rec, dict) or rec.get("kind") != "run":
+        return None
+    secs, ts = rec.get("elapsed_s"), parse_iso(str(rec.get("ts") or ""))
+    if ts is None or isinstance(secs, bool) or not isinstance(secs, (int, float)) or not 0 < secs < 30 * 86400:
+        return None
+    return ts - dt.timedelta(seconds=float(secs))
+
+
+def share_after(began, ended, since):
+    """The share of a span from `began` to `ended` that lies after `since`, the cost of a run spread evenly over its
+    time: 1 without a start or when it began after `since`."""
+    if began is None or since is None or began >= since:
+        return 1.0
+    span = (ended - began).total_seconds()
+    return max(0.0, min(1.0, (ended - since).total_seconds() / span)) if span > 0 else 1.0
+
+
 def spend_cache_update():
     """Update the spend cache from the usage ledger. → (records, changed). Records: {label, project, cost, ts, sid,
     snap, n}. Restarts on a shrunken ledger (byte offset, like session_tokens); a reset (baseline/month) is applied at
@@ -483,9 +502,10 @@ def _spend_cache_update():
                 rec = json.loads(line)
             except ValueError:
                 continue
+            began = run_began(rec)
             for n, r in enumerate(record_spend(rec)):     # n: the part's place in its snapshot
-                new.append({"label": r[0], "project": r[1], "cost": r[2], "ts": r[3].isoformat(), "sid": r[4],
-                            "snap": r[5], "n": n})
+                new.append(dict({"label": r[0], "project": r[1], "cost": r[2], "ts": r[3].isoformat(), "sid": r[4],
+                                 "snap": r[5], "n": n}, **({"from": began.isoformat()} if began else {})))
         if new:
             records = records + new
         if consumed:                                      # persist the offset even when nothing counted
@@ -518,30 +538,41 @@ def current_spend(scope, where, records=None):
     return _spend_from(config, scope, where, records, counter_start(config, scope, where))
 
 
-def live_spend(scope, where, exclude=None, config=None):
+def live_spend(scope, where, exclude=None, config=None, since=None):
     """(USD, runs, of them running) of `scope`'s runs in progress that its counter in `where` counts (runs_live.json,
     every session): what they have spent so far, before the ledger hears of it. A run whose process is gone but which
-    is not logged yet still counts its spend, not as running. `exclude`: a run id left out (the caller's own run)."""
-    config = load_spend_limits()[0] if config is None else config
-    key = counter_key(config, scope, spend_where(where))[0]
-    usd, n, running = 0.0, 0, 0
-    for rid, entry, state, _, cost in live_runs():
-        if rid == exclude or entry.get("label") != scope:
-            continue
-        if counter_key(config, scope, str(entry.get("project") or ""))[0] != key:
-            continue
-        usd += cost
+    is not logged yet still counts its spend, not as running. `exclude`: a run id left out (the caller's own run).
+    `since`: only the share of a run's cost after that moment, spread evenly over its time so far (share_after)."""
+    usd, n, running, t = 0.0, 0, 0, now()
+    for rid, entry, state, _, cost in live_scope_runs(scope, where, config, exclude):
+        usd += cost * share_after(parse_iso(str(entry.get("started") or "")), t, since)
         n += 1
         running += state == "running"
     return usd, n, running
 
 
+def live_scope_runs(scope, where, config=None, exclude=None):
+    """live_runs() of `scope` that its counter in `where` counts, `exclude` (a run id) left out."""
+    config = load_spend_limits()[0] if config is None else config
+    key = counter_key(config, scope, spend_where(where))[0]
+    return [r for r in live_runs() if r[0] != exclude and r[1].get("label") == scope
+            and counter_key(config, scope, str(r[1].get("project") or ""))[0] == key]
+
+
 def spend_since(scope, where, since, records=None):
     """Dollars of `scope`'s runs and lead sessions recorded at or after `since`, whatever the counter's own start: what
-    orch itself spent after a figure the user read off the provider's Console."""
+    orch itself spent after a figure the user read off the provider's Console. A run that began before `since` counts
+    only the share of its cost after it, spread evenly over its running time (a run logged before orch kept its start
+    counts whole: more than it spent since, so less is left, never more)."""
     if records is None:
         records, _ = spend_cache_update()
-    return _spend_from(load_spend_limits()[0], scope, where, records, since)
+    if since is None:
+        return 0.0
+    total = 0.0
+    for r, ts in _scope_records(load_spend_limits()[0], scope, where, records, since):
+        share = share_after(parse_iso(str(r.get("from") or "")), ts, since) if ts is not None else 1.0
+        total += float(r.get("cost") or 0) * share
+    return total
 
 
 def _scope_records(config, scope, where, records, start):

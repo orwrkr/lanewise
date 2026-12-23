@@ -57,8 +57,8 @@ steps wait on it), the **files** it changes, **dependencies**. With ≥ 3 subtas
 3. What is left all suits the task. Among it, **subscription slots before API-billed ones** (DeepSeek, any profile
    with a key): what stays unused at a reset is lost, a balance is money. A subscription that is `TIGHT` or `low` goes
    after them. **Plan credits** (`Claude plan credits` in `orch status`; slots `claude-sdk/*`) are used only while
-   Claude is `TIGHT` — then first for Claude work — or while they say `SURPLUS` (they would expire unused); else skip
-   them; `Both would expire unused` in `orch status` — spend the side it names first, at the pace it names (or stop
+   Claude is `TIGHT` — then first for Claude work, unless their own block is `TIGHT (exhausted)`/`(blocked)` — or while
+   they say `SURPLUS` (they would expire unused); else skip them; `Both would expire unused` in `orch status` — spend the side it names first, at the pace it names (or stop
    drawing the credits when it says so). `prefer for:` and required
    cross-review outrank this order. Then the **cheapest slot that can handle the difficulty**; on a tie — the pool
    less loaded in this session.
@@ -100,14 +100,14 @@ the project rules (CLAUDE.md, AGENTS.md) itself — put only the task in the pro
    `--allow 'Bash(<command>:*)'`. Permission denials are listed at the end of its answer; if needed, rerun with
    `--allow`. Codex is confined by its sandbox (`read-only` / `workspace-write`) and needs no `--allow`.
 5. While the executor works, do something else. Outcome: `[OK]/[BLOCKED]/[PARTIAL]` (exit 0; read the report),
-   `[FAILED]/[QUOTA_EXHAUSTED]/[CAPACITY]/[SPEND_LIMIT]/[TIMEOUT]`, tokens, the answer, paths to `output.md` and
-   `log.txt`. On timeout or a spend limit `orch` stops the executor's whole process tree.
+   `[FAILED]/[QUOTA_EXHAUSTED]/[CAPACITY]/[SPEND_LIMIT]/[RUN_CAP]/[TIMEOUT]`, tokens, the answer, paths to `output.md`
+   and `log.txt`. On timeout or a spend limit `orch` stops the executor's whole process tree.
 6. Exit 75: limit/balance/capacity — take the fallback; `orch quota` records the block (a profile has its own key,
    `deepseek@work`) — go straight to the fallback. `SPEND_LIMIT` — the scope hit its USD cap (`orch spend`,
    `orch guide spend`): route to a lane that doesn't bill that key; `CREDITS_RESERVE` likewise (plan credits at their
-   reserve). `SESSION_BUDGET` — the account's session budget
-   or no fresh balance: take the fallback, don't work around it. `PROFILE_OFF` / `PROFILE_DENIED` — the profile
-   doesn't allow it: pick an allowed slot, don't work around it.
+   reserve). `RUN_CAP` — the run hit its own `--max-usd`: check its work, then a higher cap or a smaller task.
+   `SESSION_BUDGET` — the account's session budget or no fresh balance: take the fallback, don't work around it.
+   `PROFILE_OFF` / `PROFILE_DENIED` — the profile doesn't allow it: pick an allowed slot, don't work around it.
 7. **Always verify** the result (diff, tests, build), then cross-review if the code is significant.
 8. Executors don't delegate further: a BLOCKED asking for another executor or for permissions is yours to resolve.
 

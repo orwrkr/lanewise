@@ -176,6 +176,13 @@ def tight_before():
         snapshot()
         with mock.patch.object(m, "profile_key", lambda *a, **k: "SOME_KEY"):
             assert m.claude_tight_before(H(300), PROJ) == (None, False), "Claude bills a key"
+        snapshot(at=H(-1))
+        with mock.patch.object(m, "week_rate", rate(95)):
+            assert m.claude_tight_before(H(300), PROJ) == (None, False), "a stale measurement: no forecast"
+        snapshot()
+        with mock.patch.object(m, "week_rate", rate(95)):
+            stretches, known = m.claude_tight_stretches(H(300), PROJ)
+        assert known and len(stretches) == 1 and stretches[0][1] == RW + dt.timedelta(days=7), stretches
 
 
 def past_reset():
@@ -191,10 +198,15 @@ def past_reset():
     html = fixed(lambda: m.status_html(m.credits_blocks(PROJ)), records)
     assert "no TIGHT Claude before " + D1 in html, html
     with mock.patch.object(m, "week_rate", rate(95)):
+        snapshot(value=(5.0, 20.0))                               # a task $20 an hour: ≈8 TIGHT hours could use it all
         f = fixed(lambda: m.credits_forecast(SCOPE, PROJ), records)
         assert f["state"] == "keep" and f["cause"] == "tight_at" and f["tight_at"] > RW, f
+        near(f["need"], f["tight_h"] * 20.0)
         text = flat(m.status_text(fixed(lambda: m.credits_blocks(PROJ), records), width=None))
         assert "keep them for the TIGHT Claude week expected from" in text, text
+        snapshot()                      # no burn of a task: the credits' own pace, $1 a day, prices the TIGHT hours
+        f = fixed(lambda: m.credits_forecast(SCOPE, PROJ), records)
+        assert f["state"] == "surplus" and f["cause"] == "beyond" and f["need"] < 1, f
     clear(m.USAGE_SNAPSHOT)                                       # no forecast: the period's last week decides
     f = fixed(lambda: m.credits_forecast(SCOPE, PROJ), records)
     assert f["state"] == "keep" and f["cause"] is None, f
@@ -204,6 +216,33 @@ def past_reset():
 
 check("the Claude week expected TIGHT before a moment: this week, after a planned reset, the weeks after", tight_before)
 check("plan credits: SURPLUS now when no TIGHT Claude is expected before they expire, else kept for it, and why", past_reset)
+
+
+def tight_short():
+    """The review's case: the credits end in 3 days with $60 left; the week is at 88%, resets in 20 h and is expected
+    TIGHT in 15 h. The 5 TIGHT hours can use ≈$10 at a task's $2 an hour; the rest has no use: SURPLUS now."""
+    clear(m.PROMO_FILE)
+    snapshot(used=88, reset=H(20), value=(5.0, 2.0))
+    cap = 100 - m.week_reserve(10, H(20), M)                     # the effective reserve, 20 h before the reset
+    records = [record(240, 40.0)]                                 # $4 a day: ≈$12 more by the end
+    with mock.patch.object(m, "week_rate", lambda *a, **k: ((cap - 88) / 15.0 / 60.0, "the last 7 d")), \
+            mock.patch.object(m, "next_cycle_start", lambda day: H(72)), \
+            mock.patch.object(m, "cycle_start", lambda day: H(-27 * 24)):
+        stretches = fixed(lambda: m.claude_tight_stretches(H(72), PROJ))
+        f = fixed(lambda: m.credits_forecast(SCOPE, PROJ), records)
+        text = flat(m.status_text(fixed(lambda: m.credits_blocks(PROJ), records), width=None))
+    assert stretches[1] and len(stretches[0]) == 1 and stretches[0][0][1] == H(20), stretches
+    assert abs((stretches[0][0][0] - H(15)).total_seconds()) < 1, stretches
+    assert f["state"] == "surplus" and f["cause"] == "beyond", f
+    near(f["tight_h"], 5.0, 1e-6)
+    near(f["need"], 10.0, 1e-6)
+    near(f["expire"], 60 - 12, 1e-3)                              # at the pace $48 would be left, all beyond the need
+    assert "why the TIGHT Claude expected from " in text and "(≈5 h of it before " in text and "can use ≈$10.00 of " \
+        "them; the rest has no use" in text and "🔵 Claude plan credits — SURPLUS" in text, text
+    assert m.credits_tag(f).startswith("SURPLUS: ≈$48 beyond what a TIGHT Claude can use would expire"), m.credits_tag(f)
+
+
+check("plan credits: a short TIGHT stretch before they expire keeps only what it can use; the rest is SURPLUS", tight_short)
 
 
 # ── runs in progress ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -219,21 +258,25 @@ def dead_pid():
     return DEAD_PID
 
 
-def fake_run(rid, tokens, pid=None, status=None, label=SCOPE, provider="claude-sdk", project=None):
-    """A run folder with meta.json and usage_live.json, listed in runs_live.json; tokens of Sonnet input ($2 a 1M)."""
+def fake_run(rid, tokens, pid=None, status=None, label=SCOPE, provider="claude-sdk", project=None, started=None,
+             cap=None, adapter=None):
+    """A run folder with meta.json and usage_live.json, listed in runs_live.json; tokens of Sonnet input ($2 a 1M).
+    `adapter`: (pid, started) of its adapter process."""
     run_dir = PROJ / ".lanewise" / "runs" / rid
     run_dir.mkdir(parents=True, exist_ok=True)
     meta = {"id": rid, "provider": provider, "label": label, "billing": "api", "pid": os.getpid() if pid is None else pid,
-            "started": m.iso(real_now()), "host": m.run_host(), "platform": sys.platform,
+            "started": m.iso(started or real_now()), "host": m.run_host(), "platform": sys.platform,
             "cwd": str(PROJ), "model": "sonnet", "session": "s-other"}
     if status:
         meta["status"] = status
+    if adapter:
+        meta.update(adapter_pid=adapter[0], adapter_started=m.iso(adapter[1]))
     m.write_json(run_dir / "meta.json", meta)
     m.write_json(run_dir / "usage_live.json", {"input_tokens": tokens, "output_tokens": 0, "model": "claude-sonnet-5-5"})
     data = m.read_json(m.LIVE_RUNS_FILE, {}) or {}
     data.setdefault("runs", {})[rid] = {"dir": str(run_dir), "label": label, "provider": provider, "model": "sonnet",
                                         "project": project if project is not None else m.canon_path(PROJ),
-                                        "started": meta["started"], "session": "s-other"}
+                                        "started": meta["started"], "session": "s-other", "cap": cap}
     m.write_json(m.LIVE_RUNS_FILE, data)
     m._live_runs_memo.update(at=None, runs=None)
 
@@ -263,6 +306,9 @@ def live_runs():
         f = fixed(lambda: m.credits_forecast(SCOPE, PROJ), [record(5, 4.0), record(0.5, 2.0)])
     near(f["left"], 50 - 2 - 3)                                    # the Console's figure less the run since and the live
     assert f["ask"] is None, "a fresh figure: nothing to ask"
+    with mock.patch.object(m, "balance_cache", lambda: cache):    # a run checking itself counts its own cost, listed
+        f = fixed(lambda: m.credits_forecast(SCOPE, PROJ, exclude="run-a", own=2.5), [record(5, 4.0)])
+    near(f["left"], 50 - 1 - 2.5)                                  # or not: run-a's entry is left out, its cost given
     data = m.read_json(m.LIVE_RUNS_FILE, {})
     assert set(data["runs"]) == {"run-a", "run-b", "run-c", "run-d"}
     m.live_runs_note("run-e", {"dir": str(PROJ / "nowhere"), "label": SCOPE})
@@ -304,10 +350,34 @@ def sweep():
     assert (n, running) == (1, 1)
 
 
+def prorated():
+    """A run's cost spread over its time: only the share after a moment counts (a Console figure read while it ran,
+    the last two hours of the pace)."""
+    t = real_now()
+    near(m.share_after(t - dt.timedelta(hours=4), t, t - dt.timedelta(hours=1)), 0.25)
+    near(m.share_after(None, t, t - dt.timedelta(hours=1)), 1.0)
+    near(m.share_after(t - dt.timedelta(hours=1), t, t - dt.timedelta(hours=2)), 1.0)
+    rec = {"kind": "run", "ts": m.iso(t), "elapsed_s": 3600}
+    assert abs((m.run_began(rec) - (t - dt.timedelta(hours=1))).total_seconds()) < 1, m.run_began(rec)
+    assert m.run_began({"kind": "run", "ts": m.iso(t)}) is None
+    records = [{"label": SCOPE, "project": "", "cost": 4.0, "ts": t.isoformat(), "sid": None,
+                "from": (t - dt.timedelta(hours=4)).isoformat()},
+               {"label": SCOPE, "project": "", "cost": 1.0, "ts": t.isoformat(), "sid": None}]
+    with mock.patch.object(m, "scope_credits", lambda s: (100.0, 1) if s == SCOPE else (None, None)):
+        near(m.spend_since(SCOPE, PROJ, t - dt.timedelta(hours=1), records), 4.0 * 0.25 + 1.0)
+        clear(m.LIVE_RUNS_FILE)
+        fake_run("run-p", 1000000, started=t - dt.timedelta(hours=2))            # $2 over two hours so far
+        near(m.live_spend(SCOPE, PROJ, since=t - dt.timedelta(hours=1))[0], 1.0, 0.01)
+        near(m.live_spend(SCOPE, PROJ)[0], 2.0)
+    clear(m.LIVE_RUNS_FILE)
+    m._live_runs_memo.update(at=None, runs=None)
+
+
 check("runs in progress: priced from usage_live.json, a dead one counted until logged, a logged one not", live_runs)
 check("a Claude executor counts as a consumer only while its run is alive", consumers)
 check("the status line: the estimate counts the runs in progress and says how many run", status_line)
 check("the sweep logs a dead run of runs_live.json as KILLED, and it leaves the live count", sweep)
+check("a run's cost spread over its time: a Console figure read while it ran, the recent pace", prorated)
 
 
 # ── never below zero: the reserve, exhausted and blocked ────────────────────────────────────────────────────────────
@@ -343,11 +413,78 @@ def likely():
          "ts": m.iso(real_now())}]), encoding="utf-8")
     assert m.run_likely_cost(SCOPE, "sonnet") == (3.0, "the average of its last 2 runs on sonnet"), "30 days, priced"
     assert m.run_likely_cost(SCOPE)[0] == 6.0 and m.run_likely_cost("deepseek") is None
-    clear(m.USAGE_FILE)
+    assert m.run_likely(SCOPE, "sonnet", 1.5, 3.0) == (1.5, "its cap --max-usd")
+    assert m.run_likely(SCOPE, "sonnet", None, 3.0)[0] == 3.0
+    assert m.run_likely(SCOPE, "haiku", None, 5.0) == (10.0, "no recent run on haiku to go by: 2× the reserve")
+    assert m.run_likely(SCOPE, "haiku", None, 0.0)[0] == 6.0, "at least twice the default reserve"
+    # runs in progress: what each likely still spends (its cap, else its model's average, less its cost so far)
+    clear(m.LIVE_RUNS_FILE)
+    fake_run("run-x", 500000, cap=4.0)                            # $1 of a $4 cap: $3 more
+    fake_run("run-y", 1000000)                                    # $2 of sonnet's $3 average: $1 more
+    fake_run("run-z", 9000000, pid=dead_pid())                    # stopped: nothing more
+    with mock.patch.object(m, "scope_credits", lambda s: (100.0, 1) if s == SCOPE else (None, None)):
+        pending = m.live_pending(SCOPE, PROJ, 3.0)
+        near(pending[0], 4.0)
+        assert pending[1] == 2, pending
+        near(m.live_pending(SCOPE, PROJ, 3.0, exclude="run-x")[0], 1.0)
+    cache = {SCOPE: {"amount": 30.0, "currency": "USD", "source": "manual", "at": H(-1).isoformat()}}
+    with mock.patch.object(m, "balance_cache", lambda: cache), \
+            mock.patch.object(m, "run_likely_cost", lambda scope, model=None: (3.0, "the average")):
+        # left 30 − 21 live = $9; the runs in progress likely spend $4 more; a $3 run leaves $2: below the reserve
+        refusal = fixed(lambda: m.credits_start(SCOPE, PROJ, (3.0, "the average")))
+        assert refusal and "the 2 runs in progress likely spend ≈$4.00 more; this run likely costs ≈$3.00 (the " \
+            "average), which does not fit above the $3 reserve" in refusal and "wait for the runs in progress" in \
+            refusal, refusal
+        assert fixed(lambda: m.credits_start(SCOPE, PROJ, (2.0, "the average"))) is None
+    clear(m.USAGE_FILE, m.LIVE_RUNS_FILE)
+    m._live_runs_memo.update(at=None, runs=None)
+
+
+def own_spend():
+    """A run checking itself counts its own cost whatever runs_live.json says of it: $5 left by the Console, reserve
+    $3, its own $4 and no entry of it → it stops at the reserve."""
+    clear(m.LIVE_RUNS_FILE)
+    m._live_runs_memo.update(at=None, runs=None)
+    cache = {SCOPE: {"amount": 5.0, "currency": "USD", "source": "manual", "at": H(-1).isoformat()}}
+    with mock.patch.object(m, "balance_cache", lambda: cache):
+        assert fixed(lambda: m.run_stop_reason(SCOPE, PROJ, "run-unlisted", 4.0, None, None, True)) == "reserve"
+        assert fixed(lambda: m.run_stop_reason(SCOPE, PROJ, "run-unlisted", 1.0, None, None, True)) is None
+        assert fixed(lambda: m.run_stop_reason(SCOPE, PROJ, "run-unlisted", 1.0, None, 0.5, True)) == "cap"
+
+
+def orphan_adapter():
+    """POSIX: an adapter whose orch was SIGKILLed runs on in a group of its own; it counts as running, and the sweep
+    stops that recorded group (only it), then logs the run once quiet."""
+    if m.IS_WINDOWS:
+        return                                                    # the job object closes with orch and takes the tree
+    clear(m.LIVE_RUNS_FILE)
+    adapter = subprocess.Popen(["sleep", "120"], start_new_session=True)
+    bystander = subprocess.Popen(["sleep", "120"])
+    try:
+        fake_run("run-orphan", 1000000, pid=dead_pid(), adapter=(adapter.pid, real_now()))
+        fake_run("run-reused", 1000000, pid=dead_pid(), adapter=(bystander.pid, real_now() - dt.timedelta(hours=2)))
+        states = {r[0]: r[2] for r in m.live_runs()}
+        assert states == {"run-orphan": "running", "run-reused": "dead"}, states     # a reused id is not the adapter
+        m.sweep_orphan_runs()
+        adapter.wait(timeout=20)
+        assert adapter.returncode is not None and adapter.returncode < 0, adapter.returncode
+        assert bystander.poll() is None, "a process that only has the recorded id is left alone"
+        m._live_runs_memo.update(at=None, runs=None)
+        assert {r[0]: r[2] for r in m.live_runs()}["run-orphan"] == "dead"
+    finally:
+        for p in (adapter, bystander):
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        clear(m.LIVE_RUNS_FILE)
+        m._live_runs_memo.update(at=None, runs=None)
 
 
 check("never below zero: at the reserve, exhausted, blocked (no estimate shown as money), the Console asked", reserve_states)
-check("a run's likely cost: the model's recent average on the key", likely)
+check("a run's likely cost: its cap, the model's recent average on the key, else twice the reserve; what runs in "
+      "progress still spend", likely)
+check("a run's own cost counts in its reserve check, listed in runs_live.json or not", own_spend)
+check("an adapter whose orch is gone counts as running and the sweep stops its group, nothing else", orphan_adapter)
 
 
 # ── both expiring: the pace ─────────────────────────────────────────────────────────────────────────────────────────
@@ -372,21 +509,21 @@ def pace():
     clear(m.LIVE_RUNS_FILE, m.PROMO_FILE)
     side, text, key, block = both()
     # the week: (100 − 2.86 − 56) / 48 h ≈ 0.86%/h, a task 0.4 points an hour → ≈2.1; the credits $47 / 120 h ≈ $0.39/h
-    assert side == "week" and key == "week behind", (side, key)
+    assert side == "week" and key["side"] == "week" and key["ratio"] < 0.8 and not key["cannot"], (side, key)
     assert "pace needed ≈2 parallel Claude tasks: ≈2 on the subscription until Fri 12:00, ≈0.2 on the plan credits " \
         "until Mon 12:00 · a task ≈$2.00/h at API rates, the last 7 days" in text, text
     assert "behind the last 2 h: the week 0.7%/h of ≈0.9%/h needed; the credits $0.00/h of ≈$0.39/h needed" in text, text
     assert "→ spend the Claude week first" in text and "at most" not in text, text
     side, text, key, _ = both(MAIN + [(-2, 53, RW)], [record(1, 1.0)])
-    assert key == "week" and "behind" not in text, (key, text)      # 1.5%/h and $0.50/h: on pace
+    assert key["side"] == "week" and key["ratio"] > 1 and "behind" not in text, (key, text)   # 1.5%/h, $0.50/h: on pace
     side, text, key, block = both(parallel=2)
-    assert key == "week behind cannot", key
+    assert key["side"] == "week" and key["cannot"] and key["ratio"] < 0.8, key
     assert "at most 2 at once (claude profile: --opt parallel=N): both cannot be used" in text, text
     assert "→ stop drawing the plan credits (their reserve stays): give the remaining Claude work to Claude subagents, " \
         "not to orch run claude-sdk" in text, text
     CREDITS.update(expire=500.0, left=600.0)
     side, text, key, _ = both(parallel=2)
-    assert side == "credits" and key == "credits behind cannot" and "→ spend the plan credits first, down to their " \
+    assert side == "credits" and key["side"] == "credits" and key["cannot"] and "→ spend the plan credits first, down to their " \
         "reserve: give Claude work to orch run claude-sdk, the rest to Claude subagents" in text, (key, text)
     for line in m.status_html([block]).split("\n"):
         assert line.startswith("→") or len(line.replace("<b>", "").replace("</b>", "")) <= 40, line
@@ -399,7 +536,8 @@ def pace():
             mock.patch.object(m, "spend_cache_update", lambda: ([], False)), \
             mock.patch.object(m, "week_point_value", lambda s: 5.0):
         side, block, key = m.both_surplus(PROJ)
-    assert key == side == "week" and "pace" not in m.status_text([block]), m.status_text([block])
+    assert key == {"side": "week", "ratio": None, "cannot": False} and side == "week" and "pace" not in \
+        m.status_text([block]), m.status_text([block])
 
 
 def pace_event():
@@ -423,20 +561,56 @@ def pace_event():
     behind = event(MAIN, [])
     assert behind is not None and "behind the last 2 h" in flat(behind) and "SURPLUS" in behind, behind
     assert event(MAIN, []) is None
+    assert event(MAIN + [(-2, 53, RW)], [record(1, 1.0)]) is None, "back on pace: no news"
+    assert event(MAIN, []) is None, "behind again within the cooldown: not again"
+
+
+def pace_news():
+    """When a session hears of the both-expiring block: it appears or changes side; it falls behind (under 80% of the
+    pace needed, cleared at 100%) or both cannot be used, those at most once in 3 hours."""
+    snap = {}
+
+    def news(ratio, cannot=False, side="week", at=0):
+        with mock.patch.object(m, "now", return_value=H(at)):
+            got, value = m.both_news(snap, "s", {"side": side, "ratio": ratio, "cannot": cannot})
+        snap.setdefault("announced_both", {})["s"] = value
+        return got, value["behind"]
+
+    assert news(1.2) == (True, False), "it appears"
+    assert news(0.9) == (False, False), "between 80% and 100% from on pace: not behind"
+    assert news(0.7) == (True, True), "under 80%: behind"
+    assert news(0.9) == (False, True), "between 80% and 100% from behind: still behind, nothing new"
+    assert news(1.1) == (False, False), "back at the pace: cleared quietly"
+    assert news(0.5, at=1) == (False, False), "behind again within 3 h: held back"
+    assert news(0.5, at=3.5) == (True, True), "after the cooldown: news"
+    assert news(0.5, cannot=True, at=4) == (False, True), "both cannot be used, within the cooldown: held back"
+    assert news(0.5, cannot=True, at=7) == (True, True), "and after it: news"
+    assert news(0.5, cannot=True, side="credits", at=7.1) == (True, True), "another side: news at once"
+    assert news(None, at=8)[1] is False, "no pace known: not behind"
 
 
 check("both expiring: the pace in parallel tasks, behind it, both cannot be used → stop drawing the credits", pace)
-check("both expiring: a 💡 event when the pace falls behind", pace_event)
+check("both expiring: a 💡 event when the pace falls behind, not on every toggle", pace_event)
+check("both expiring: behind with hysteresis, both cannot be used, a cooldown of 3 hours", pace_news)
 
 
 # ── the reminders before the week ends ──────────────────────────────────────────────────────────────────────────────
 def reminders():
     clear(m.PROMO_FILE, m.USAGE_SNAPSHOT)
-    with mock.patch.object(m, "now", return_value=M), mock.patch.object(m, "week_rate", rate(2 * 168)):
-        snap = snapshot(used=60, reset=H(10), value=(5.0, 2.0), five=10)
+    with mock.patch.object(m, "now", return_value=M), mock.patch.object(m, "week_rate", rate(2 * 168)), \
+            mock.patch.object(m, "week_value_estimate", lambda snap: 5.0), \
+            mock.patch.object(m, "task_burn_estimate", lambda: 2.0):
+        snap = snapshot(used=60, reset=H(10), five=10)            # no burn kept yet: the reminder estimates it
         due = m.week_reminder(snap, CFG)
         assert due[0] == 12 and abs(due[1] - 19) < 1e-6 and due[2] == H(10) and not due[3], due
+        assert m.week_reminder(snap, dict(CFG, week_surplus=0)) is None, "week_surplus off (or Claude off): none"
+        m._statusline_run = True
+        try:
+            assert m.week_tasks(dict(snap), 19, H(10), M) is None, "the status line only reads a kept burn"
+        finally:
+            m._statusline_run = False
         text = m.week_reminder_text(snap, due)
+        assert m.task_burn(m.read_json(m.USAGE_SNAPSHOT, {})) == (5.0, 2.0), "estimated once and kept"
         assert text == "≈19% of the week would expire unused at the reset 22:00 (in 10h): ≈5 more parallel Claude tasks " \
             "would use it", text
         block = m.status_text([m.claude_block(PROJ)[1]], width=None)
@@ -455,6 +629,10 @@ def reminders():
         events = m.week_remind_event()
         assert len(events) == 1 and "in 3h" in events[0], events
         assert m.week_remind_event() == []
+        snap = m.read_json(m.USAGE_SNAPSHOT, {})                  # the reset reported a second later: the same week
+        snap["seven_day"]["resets_at"] = m.iso(H(10) + dt.timedelta(seconds=1))
+        m.write_json(m.USAGE_SNAPSHOT, snap)
+        assert m.week_remind_event() == [], "a moving reset time is the same week"
     with mock.patch.object(m, "now", return_value=M), mock.patch.object(m, "week_rate", rate(2 * 168)):
         promo([(H(30), H(3))])
         snap = snapshot(used=60, reset=H(48), value=(5.0, 2.0))
@@ -492,6 +670,8 @@ def promo_commands():
     assert data["resets"][0]["planned"] and data["resets"][0]["state"] == "available", data
     expect(0, "free reset planned", "statusline", data="{}") if m.read_json(m.USAGE_SNAPSHOT, {}) else None
     expect(1, "no unused free reset", "promo", "reset", "claude", "--plan", stamp(40))       # after its deadline
+    expect(1, "is after its deadline", "promo", "reset", "claude", "--by", stamp(50), "--plan", stamp(60))
+    assert len(json.loads(orch("promo", "list", "--json")[1])["resets"]) == 1, "nothing recorded"
     expect(1, "already passed", "promo", "reset", "claude", "--plan", "2020-01-01 10:00")
     expect(2, "", "promo", "reset", "claude", "--plan", stamp(5), "--used")
     expect(0, "no longer planned", "promo", "reset", "claude", "--unplan")
@@ -530,7 +710,10 @@ def run_refusals():
                                         "model": "claude-sonnet-5-5", "cost_usd": 4.0, "project": m.canon_path(PROJ),
                                         "ts": m.iso(real_now() - dt.timedelta(days=40))}) + "\n" +
                             json.dumps({"kind": "other", "ts": m.iso(real_now())}) + "\n", encoding="utf-8")
-    expect(0, "STATUS", "run", "claude-sdk", "--model", "sonnet", "x")          # the $4 run is too old to count
+    # the $4 run is too old to count: no history, so twice the reserve, $6, which does not fit
+    expect(75, "this run likely costs ≈$6.00 (no recent run on sonnet to go by: 2× the reserve)", "run", "claude-sdk",
+           "--model", "sonnet", "x")
+    expect(0, "STATUS", "run", "claude-sdk", "--model", "sonnet", "--max-usd", "2", "x")
     with m.USAGE_FILE.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"kind": "run", "label": SCOPE, "provider": "claude-sdk", "billing": "other",
                              "model": "claude-sonnet-5-5", "cost_usd": 8.0, "ts": m.iso(real_now())}) + "\n")
@@ -581,6 +764,9 @@ def run_stops():
         m._live_runs_memo.update(at=None, runs=None)
         return rc, buf.getvalue()
 
+    m.USAGE_FILE.write_text(json.dumps({"kind": "run", "label": SCOPE, "provider": "claude-sdk", "billing": "api",
+                                        "model": "claude-sonnet-5-5", "cost_usd": 1.0, "project": m.canon_path(PROJ),
+                                        "ts": m.iso(real_now() - dt.timedelta(days=2))}) + "\n", encoding="utf-8")
     m.balance_store_manual(SCOPE, 5.0, real_now())            # $5 left, reserve $3: a run spending $2.40 stops
     rc, out = run({"FAKE_IN": "400000", "FAKE_STEPS": "6", "FAKE_SLEEP": "1"})
     assert rc == 75 and "[SPEND_LIMIT]" in out and "came down to their reserve (Claude SDK@credits" in out, (rc, out)
@@ -588,8 +774,65 @@ def run_stops():
     assert rc == 75 and "CREDITS_RESERVE" in out, (rc, out)
     m.balance_store_manual(SCOPE, 90.0, real_now())
     rc, out = run({"FAKE_IN": "400000", "FAKE_STEPS": "6", "FAKE_SLEEP": "1"}, "--max-usd", "1.5")
-    assert rc == 75 and "reached its cap ($1.50, --max-usd)" in out, (rc, out)
+    assert rc == 75 and "[RUN_CAP]" in out and "reached its cap ($1.50, --max-usd)" in out, (rc, out)
     assert not (m.read_json(m.LIVE_RUNS_FILE, {}).get("runs") or {})
+    runs_before = set(os.listdir(str(PROJ / ".lanewise" / "runs")))
+    with mock.patch.object(m, "live_runs_note", side_effect=OSError("disk full")):
+        rc, out = run({"FAKE_IN": "1000"}, "--max-usd", "1")
+    assert rc == 75 and "could not list itself" in out and "disk full" in out and "not started" in out, (rc, out)
+    assert set(os.listdir(str(PROJ / ".lanewise" / "runs"))) == runs_before, "nothing left of a run that never ran"
+
+
+def other_session_stop():
+    """A run on plan credits stops when another session's run brings them down to the reserve."""
+    clear(m.LIVE_RUNS_FILE, m.USAGE_FILE)
+    m.balance_store_manual(SCOPE, 6.0, real_now())
+    fake_run("run-other", 0, cap=0.1)                             # another session's run, alive, nothing spent yet
+    env = dict(os.environ, FAKE_IN="100", FAKE_STEPS="60", FAKE_SLEEP="1")
+    proc = subprocess.Popen([sys.executable, ORCH, "run", "claude-sdk", "--model", "sonnet", "--max-usd", "0.5", "x"],
+                            cwd=str(PROJ), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(300):
+            m._live_runs_memo.update(at=None, runs=None)
+            if len(m.live_runs()) == 2:
+                break
+            time.sleep(0.1)
+        assert len(m.live_runs()) == 2, m.live_runs()
+        m.write_json(PROJ / ".lanewise" / "runs" / "run-other" / "usage_live.json",
+                     {"input_tokens": 1750000, "output_tokens": 0, "model": "claude-sonnet-5-5"})    # $3.50: ≈$2.50 left
+        out = proc.communicate(timeout=120)[0].decode("utf-8", "replace")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 75 and "[SPEND_LIMIT]" in out and "came down to their reserve" in out, out
+    clear(m.LIVE_RUNS_FILE)
+    m._live_runs_memo.update(at=None, runs=None)
+
+
+def concurrent_starts():
+    """Four runs started at once on $12 with a $3 reserve, each capped at $4: two fit, the other two are refused,
+    whatever the order."""
+    clear(m.LIVE_RUNS_FILE, m.USAGE_FILE)
+    m.balance_store_manual(SCOPE, 12.0, real_now())
+    env = dict(os.environ, FAKE_IN="100", FAKE_STEPS="1", FAKE_SLEEP="45")
+    procs = [subprocess.Popen([sys.executable, ORCH, "run", "claude-sdk", "--model", "sonnet", "--max-usd", "4", "x"],
+                              cwd=str(PROJ), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+             for _ in range(4)]
+    outs = []
+    try:
+        for p in procs:
+            outs.append((p.wait(timeout=180), p.stdout.read().decode("utf-8", "replace")))
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    codes = sorted(rc for rc, _ in outs)
+    assert codes == [0, 0, 75, 75], outs
+    assert all("likely spend" in out and "CREDITS_RESERVE" in out for rc, out in outs if rc == 75), outs
+    clear(m.LIVE_RUNS_FILE)
+    m._live_runs_memo.update(at=None, runs=None)
 
 
 def hook_reminder():
@@ -611,7 +854,10 @@ check("orch promo reset --plan / --unplan / --used, and what it refuses", promo_
 check("orch profile set --credits-reserve, --opt parallel=N", profile_commands)
 check("orch run claude-sdk: refused at the reserve and when its likely cost does not fit; --max-usd", run_refusals)
 check("a run in progress: in runs_live.json, counted in orch status and the status line, gone at its end", run_in_progress)
-check("a run stops when the credits reach their reserve, or at its --max-usd", run_stops)
+check("a run stops when the credits reach their reserve (SPEND_LIMIT), or at its --max-usd (RUN_CAP); a run that "
+      "cannot list itself does not start", run_stops)
+check("a run stops when another session's run brings the credits down to their reserve", other_session_stop)
+check("runs started together on plan credits: each counts the others, so only those that fit start", concurrent_starts)
 check("the hook's 💡 reminder before the week ends, once", hook_reminder)
 CREDITS_TEST
 ); cf_rc=$?

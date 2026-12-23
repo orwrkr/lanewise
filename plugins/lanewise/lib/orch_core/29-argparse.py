@@ -97,10 +97,12 @@ def build_parser():
     r.add_argument("--profile", help="one-off profile instead of the project's (only on the operator's request)")
     r.add_argument("--task", help="short title for the usage log (default: first line of the prompt)")
     r.add_argument("--handoff", metavar="ID", help="the reclaimed pooled task this run executes (marked finished on OK)")
-    r.add_argument("--force", action="store_true", help="ignore availability block")
+    r.add_argument("--force", action="store_true",
+                   help="ignore an availability block; not a spend limit, nor plan credits that are blocked or at "
+                        "their reserve (money)")
     r.add_argument("--max-usd", metavar="USD",
-                   help="stop the run when its own cost reaches this (API rates); on plan credits it is also the "
-                        "likely cost that must fit above their reserve")
+                   help="stop the run when its own cost reaches this (API rates; exit 75 RUN_CAP); on plan credits it "
+                        "is also the likely cost that must fit above their reserve")
     r.add_argument("--input", action="append", metavar="PATH",
                    help="local: a file whose text goes with the prompt of a single request (repeatable; a glob; "
                         "relative to --cd)")

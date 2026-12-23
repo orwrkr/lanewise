@@ -20,10 +20,12 @@ with `--reset month|manual`.
 **Plan credits** (a `claude-sdk` profile with `credits`) have a **cycle** reset: the counter starts on the profile's
 `cycle_day` each month (00:00 UTC), the limit defaults to `credits` and the mode to `stop`, since what is left at the end of a
 period expires and none carries over. A refusal for credits blocks the profile until the next period starts.
-They also keep a **reserve** (`credits_reserve`, default $3): a run whose likely cost (the model's average over its last
-10 runs on the key in 30 days, or its `orch run --max-usd` cap) does not fit above it is refused with exit 75
-`CREDITS_RESERVE`, and a run in progress stops (`SPEND_LIMIT`) when the key's runs from every session reach it — see
-`orch guide budget`, "A Claude plan's API credits".
+They also keep a **reserve** (`credits_reserve`, default $3): a run whose likely cost (its `orch run --max-usd` cap,
+else the model's average over its last 10 runs on the key in 30 days, else twice the reserve) does not fit above it,
+beside what the runs in progress still likely spend, is refused with exit 75 `CREDITS_RESERVE`, and a run in progress
+stops (`SPEND_LIMIT`) when the key's runs from every session reach it — see `orch guide budget`, "A Claude plan's API
+credits". `--force` bypasses neither, nor a provider block of the credits: it is money. Keep plan credits on the
+shared counter: under a per-project counter their estimate and reserve see only that project's runs.
 
 For a prepaid key, set the limit to roughly what is on the account. A manual counter only grows: when it is
 blocked, top up, then `orch spend reset <scope> [--limit N]` (the reset can also raise the limit in one step).
@@ -67,9 +69,11 @@ Default limit **10 USD**; `orch spend limit <scope> N` or `off`. Two modes per s
 - **Runs in progress count.** Each `orch run` lists itself in `~/.lanewise/runs_live.json` until it ends; the spend
   check, the status line, `orch spend` and `orch status` add what each run's `usage_live.json` reports, from every
   session of the machine (a run whose process died counts until it is logged as `KILLED`). The mid-run stop compares
-  the counter plus all of them with the limit.
-- `orch run --max-usd USD` caps one run: it stops (exit 75, `SPEND_LIMIT`) when its own cost reaches the cap, whatever
-  the limits.
+  the counter plus all of them with the limit. "Every session" holds per `~/.lanewise`: Windows and WSL have homes of
+  their own and do not see each other's runs, and a Codex run on an API key reports its cost only through its rollout,
+  so it counts $0 until it ends.
+- `orch run --max-usd USD` caps one run: it stops (exit 75, `RUN_CAP`, not `SPEND_LIMIT`: the key still has money)
+  when its own cost reaches the cap, whatever the limits. Check what it did; rerun with a higher cap or a smaller task.
 - **Lead mode** (default `continue`) governs the orchestrator itself: `orch launch` refuses at the limit under
   `stop`/`evaluate`, and `orch key` (the apiKeyHelper) refuses past the threshold — `stop` at 100%, `evaluate`
   past the overrun — which makes a Claude session's requests fail. A DeepSeek lead has no such per-request hook,

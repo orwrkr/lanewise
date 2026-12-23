@@ -459,6 +459,9 @@ def promo_plan(a, provider, by):
     planned = parse_iso(promo_iso(promo_when(a.plan, "--plan"))) if a.plan is not None else None
     if planned is not None and planned <= now():
         raise SystemExit("orch: the planned moment %s has already passed" % promo_stamp(planned))
+    if planned is not None and by is not None and planned > by:
+        raise SystemExit("orch: the planned moment %s is after its deadline %s: a free reset is used by then" % (
+            promo_stamp(planned), promo_stamp(by)))
     with state_lock(PROMO_LOCK):
         data = promo_load()
         unused = sorted(((promo_reset_of(e)[1], e) for e in data["resets"]

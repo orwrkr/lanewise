@@ -165,35 +165,62 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   anything loads (exit 75) with the figures and the setting to change (`orch profile set local <name> --opt
   lead_ctx=N`). Then the context is made sure of as for an agent run (`lead_ctx` in place of `agent_ctx`). A model that
   does not report tool use is named in a warning: a lead calls tools on almost every turn.
+- **`--dry-run` and `--window`** run every check that needs no load and write nothing; the window's own launch loads.
+  On Ollama the context a request gets from a running server (its `OLLAMA_CONTEXT_LENGTH`) shows only in a load: the
+  check says it is left to the launch, which refuses before the session starts if it is below `lead_ctx`.
 - **Loading**: the launch loads the model with `lead_ctx` unless an instance with enough context is there, and unloads
-  what it loaded when the session ends (not when the launcher is killed, such as its window closed on Windows). Ollama
-  may unload an idle model and load it again on the next request, with the same context but no new memory check.
+  what it loaded when the session ends, or when the session cannot start, if it is still as the launch left it (the
+  same LM Studio instance, or the Ollama model with the same context; a busy LM Studio gets it noted for the next local
+  run). Not when the launcher is killed (its window closed on Windows, say): then the model stays loaded. Ollama may unload an idle model and load it again on the next request, with the same context but
+  no new memory check. **Two leads on one model**: the second uses the instance the first loaded, and the first one's
+  end unloads it; the second's next request then makes LM Studio load it again, maybe with less context, and Ollama
+  load it with the server's default. Run one lead per model, or load the model yourself first (a model the launch did
+  not load is never unloaded by it).
 - **The session's isolation**, as for a private agent run: every model variable (main thread, background calls,
   subagents) names the local model, `ANTHROPIC_BASE_URL` the server, the token is `local`; none of your
-  `ANTHROPIC_*`/`CLAUDE_*` variables; Claude Code's background traffic off and the dead proxy with loopback excepted;
-  `--strict-mcp-config` (no MCP servers, the Telegram channel included) and `--setting-sources user`. Besides:
+  `ANTHROPIC_*`/`CLAUDE_*` variables; Claude Code's background traffic off and the dead proxy with loopback excepted
+  (in both cases of the names on POSIX; `all_proxy` dropped); `--strict-mcp-config` (no MCP servers, the Telegram channel
+  included) and `--setting-sources user` (no project settings, so the project's hooks do not run). Besides:
   - its own config folder `~/.lanewise/lead/local-<platform>/`: its conversations and trust answers, no login, plugin or
     setting of yours; the plugin comes from `--plugin-dir`;
-  - `<project>/.lanewise/lead/settings.json` (`--settings`): `WebFetch`, `WebSearch` and the `orch-*` subagents denied,
-    the project's own deny rules, orch's status line; `<project>/.lanewise/lead/rules.md`: the project's `CLAUDE.md`
-    and `AGENTS.md` (`--append-system-prompt-file`), which user settings alone do not load;
-  - no variable whose name is in `secrets.env` or a profile's `key`, or has a KEY, TOKEN, SECRET, PASSWORD or
-    CREDENTIALS part (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`);
+  - its settings file (`--settings`) and the project rules (`--append-system-prompt-file`: the project's `CLAUDE.md` and
+    `AGENTS.md`, which user settings alone do not load) in `~/.lanewise/lead/launch/<project>/`, out of the project,
+    written once every check has passed (each launch rewrites them whole, through a rename). The settings deny
+    `WebFetch` and `WebSearch`; the `orch-*` subagents, by their scoped and bare names (`Agent(lanewise:orch-…)`,
+    `Agent(orch-…)`: they would run on the local model anyway); `Bash(orch run claude:*)`, `claude-sdk`, `codex`,
+    `deepseek`, `Bash(orch handoff:*)`, `Bash(orch launch deepseek:*)`, `Bash(codex:*)`, `Bash(claude:*)`; `Edit` and
+    `Write` in `~/.lanewise/lead/` (these files and the config folder); and every deny rule of the project's own. The
+    status line is orch's;
+  - no variable whose name is in `secrets.env` or a profile's `key`, or has a KEY, TOKEN, SECRET, PASS, PWD,
+    PAT or CREDENTIALS part or APIKEY, PASSWORD or PASSWD anywhere in it (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`,
+    `MYSQL_PWD`, `PGPASSWORD`, `GITHUB_PAT`; not `PWD` or `OLDPWD`), nor one whose value is a URL with a password, nor `SSH_AUTH_SOCK`;
     `ORCH_TELEGRAM=off` and `ORCH_BALANCE=off`.
 - **Inside it** `orch run` refuses every lane but `local`, and so do `orch handoff new|offer|take` and `orch launch` of
-  another provider (exit 75, `PRIVATE_LEAD`). `orch status`, the session start and the status line say `… — private`;
-  the Claude, Codex and API-key blocks and their hook events are left out, and Telegram gets nothing. The private-path
-  guard holds for this session as for any other: work on those files with `orch run local --private`.
+  another provider (exit 75, `PRIVATE_LEAD`). Every `orch run local` gets all the checks of a `--private` run (LM Link
+  off, the server `lms` manages, the managed settings refusal), with or without `--private`; only `--private` keeps the
+  answer out of the session. `orch status`, the session start and the status line say `… — private`; the Claude, Codex
+  and API-key blocks and their hook events are left out, Telegram gets nothing, and the session's tokens count as
+  local, at $0 (frozen in its own counter file, so a fold of other sessions' counters from inside it keeps theirs). The
+  private-path guard holds for this session as for any other: work on those files with `orch run local --private`.
+- **Its conversations** (transcripts, `history.jsonl`, file history) are plain files under `~/.lanewise/lead/`. Every
+  other guarded session treats that folder as a private path, list or not (the guard then starts on each guarded tool
+  call of every session); the private sessions themselves are not kept from it. Other programs of the account can read
+  it; delete a conversation under `local-<platform>/projects/`, or the whole folder.
+- **What the refusals are for**: they keep the model's own routing on this machine. The session is marked private by
+  its environment (`ORCH_LEAD`, `ORCH_LEAD_PRIVATE`), and a command the operator approves can change that (`env -u
+  ORCH_LEAD_PRIVATE … orch run claude …`) or call a program by a path the deny rules do not name: the deny rules are a
+  second layer, not a wall. Approve no such command.
 - **Limits.** Not a sandbox, as for an agent run: a command the operator allows can open its own connection, and the
-  session's tools read what the account can. Claude Code features that need Anthropic's servers (web search, remote
-  control, cloud sessions) do not work. An LM Studio instance unloaded during the session is loaded again by LM Studio
-  itself, maybe with less context: keep it loaded.
+  session's tools read what the account can (Bash can write where Edit and Write are denied). Claude Code features that
+  need Anthropic's servers (web search, remote control, cloud sessions) do not work.
 - **Verified** with the self-test's fake servers and a fake `claude` only: the refusals, the environment, the arguments
-  and settings file, loading and unloading. **Needs a live check** on a real server and Claude Code: that the session
-  starts without first-run questions in its new config folder; loads the plugin, its hooks and the status line from
-  `--plugin-dir` and `--settings`; takes `--append-system-prompt-file` interactively; offers no `orch-*` subagent
-  (`Agent(lanewise:orch-…)` deny rules); and opens no connection but loopback (`netstat -ano` / `ss -tnp`, or a
-  firewall log).
+  and settings file, loading and unloading, the guard of the lead's folder, the token accounting. **Needs a live check**
+  on a real server and Claude Code: that the session starts without first-run questions in its new config folder; loads
+  the plugin, its hooks and the status line from `--plugin-dir` and `--settings`; takes `--append-system-prompt-file`
+  interactively; offers no `orch-*` subagent (which of the `Agent(lanewise:orch-…)` and `Agent(orch-…)` rules matches);
+  refuses `orch run claude …` and `Edit` of a file in `~/.lanewise/lead/` by its deny rules (the `Bash(…:*)` and
+  `//`-path forms, on Windows too); and opens no connection but loopback (`netstat -ano` / `ss -tnp`, or a firewall
+  log).
 
 ## Private paths
 

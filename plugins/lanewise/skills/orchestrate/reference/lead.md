@@ -87,8 +87,12 @@ local` (A local lead). Orchestrating there:
 - `orch status` starts with `Lead: Local@<profile> · <model> (orch launch) — private`.
 - **Only the local lane**: `orch run local` (single requests and agent runs). `orch run` of any other provider,
   `orch handoff new|offer|take` and `orch launch` of another provider answer `PRIVATE_LEAD` (exit 75). There is no
-  fallback: do the work here, or tell the operator what it needs.
-- No orch-* subagents (denied). A built-in subagent runs on the same local model: use one only to isolate context.
+  fallback: do the work here, or tell the operator what it needs. Every `orch run local` here gets the checks of a
+  `--private` run; `--private` still keeps its answer out of the session.
+- These refusals keep your own routing on this machine; they are not a wall against a command the operator approves
+  (the private mark is the session's environment). Never suggest a command that unsets it or calls another lane's CLI.
+- The orch-* subagents are denied (they would run on the local model anyway). A built-in subagent runs on the same
+  local model: use one only to isolate context.
 - The Claude, Codex and API-key blocks and events are left out; there is no cross-review by another family.
 - Private paths stay guarded for you as in any session: work on them with `orch run local --private`.
 - Keep steps small: the context is `lead_ctx`, and Claude Code compacts the conversation at it.

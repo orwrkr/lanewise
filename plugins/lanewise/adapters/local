@@ -63,9 +63,19 @@ CLAUDE_PROMPT_TOKENS = {"bare": 2000, "full": 14000}
 # needs room for the conversation itself beyond them and one answer
 LEAD_PLUGIN_TOKENS = 1500
 LEAD_ROOM_TOKENS = 16384
-# what a private session must not use: tools that reach the network, and the plugin's Claude subagents
-KEY_PART = re.compile(r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)", re.I)  # not ..._TOKENS
+# the variables a private session does not get: a name with such a part (not ..._TOKENS, nor the shell's PWD and
+# OLDPWD), a name with APIKEY, PASSWORD or PASSWD anywhere in it (PGPASSWORD), the SSH agent's socket, and a value that
+# is a URL with a password in it
+KEY_PART = re.compile(r"(?:^|_)(?:KEY|TOKEN|SECRET|PASS|PWD|PAT|CREDENTIALS?)(?:_|$)|APIKEY|PASSWORD|PASSWD", re.I)
+KEY_KEEP = ("PWD", "OLDPWD", "ANTHROPIC_AUTH_TOKEN")
+KEY_VARS = ("SSH_AUTH_SOCK",)
+URL_PASSWORD = re.compile(r"[a-z][a-z0-9+.-]*://[^/@\s:]*:[^/@\s]*@", re.I)
+# what a private session must not use: tools that reach the network; the plugin's Claude subagents, by their scoped and
+# their bare names (they would run on the local model anyway); and, as a second layer behind orch's own refusals, the
+# commands that start another lane, a manual task or another lead
 LEAD_DENY_TOOLS = ("WebFetch", "WebSearch")
+LEAD_DENY_COMMANDS = ("orch run claude", "orch run claude-sdk", "orch run codex", "orch run deepseek", "orch handoff",
+                      "orch launch deepseek", "codex", "claude")
 # Claude Code clamps a stream's idle timeout (CLAUDE_STREAM_IDLE_TIMEOUT_MS) to this range, in seconds
 TURN_TIMEOUT_RANGE = (300, 1800)
 MAX_RETRIES = 2                     # a failing request (a chat template's 500, say) is retried twice, not for minutes
@@ -450,13 +460,21 @@ def check_not_cut(result, max_output):
             tokens, " + %d for the answer" % max_output if result["counts_output"] else "", result["ctx"]))
 
 
+def private_checks(private):
+    """Whether this run gets every check of a private run: a --private run, a lead, and any run started from a private
+    session (orch launch local), whose content is as private whether or not --private was given."""
+    return bool(private or launching or os.environ.get("ORCH_PRIVATE_CHECKS") == "1" or
+                (os.environ.get("ORCH_LEAD") and os.environ.get("ORCH_LEAD_PRIVATE") == "1"))
+
+
 def checked_model(server, model_id, private):
     """The installed model, once it is known that it may run here: LM Link off for a private run, no cloud model."""
     spec = "%s:%s" % (server.name, model_id)
+    private = private_checks(private)
     if server.name == "lmstudio":
         if private and not server.managed():
-            raise S.Refused("a private run on LM Studio needs the server that `lms` manages, and %s is not it: ask the "
-                            "operator" % server.url)
+            raise S.Refused("a private run (and any run from a private session) on LM Studio needs the server that "
+                            "`lms` manages, and %s is not it: ask the operator" % server.url)
         state = server.link_state()
         say("LM Link: %s" % state)
         if private and state != "off":
@@ -692,8 +710,9 @@ def check_managed(private):
     where = "; ".join("%s (%s)" % (source, ", ".join(keys)) for source, keys in found)
     what = ("Claude Code's managed settings, which outrank what this run sets, may send requests off this machine: %s"
             % where)
-    if private:
-        raise S.Unavailable(what + ". A private agent run does not start: ask the operator")
+    if private_checks(private):
+        raise S.Unavailable(what + ". A private agent run (and any from a private session) does not start: ask the "
+                                   "operator")
     say("warning: " + what)
 
 
@@ -753,12 +772,13 @@ def check_messages(server):
                             "newer" % (".".join(map(str, version)), server.url, ".".join(map(str, OLLAMA_MESSAGES[:2]))))
 
 
-def ready_ollama(server, model, ctx, reserve, left, field="agent_ctx"):
+def ready_ollama(server, model, ctx, reserve, left, field="agent_ctx", check_only=False):
     """Load the model so that requests to the Anthropic-compatible endpoint get at least `ctx` tokens of context, else
     refuse. Such a request names no context, so it gets the server's default (or the Modelfile's num_ctx): load with no
     options and see what that is. A model someone else loaded is never reloaded: it is used if its context is enough.
-    `field`: the profile setting `ctx` comes from, for the messages. → (model to ask for, context, whether this run
-    loaded it, load time)."""
+    `field`: the profile setting `ctx` comes from, for the messages. `check_only`: every check but the load; the
+    server's default context shows only in a load, so it is said to be left to the launch. → (model to ask for,
+    context, whether this run loaded it, load time)."""
     spec = "ollama:%s" % model["id"]
     check_messages(server)
     check_max_ctx(server, model, ctx, field)
@@ -786,6 +806,12 @@ def ready_ollama(server, model, ctx, reserve, left, field="agent_ctx"):
     # the context the load may get: `ctx`, a larger Modelfile num_ctx, the default of a server this run started
     covered = max(ctx, model.get("num_ctx") or 0, (server.context_length or 0) if server.started else 0)
     check_model_memory(server, model, covered, reserve)
+    if check_only:
+        if (model.get("num_ctx") or 0) < ctx:
+            say("not checked without a load: whether the Ollama server at %s gives %s a context of at least %s=%d (its "
+                "OLLAMA_CONTEXT_LENGTH); the launch itself checks it before the session starts" % (
+                    server.url, spec, field, ctx))
+        return model["id"], ctx, False, None
     try:
         server.load_default(model["id"], "10m" if ours else None, left())
         loaded = server.loaded() or {}
@@ -814,15 +840,17 @@ def ready_ollama(server, model, ctx, reserve, left, field="agent_ctx"):
     return model["id"], got, ours, None
 
 
-def ready_lmstudio(server, model, ctx, reserve, left, field="agent_ctx"):
-    """A loaded instance with at least `ctx` tokens of context: one that is there, else one this run loads. → (instance
-    to ask for, context, whether this run loaded it, load time)."""
+def ready_lmstudio(server, model, ctx, reserve, left, field="agent_ctx", check_only=False):
+    """A loaded instance with at least `ctx` tokens of context: one that is there, else one this run loads (with
+    `check_only`, every check but the load). → (instance to ask for, context, whether this run loaded it, load time)."""
     check_messages(server)
     if model["loaded"] and model["loaded_ctx"] >= ctx:
         say("lmstudio:%s is already loaded with a context of %d" % (model["id"], model["loaded_ctx"]))
         return model["instance"], model["loaded_ctx"], False, None
     check_max_ctx(server, model, ctx, field)
     check_model_memory(server, model, ctx, reserve)
+    if check_only:
+        return model["id"], ctx, False, None
     return load_instance(server, model, ctx, {"left": left}, short=S.Unavailable)
 
 
@@ -1083,57 +1111,146 @@ def lead_model():
     return resolve_model(wanted)
 
 
-def lead_config_dir():
+def lead_folder():
+    """Everything of the local lead in the personal folder: its Claude Code config folder (`local-<platform>`) and the
+    launches' settings and rules (`launch/<project>`). The session's Edit and Write tools are denied all of it, and the
+    private-path guard keeps it from every other session."""
+    return orch_home() / "lead"
+
+
+def lead_config_dir(create):
     """The session's own Claude Code folder: its conversations, its trust answers; no login, plugin or setting of the
-    operator's. A new one is marked as set up, so the session does not start with the first-run questions."""
-    folder = orch_home() / "lead" / ("local-" + sys.platform)
-    folder.mkdir(parents=True, exist_ok=True)
-    state = folder / ".claude.json"
-    if not state.exists():
-        state.write_bytes(json.dumps({"hasCompletedOnboarding": True}).encode("utf-8"))
+    operator's. A new one is marked as set up, so the session does not start with the first-run questions. `create`:
+    False for a check that writes nothing."""
+    folder = lead_folder() / ("local-" + sys.platform)
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
+        state = folder / ".claude.json"
+        if not state.exists():
+            write_atomic(state, json.dumps({"hasCompletedOnboarding": True}).encode("utf-8"))
     return folder
 
 
-def lead_settings(folder):
-    """The session's --settings file: no web tools, none of the plugin's Claude subagents, the project's own deny rules
-    (--setting-sources user skips the project's settings) and orch's status line."""
+def write_atomic(path, data):
+    """Write bytes through a temporary file and a rename: a session that starts meanwhile reads the old file or the
+    new one, never half of one (two launches in one project write the same files)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
+    try:
+        tmp.write_bytes(data)
+        os.replace(str(tmp), str(path))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def rule_path(path):
+    """A path in Claude Code's permission rules: `//` and the absolute path, a Windows one in the POSIX form Claude Code
+    matches against (`C:\\path\\to\\x` → `//c/path/to/x`)."""
+    text = Path(path).as_posix()
+    if re.match(r"^[A-Za-z]:/", text):
+        text = "/" + text[0].lower() + text[2:]
+    return "/" + text if text.startswith("/") else text
+
+
+def lead_deny():
+    """The session's deny rules: no web tools; none of the plugin's Claude subagents, by their scoped and bare names
+    (they would run on the local model anyway); no command that starts another lane, a manual task or another lead (a
+    second layer: orch refuses them itself); no Edit or Write in the lead's folder (its settings, rules and config
+    folder); and every deny rule of the project's own (--setting-sources user skips the project's settings)."""
     deny = list(LEAD_DENY_TOOLS)
-    deny += ["Agent(%s:%s)" % (plugin_name(), p.stem) for p in sorted((plugin_root() / "agents").glob("orch-*.md"))]
-    deny += H.settings_deny(say)
-    orch = plugin_root() / "bin" / "orch"
-    data = {"permissions": {"deny": list(dict.fromkeys(deny))},
-            "statusLine": {"type": "command",
-                           "command": '"%s" "%s" statusline' % (Path(sys.executable).as_posix(), orch.as_posix())}}
-    folder.mkdir(parents=True, exist_ok=True)
+    for p in sorted((plugin_root() / "agents").glob("orch-*.md")):
+        deny += ["Agent(%s:%s)" % (plugin_name(), p.stem), "Agent(%s)" % p.stem]
+    deny += ["Bash(%s:*)" % c for c in LEAD_DENY_COMMANDS]
+    folders = [lead_folder()]
+    try:
+        folders.append(lead_folder().resolve())
+    except (OSError, RuntimeError):
+        pass
+    for folder in dict.fromkeys(rule_path(f) for f in folders):
+        deny += ["Edit(%s/**)" % folder, "Write(%s/**)" % folder]
+    deny += H.settings_deny(say, kinds=None)
+    return list(dict.fromkeys(deny))
+
+
+def lead_settings(folder, write):
+    """The session's --settings file (`lead_deny`, orch's status line), in the launch's folder. `write`: False for a
+    check that writes nothing (the path is still given)."""
     path = folder / "settings.json"
-    path.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
+    if write:
+        orch = plugin_root() / "bin" / "orch"
+        data = {"permissions": {"deny": lead_deny()},
+                "statusLine": {"type": "command",
+                               "command": '"%s" "%s" statusline' % (Path(sys.executable).as_posix(), orch.as_posix())}}
+        write_atomic(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
+    return path
+
+
+def lead_rules(folder, write):
+    """The project rules (CLAUDE.md and AGENTS.md, which user settings do not load) for --append-system-prompt-file:
+    orch assembles them into a temporary file (ORCH_CONTEXT_FILE), and a launch keeps a copy in its folder. → the path
+    to give, or None without rules."""
+    source = os.environ.get("ORCH_CONTEXT_FILE")
+    path = folder / "rules.md"
+    if not (source and Path(source).is_file()):
+        if write:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        return None
+    if write:
+        write_atomic(path, Path(source).read_bytes())
     return path
 
 
 def lead_ready(server, model, ctx, reserve, check_only):
-    """(model id to ask for, its context, what --launch-release unloads or None). `check_only`: the checks that need
-    no load (a dry run, or the check before a window opens: the window's own launch loads it)."""
-    name = server.name
-    if check_only:
-        check_messages(server)
-        if not (model["loaded"] and model["loaded_ctx"] >= ctx):
-            check_max_ctx(server, model, ctx, "lead_ctx")
-            check_model_memory(server, model, ctx, reserve)
-        return (model["instance"] if name == "lmstudio" and model["loaded"] and model["loaded_ctx"] >= ctx
-                else model["id"]), ctx, None
-    ready = ready_ollama if name == "ollama" else ready_lmstudio
-    request_model, loaded_ctx, ours, _ = ready(server, model, ctx, reserve, time_left(), "lead_ctx")
+    """(model id to ask for, its context, what --launch-release unloads or None). `check_only`: every check but the
+    load (a dry run, or the check before a window opens: the window's own launch loads it)."""
+    ready = ready_ollama if server.name == "ollama" else ready_lmstudio
+    request_model, loaded_ctx, ours, _ = ready(server, model, ctx, reserve, time_left(), "lead_ctx", check_only)
     if not ours:
         return request_model, loaded_ctx, None
-    if name == "lmstudio":
-        forget_loaded(request_model)        # the session holds it: --launch-release unloads it, not the next local run
-    return request_model, loaded_ctx, {"backend": name, "url": server.url, "model": model["id"],
+    return request_model, loaded_ctx, {"backend": server.name, "url": server.url, "model": model["id"],
                                        "instance": request_model, "context": loaded_ctx}
+
+
+def release_loaded(mark, why):
+    """Unload what a launch loaded ({backend, url, model, instance, context}) if it is still as the launch left it: the
+    same LM Studio instance with the same context, or the Ollama model loaded with the same context. → False when the
+    server was busy, else True. Another lead on the same model is not seen (orch guide local)."""
+    if mark.get("backend") == "lmstudio":
+        done = unload_noted(mark, why)
+        if done:
+            forget_loaded(mark.get("instance"))
+        return done
+    server = S.backend("ollama", mark["url"])
+    try:
+        now = server.loaded()
+    except (S.Refused, S.Down):
+        return True                         # it went with its server
+    except (S.TimedOut, S.ServerError):
+        return False
+    got = None if now is None else now.get(mark["model"])
+    if got is None:
+        say("%s is %s: nothing is unloaded" % (mark["model"], "no longer loaded" if now is not None else
+                                                "not reported as loaded or not (Ollama's /api/ps)"))
+        return True
+    if got != mark.get("context"):
+        say("%s is loaded with a context of %d now, not as %s: it is left loaded" % (mark["model"], got, why))
+        return True
+    say("unloading %s, which %s" % (mark["model"], why))
+    unload(server, mark["model"])
+    return True
 
 
 def launch_env():
     """`orch launch local`: make the server and the model ready, then print the session's environment changes and
-    Claude Code arguments as JSON. The server must be up already: it would have to outlive this command."""
+    Claude Code arguments as JSON. The server must be up already: it would have to outlive this command. Nothing is
+    written before every check has passed, and nothing at all by a check (a dry run, the check before a window)."""
     check_only = os.environ.get("ORCH_LAUNCH_CHECK_ONLY") == "1"
     name, model_id = lead_model()
     spec = "%s:%s" % (name, model_id)
@@ -1151,6 +1268,7 @@ def launch_env():
     if not H.find_claude():
         raise S.Failed("claude CLI not found: the lead is an interactive Claude Code (or set ORCH_CLAUDE_BIN)")
     check_managed(True)
+    folder = Path(os.environ.get("ORCH_LEAD_DIR") or lead_folder() / "launch" / "default")
     with run_lock():                    # not while a local run loads or unloads
         sweep_left_loaded()
         server = S.backend(name, server_url(name))
@@ -1167,30 +1285,39 @@ def launch_env():
         if model["caps"] is not None and "tools" not in model["caps"]:
             say("warning: %s does not report tool use, which a lead needs on almost every turn" % spec)
         request_model, loaded_ctx, release = lead_ready(server, model, ctx, reserve, check_only)
-    say("lead: %s with a context of %d%s" % (spec, loaded_ctx, " (checked, not loaded)" if check_only else ""))
-    config_dir = lead_config_dir()
-    env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir)
-    env.update({"ORCH_TELEGRAM": "off", "ORCH_BALANCE": "off"})        # the plugin's own requests
-    for var in [k for k in env if KEY_PART.search(k) and k != "ANTHROPIC_AUTH_TOKEN"]:
-        del env[var]                    # no credential of any cloud: the session's tools could read it
-    args = ["--model", request_model, "--strict-mcp-config", "--setting-sources", "user",
-            "--plugin-dir", str(plugin_root()),
-            "--settings", str(lead_settings(Path(os.environ.get("ORCH_LEAD_DIR") or config_dir)))]
-    rules = os.environ.get("ORCH_CONTEXT_FILE")
-    if rules and Path(rules).is_file():         # the project's CLAUDE.md and AGENTS.md: user settings load neither
-        args += ["--append-system-prompt-file", rules]
-    out = {"set": {k: v for k, v in env.items() if os.environ.get(k) != v},
-           "unset": sorted(k for k in os.environ if k not in env),
-           "args": args, "model": spec, "fast_model": spec, "endpoint": server.url, "context": loaded_ctx,
-           "private": True}
-    if release:
-        out["release"] = release
+        try:                            # what the launch loaded is released, or stays noted, if anything below fails
+            say("lead: %s with a context of %d%s" % (spec, loaded_ctx, " (checked, not loaded)" if check_only else ""))
+            config_dir = lead_config_dir(not check_only)
+            env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir)
+            env.update({"ORCH_TELEGRAM": "off", "ORCH_BALANCE": "off"})        # the plugin's own requests
+            for var in [k for k in env if k not in KEY_KEEP and (KEY_PART.search(k) or k in KEY_VARS or
+                                                                 URL_PASSWORD.search(env[k]))]:
+                del env[var]            # no credential of any cloud: the session's tools could read it
+            args = ["--model", request_model, "--strict-mcp-config", "--setting-sources", "user",
+                    "--plugin-dir", str(plugin_root()), "--settings", str(lead_settings(folder, not check_only))]
+            rules = lead_rules(folder, not check_only)
+            if rules:
+                args += ["--append-system-prompt-file", str(rules)]
+            out = {"set": {k: v for k, v in env.items() if os.environ.get(k) != v},
+                   "unset": sorted(k for k in os.environ if k not in env),
+                   "args": args, "model": spec, "fast_model": spec, "endpoint": server.url, "context": loaded_ctx,
+                   "private": True}
+            if release:
+                out["release"] = release
+                if name == "lmstudio":  # the session holds it now: --launch-release unloads it, not the next local run
+                    forget_loaded(request_model)
+        except BaseException:
+            if release:
+                with Shielded():
+                    release_loaded(release, "this launch loaded and could not start its session with")
+            raise
     print(json.dumps(out))
     return 0
 
 
 def launch_release():
-    """After the session: unload the model its launch loaded (ORCH_LAUNCH_RELEASE), if it is still as it was left."""
+    """After the session, or when orch could not start it: unload the model its launch loaded (ORCH_LAUNCH_RELEASE), if
+    it is still as the launch left it."""
     try:
         mark = json.loads(os.environ.get("ORCH_LAUNCH_RELEASE") or "")
     except ValueError:
@@ -1198,12 +1325,12 @@ def launch_release():
     if not isinstance(mark, dict) or not isinstance(mark.get("url"), str) or not isinstance(mark.get("model"), str):
         say("nothing to unload: ORCH_LAUNCH_RELEASE is not a note of a launch")
         return 1
-    if mark.get("backend") == "lmstudio":
-        return 0 if unload_noted(mark, "this session's launch loaded") else 75
-    server = S.backend("ollama", mark["url"])
-    say("unloading %s, which this session's launch loaded" % mark["model"])
-    unload(server, mark["model"])
-    return 0
+    if release_loaded(mark, "this session's launch loaded"):
+        return 0
+    if mark.get("backend") == "lmstudio" and not left_file().exists() and isinstance(mark.get("instance"), str):
+        say("the server is busy: the next local run unloads %s" % mark["instance"])
+        remember_loaded(mark["url"], mark["model"], mark["instance"], mark.get("context"))
+    return 75
 
 
 # ───────── a single request ─────────

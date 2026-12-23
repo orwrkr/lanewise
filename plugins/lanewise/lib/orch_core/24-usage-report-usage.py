@@ -88,6 +88,7 @@ def parse_transcript(path):
     path = Path(path)
     msgs, agents = {}, {}
     info = {"session": path.stem, "title": None, "start": None, "end": None, "cost_usd": None}
+    local = local_transcript(path)          # a private session's (orch launch local): every model is local, at $0
 
     def scan(f, who):
         first_stamp = None
@@ -169,7 +170,7 @@ def parse_transcript(path):
         acc = daily.setdefault(day, {}).setdefault(str(model), {"in": 0, "cr": 0, "cw": 0, "out": 0, "cost": 0.0})
         for k in ("in", "cr", "cw", "out"):
             acc[k] += counts[k]
-        acc["cost"] = round(acc["cost"] + daily_message_cost(model, counts, ts), 6)
+        acc["cost"] = round(acc["cost"] + daily_message_cost(model, counts, ts, local), 6)
     info["daily"] = daily
     return info
 

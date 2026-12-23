@@ -5,7 +5,8 @@
 # glob that names a directory covers everything in it. The PreToolUse hook (`orch hook private-guard`) denies the tools
 # of Claude and its subagents that would read or change such a path; `orch run` and the manual lane refuse to start an
 # executor in a folder that holds one. Only `orch run local --private --input …` takes them. An unreadable or malformed
-# list means everything is denied: it is never read as "nothing is private".
+# list means everything is denied: it is never read as "nothing is private". One path is private without a list: the
+# local lead's folder (~/.lanewise/lead: the private sessions' conversations), for every guarded session but those.
 #
 # The guard stops a well-meaning Claude from reading private files by accident, and makes a deliberate workaround an
 # obvious, deliberate step. It is not a sandbox: Bash is judged on the text of the command alone, best effort.
@@ -77,6 +78,27 @@ class PrivateRule(object):
             else:
                 return True
         return False
+
+
+class PrivateBuiltinRule(PrivateRule):
+    """The local lead's folder, private in every guarded session but a private one (orch launch local): it holds those
+    sessions' conversations, file history and settings."""
+    __slots__ = ()
+
+    def label(self):
+        return "built in: the local lead's folder %s, its private sessions' conversations" % self.directory
+
+
+def private_builtin_rules():
+    """[the local lead's folder] once it exists, outside a private session; else []. A personal folder that cannot be
+    searched is the list's error to report (private_read), which denies the guarded tools anyway."""
+    folder = ORCH_HOME / "lead"
+    try:
+        if private_lead() or not folder.is_dir():
+            return []
+    except OSError:
+        return []
+    return [PrivateBuiltinRule(str(folder), private_norm_glob("**"))]
 
 
 def private_is_drive_key(key):
@@ -1441,6 +1463,7 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
 def private_guard_decision(raw):
     """The reason to deny this PreToolUse call, or None to allow it. Raises on an internal error (the caller denies)."""
     rules, err = private_rules()
+    rules = rules + private_builtin_rules()
     if err is None and not rules:
         return None
     try:
@@ -1491,7 +1514,7 @@ def private_guard_main():
             present = private_list_present()
         except OSError:
             present = True              # not "no list": private_read says what is wrong, and the guarded tools are denied
-        if not present:
+        if not present and not private_builtin_rules():
             return 0
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         reason = private_guard_decision(raw)

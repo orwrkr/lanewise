@@ -177,7 +177,8 @@ def lead_block():
     if private_lead():
         block = status_block("Lead: %s · %s (orch launch) — private" % (
             scope_name(lead), display_name(os.environ.get("ORCH_LEAD_MODEL")) or "?"))
-        status_row(block, "you are", "a model on this machine (%s), not Claude; no orch-* subagents"
+        status_row(block, "you are", "a model on this machine (%s), not Claude; the orch-* subagents are denied "
+                                     "(they would run on the local model anyway)"
                    % (os.environ.get("ANTHROPIC_BASE_URL") or "?"))
         status_row(block, "private", "nothing of this session leaves the machine: only orch run local; no other lane, "
                                      "manual task, web tool, MCP server or Telegram")
@@ -326,6 +327,7 @@ def start_lead(a):
     """Start an interactive Claude Code session whose every model request goes to another provider (the lead)."""
     import shutil
     import subprocess
+    import tempfile
     if os.environ.get("ORCH_WORKER"):
         raise SystemExit("orch: you are an executor (ORCH_WORKER=%s) — an executor does not start lead sessions"
                          % os.environ["ORCH_WORKER"])
@@ -392,126 +394,136 @@ def start_lead(a):
             env[name] = stored[name]
     env.update(profile_env(prof, directives))
     env.update(secret_env)
-    env.update({"ORCH_MODEL": model or "", "ORCH_PROFILE": prof.name if prof.explicit else "", "ORCH_HOME": str(ORCH_HOME)})
-    if private:
-        env.update(private_lead_files(cwd))
-        # a dry run, or the check before a window, loads nothing: the window's own launch does
-        env.update({"ORCH_LAUNCH_CHECK_ONLY": "1" if a.dry_run or a.window else "", "ORCH_TIMEOUT": "600"})
+    env.update({"ORCH_MODEL": model or "", "ORCH_PROFILE": prof.name if prof.explicit else "",
+                "ORCH_HOME": str(ORCH_HOME)})
+    tmp = tempfile.mkdtemp(prefix="orch-lead-") if private else None
     try:
+        if private:
+            env.update(private_lead_files(cwd, tmp))
+            # a dry run, or the check before a window, loads and writes nothing: the window's own launch does
+            env.update({"ORCH_LAUNCH_CHECK_ONLY": "1" if a.dry_run or a.window else "", "ORCH_TIMEOUT": "600"})
         r = subprocess.run(adapter_command(adapter, head) + ["--launch-env"], env=env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=660 if private else 60)
         spec = json.loads(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired) as ex:
         raise SystemExit("orch: %s --launch-env failed: %s" % (adapter, ex))
-    if not isinstance(spec, dict) or not isinstance(spec.get("set"), dict):
-        print(redacted((r.stdout + r.stderr).decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed]))
-        return r.returncode or 1
-    said = redacted(r.stderr.decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed])
-    if said:                                     # what the adapter checked and loaded
-        print(said)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    # the model a launch loaded for the session: released after the session, and also when the session never starts
+    release = spec.get("release") if private and isinstance(spec, dict) and isinstance(spec.get("release"), dict) \
+        else None
+    try:
+        if not isinstance(spec, dict) or not isinstance(spec.get("set"), dict):
+            print(redacted((r.stdout + r.stderr).decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed]))
+            return r.returncode or 1
+        said = redacted(r.stderr.decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed])
+        if said:                                     # what the adapter checked and loaded
+            print(said)
 
-    unset = set(spec.get("unset") or [])
-    # a terminal that is itself a detected lead must not mark the launched session as detected
-    lead = {k: v for k, v in os.environ.items() if k not in unset and k not in ("ORCH_LEAD_VIA", "ORCH_LEAD_KEY")}
-    lead.update({k: str(v) for k, v in spec["set"].items()})
-    # a key is named, not printed: orch fills it from the environment it gave the adapter
-    named = spec.get("secrets") or {}
-    if not isinstance(named, dict):
-        raise SystemExit("orch: %s --launch-env: secrets must be an object" % adapter)
-    filled = {}
-    for var, name in named.items():
-        if not isinstance(var, str) or not isinstance(name, str) or not VAR_RE.fullmatch(var):
-            raise SystemExit("orch: %s --launch-env: bad secrets entry %r: %r" % (adapter, var, name))
-        if not env.get(name):
-            raise SystemExit("orch: %s --launch-env names %s for %s, but it is not set" % (adapter, name, var))
-        filled[var] = str(env[name])
-    lead.update(filled)
-    if choices:
-        lead["ORCH_PROFILES"] = ",".join(choices)
-    lead.pop("ORCH_LEAD_PRIVATE", None)
-    if private:                                  # no key of any provider either: the session's tools could read it
-        keys = (set(load_secrets(cwd)) | profile_key_vars() | set(WORKER_LEAK_VARS)) - set(spec["set"]) - set(filled)
-        unset |= {k for k in keys if k in lead}
-        lead = {k: v for k, v in lead.items() if k not in keys}
-        lead["ORCH_LEAD_PRIVATE"] = "1"
-    lead.update({"ORCH_LEAD": prof.label, "ORCH_LEAD_MODEL": str(spec.get("model") or model or ""),
-                 "ORCH_LEAD_ENV": ",".join(sorted(set(spec["set"]) | set(filled)))})
-    cmd = exe_command(claude) + [str(x) for x in spec.get("args") or []] + list(a.claude_args or [])
-    session = "the new window's session" if a.window else "this session"
-    if private:
-        print("Lead: %s · %s — a private session: every model request of %s goes to %s, on this machine"
-              % (scope_name(prof.label), lead["ORCH_LEAD_MODEL"], session, spec.get("endpoint") or provider))
-        print("Claude: none — no Claude or cloud model and no orch-* subagents; orch run takes the local lane only, "
-              "orch handoff hands out nothing")
-        print("Off for %s: web tools, MCP servers, Telegram, balance checks, Claude Code's own traffic (a closed proxy "
-              "for all but loopback) and every key variable" % session)
-    else:
-        try:
-            claude_off = resolve_profile("claude", cwd, choices=selected).name == "off"
-        except ProfileError as ex:
-            raise SystemExit("orch: PROFILE_ERROR claude — %s" % ex)
-        print("Lead: %s · %s (background calls: %s) — every model request of %s goes to %s"
-              % (scope_name(prof.label), display_name(lead["ORCH_LEAD_MODEL"]),
-                 display_name(spec.get("fast_model")) or "?", session, display_name(spec.get("endpoint") or provider)))
-        print("Claude: %s" % ("off — no Claude model is used in %s" % session if claude_off else
-                              "only as an executor (orch run claude, on your Claude login)"))
-    for n in notes:
-        print("profile %s: %s" % (scope_name(prof.label), n))
-    if unset:
-        print("Dropped for %s: %s" % (session, ", ".join(sorted(unset))))
-    args = window_launch_args(a)
-    window = window_command(args, cwd) if a.window else None
-    if a.dry_run:
-        if a.window:
-            print("Window: %s" % (" ".join(window[0]) if window else "none — no terminal to open here"))
-        print("Command: %s" % " ".join(cmd))
-        for name in sorted(n for n in lead if os.environ.get(n) != lead[n]):
-            print("  %s=%s" % (name, masked(name, lead[name])))
-        return 0
-    sys.stdout.flush()
-    if a.window and not window:                     # POSIX only: Windows always has a console to open
-        import shlex
-        raise SystemExit("orch: no terminal to open here (set ORCH_TERMINAL, e.g. 'x-terminal-emulator -e'). In a "
-                         "terminal outside any Claude Code session: cd %s && orch %s" % (
-                             shlex.quote(str(cwd)), " ".join(shlex.quote(x) for x in args[2:4] + args[5:])))
-    if window:
-        missing = [] if window[2] else shell_only_keys(([str(prof.data["key"])] if secret_env else []) + secret_names)
-        if missing:
-            raise SystemExit("orch: %s is set in this shell only, and the new terminal does not inherit it: %s, "
-                             "or set ORCH_TERMINAL" % (", ".join(missing), key_line_hint(missing[0])))
-        return open_window(window, cwd, prof.label)
-    release = spec.get("release") if private and isinstance(spec.get("release"), dict) else None
-    if not IS_WINDOWS and not a.hold and not release:
-        os.execve(cmd[0], cmd, lead)                # the session replaces orch
-    proc = subprocess.Popen(cmd, env=lead)
-    while True:
-        try:
-            rc = proc.wait()
-            break
-        except KeyboardInterrupt:                   # Ctrl+C belongs to Claude Code, not to its launcher
-            continue
-    if release:                                     # the model the launch loaded for the session
-        try:
-            subprocess.run(adapter_command(adapter, head) + ["--launch-release"], stdin=subprocess.DEVNULL, timeout=60,
-                           env=dict(env, ORCH_LAUNCH_RELEASE=json.dumps(release)))
-        except (OSError, subprocess.TimeoutExpired) as ex:
-            print("orch: could not unload the session's model: %s" % ex)
-    return rc
+        unset = set(spec.get("unset") or [])
+        # a terminal that is itself a detected lead must not mark the launched session as detected
+        lead = {k: v for k, v in os.environ.items() if k not in unset and k not in ("ORCH_LEAD_VIA", "ORCH_LEAD_KEY")}
+        lead.update({k: str(v) for k, v in spec["set"].items()})
+        # a key is named, not printed: orch fills it from the environment it gave the adapter
+        named = spec.get("secrets") or {}
+        if not isinstance(named, dict):
+            raise SystemExit("orch: %s --launch-env: secrets must be an object" % adapter)
+        filled = {}
+        for var, name in named.items():
+            if not isinstance(var, str) or not isinstance(name, str) or not VAR_RE.fullmatch(var):
+                raise SystemExit("orch: %s --launch-env: bad secrets entry %r: %r" % (adapter, var, name))
+            if not env.get(name):
+                raise SystemExit("orch: %s --launch-env names %s for %s, but it is not set" % (adapter, name, var))
+            filled[var] = str(env[name])
+        lead.update(filled)
+        if choices:
+            lead["ORCH_PROFILES"] = ",".join(choices)
+        lead.pop("ORCH_LEAD_PRIVATE", None)
+        if private:                                  # no key of any provider either: the session's tools could read it
+            keys = (set(load_secrets(cwd)) | profile_key_vars() | set(WORKER_LEAK_VARS)) - set(spec["set"]) - \
+                set(filled)
+            unset |= {k for k in keys if k in lead}
+            lead = {k: v for k, v in lead.items() if k not in keys}
+            lead["ORCH_LEAD_PRIVATE"] = "1"
+        lead.update({"ORCH_LEAD": prof.label, "ORCH_LEAD_MODEL": str(spec.get("model") or model or ""),
+                     "ORCH_LEAD_ENV": ",".join(sorted(set(spec["set"]) | set(filled)))})
+        cmd = exe_command(claude) + [str(x) for x in spec.get("args") or []] + list(a.claude_args or [])
+        session = "the new window's session" if a.window else "this session"
+        if private:
+            print("Lead: %s · %s — a private session: every model request of %s goes to %s, on this machine"
+                  % (scope_name(prof.label), lead["ORCH_LEAD_MODEL"], session, spec.get("endpoint") or provider))
+            print("Claude: none — no Claude or cloud model; the orch-* subagents are denied (they would run on the "
+                  "local model anyway); orch run takes the local lane only, orch handoff hands out nothing")
+            print("Off for %s: web tools, MCP servers, Telegram, balance checks, Claude Code's own traffic (a closed "
+                  "proxy for all but loopback) and every key variable" % session)
+        else:
+            try:
+                claude_off = resolve_profile("claude", cwd, choices=selected).name == "off"
+            except ProfileError as ex:
+                raise SystemExit("orch: PROFILE_ERROR claude — %s" % ex)
+            print("Lead: %s · %s (background calls: %s) — every model request of %s goes to %s"
+                  % (scope_name(prof.label), display_name(lead["ORCH_LEAD_MODEL"]),
+                     display_name(spec.get("fast_model")) or "?", session,
+                     display_name(spec.get("endpoint") or provider)))
+            print("Claude: %s" % ("off — no Claude model is used in %s" % session if claude_off else
+                                  "only as an executor (orch run claude, on your Claude login)"))
+        for n in notes:
+            print("profile %s: %s" % (scope_name(prof.label), n))
+        if unset:
+            print("Dropped for %s: %s" % (session, ", ".join(sorted(unset))))
+        args = window_launch_args(a)
+        window = window_command(args, cwd) if a.window else None
+        if a.dry_run:
+            if a.window:
+                print("Window: %s" % (" ".join(window[0]) if window else "none — no terminal to open here"))
+            print("Command: %s" % " ".join(cmd))
+            for name in sorted(n for n in lead if os.environ.get(n) != lead[n]):
+                print("  %s=%s" % (name, masked(name, lead[name])))
+            return 0
+        sys.stdout.flush()
+        if a.window and not window:                     # POSIX only: Windows always has a console to open
+            import shlex
+            raise SystemExit("orch: no terminal to open here (set ORCH_TERMINAL, e.g. 'x-terminal-emulator -e'). In a "
+                             "terminal outside any Claude Code session: cd %s && orch %s" % (
+                                 shlex.quote(str(cwd)), " ".join(shlex.quote(x) for x in args[2:4] + args[5:])))
+        if window:
+            missing = [] if window[2] else shell_only_keys(([str(prof.data["key"])] if secret_env else []) +
+                                                           secret_names)
+            if missing:
+                raise SystemExit("orch: %s is set in this shell only, and the new terminal does not inherit it: %s, "
+                                 "or set ORCH_TERMINAL" % (", ".join(missing), key_line_hint(missing[0])))
+            return open_window(window, cwd, prof.label)
+        if not IS_WINDOWS and not a.hold and not release:
+            os.execve(cmd[0], cmd, lead)                # the session replaces orch
+        proc = subprocess.Popen(cmd, env=lead)
+        while True:
+            try:
+                rc = proc.wait()
+                break
+            except KeyboardInterrupt:                   # Ctrl+C belongs to Claude Code, not to its launcher
+                continue
+        return rc
+    finally:
+        if release:
+            try:
+                subprocess.run(adapter_command(adapter, head) + ["--launch-release"], stdin=subprocess.DEVNULL,
+                               timeout=60, env=dict(env, ORCH_LAUNCH_RELEASE=json.dumps(release)))
+            except (OSError, subprocess.TimeoutExpired) as ex:
+                print("orch: could not unload the session's model: %s" % ex)
 
 
-def private_lead_files(cwd):
-    """The files a private lead's launch writes in the project's state folder, as the adapter's environment: the
-    project rules (CLAUDE.md and AGENTS.md, which the session's user settings do not load) and the folder for its
-    settings file."""
-    folder = state_dir(create=True) / "lead"
-    folder.mkdir(parents=True, exist_ok=True)
-    rules = folder / "rules.md"
+def private_lead_files(cwd, tmp):
+    """A private lead's files, as the adapter's environment: the project rules (CLAUDE.md and AGENTS.md, which the
+    session's user settings do not load), assembled into the temporary folder `tmp`, and the launch's own folder in the
+    personal folder, out of the project and of the session's Edit and Write tools, where the adapter keeps them and its
+    settings file once every check has passed (a dry run or a refused launch writes nothing there)."""
+    import hashlib
+    rules = Path(tmp) / "rules.md"
     if not build_context(cwd, [], rules):
-        try:
-            rules.unlink()
-        except OSError:
-            pass
-    return {"ORCH_LEAD_DIR": str(folder), "ORCH_CWD": str(cwd), "ORCH_PLUGIN_ROOT": str(PLUGIN_ROOT),
-            "ORCH_CONTEXT_FILE": str(rules) if rules.is_file() else ""}
+        rules = None
+    key = hashlib.sha256(canon_path(cwd).encode("utf-8", "replace")).hexdigest()[:16]
+    return {"ORCH_LEAD_DIR": str(ORCH_HOME / "lead" / "launch" / key), "ORCH_CWD": str(cwd),
+            "ORCH_PLUGIN_ROOT": str(PLUGIN_ROOT), "ORCH_CONTEXT_FILE": str(rules) if rules else ""}
 
 

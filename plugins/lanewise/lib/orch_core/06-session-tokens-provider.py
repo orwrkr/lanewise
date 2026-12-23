@@ -23,8 +23,11 @@ IDS_IDLE_SECONDS = 600         # a file that has not grown for this long keeps n
 PARSE_BYTES_PER_RUN = 8 * 1024 * 1024
 
 
-def transcript_provider(model):
-    if private_lead():                 # every model of a private session (orch launch local) is on this machine
+def transcript_provider(model, local=False):
+    """The provider of a transcript's model. `local`: the session is a private one (orch launch local), whose every
+    model is on this machine whatever its name; that is the session's own fact (its counter file's frozen "provider",
+    or where its transcript lives), never this process's, which may fold any session's counters."""
+    if local:
         return "local"
     m = str(model or "").lower()
     return "deepseek" if m.startswith("deepseek") else "claude"
@@ -98,7 +101,16 @@ def trim_ids(state, keep):
     return True
 
 
-def parse_append(path, state, limit=None):
+def local_transcript(path):
+    """Is this a transcript of a private session (orch launch local)? Those live in the local lead's config folder."""
+    try:
+        Path(path).resolve().relative_to((ORCH_HOME / "lead").resolve())
+        return True
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
+def parse_append(path, state, limit=None, local=False):
     """Count assistant usage appended to a transcript file; state: {offset, ids, floor, in, out, cache, provider}. At
     most about `limit` bytes are read. Returns (changed, behind): the state changed (bytes consumed, the file was reset
     after shrinking, ids dropped), and the limit left bytes unread.
@@ -180,7 +192,7 @@ def parse_append(path, state, limit=None):
                 continue
             mid = msg.get("id") or ev.get("requestId") or ev.get("uuid")
             raw = transcript_counts(msg.get("usage") or {})
-            cost = daily_message_cost(model, raw, stamp)
+            cost = daily_message_cost(model, raw, stamp, local)
             inp, out, cache = raw["in"] + raw["cw"], raw["out"], raw["cr"]
             day = message_day(stamp)
             if mid:
@@ -201,7 +213,7 @@ def parse_append(path, state, limit=None):
             state["out"] = tok_int(state.get("out")) + out
             state["cache"] = tok_int(state.get("cache")) + cache
             if not state.get("provider"):
-                state["provider"] = transcript_provider(model)
+                state["provider"] = transcript_provider(model, local)
         state["offset"] = offset + len(data)
         changed = True
     idle = not behind and time.time() - st.st_mtime >= IDS_IDLE_SECONDS
@@ -394,6 +406,12 @@ def session_tokens(sid, transcript_path, native="claude", where=None):
         sub = files[0].with_suffix("") / "subagents"
         if sub.is_dir():
             files += sorted(sub.glob("agent-*.jsonl"))
+    # a private session's tokens are all local, frozen in its own file: the status line runs in the session itself, and
+    # whoever folds the file later (any session's hooks or reports) reads the session's fact, not its own
+    if entry.get("provider") != "local" and (private_lead() or (files and local_transcript(files[0]))):
+        entry["provider"] = "local"
+        changed = True
+    local = entry.get("provider") == "local"
     left, behind = PARSE_BYTES_PER_RUN, False
     for f in files:
         if left <= 0:
@@ -403,7 +421,7 @@ def session_tokens(sid, transcript_path, native="claude", where=None):
         if not isinstance(state, dict):
             state = entry["files"][str(f)] = {}
         start = tok_int(state.get("offset"))
-        file_changed, file_behind = parse_append(f, state, left)
+        file_changed, file_behind = parse_append(f, state, left, local)
         changed = changed or file_changed
         behind = behind or file_behind
         left -= max(tok_int(state.get("offset")) - start, 0)

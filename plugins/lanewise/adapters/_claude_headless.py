@@ -119,9 +119,10 @@ def tool_policy():
     return "Read,Grep,Glob,Bash" + web, allowed
 
 
-def settings_deny(say):
-    """The target project's permissions.deny Read/Bash rules. `--setting-sources user` skips the project's
-    settings, so orch forwards the deny rules the worker would otherwise lose."""
+def settings_deny(say, kinds=("Read", "Bash")):
+    """The target project's permissions.deny rules of these tools (every one with `kinds=None`: a local lead's).
+    `--setting-sources user` skips the project's settings, so orch forwards the deny rules the worker would otherwise
+    lose."""
     deny = []
     d = Path(os.environ.get("ORCH_CWD") or ".").resolve()
     for _ in range(8):
@@ -138,7 +139,7 @@ def settings_deny(say):
             rules = perms.get("deny") if isinstance(perms, dict) else None
             if isinstance(rules, list):
                 for rule in rules:
-                    if isinstance(rule, str) and rule.split("(", 1)[0] in ("Read", "Bash"):
+                    if isinstance(rule, str) and rule.strip() and (kinds is None or rule.split("(", 1)[0] in kinds):
                         deny.append(rule)
         if (d / ".git").exists() or any((d / name).exists() for name in STATE_DIR_NAMES):
             break

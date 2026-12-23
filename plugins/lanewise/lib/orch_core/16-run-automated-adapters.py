@@ -999,7 +999,10 @@ def cmd_run(a):
     timeout = parse_duration(a.timeout) if a.timeout else None
     extra["ORCH_TIMEOUT"] = str(timeout or "")
     if takes_inputs:
-        extra.update({"ORCH_INPUTS": json.dumps(inputs), "ORCH_PRIVATE": "1" if a.private else ""})
+        # a run from a private session (orch launch local) gets every check of a private one (LM Link off, the server
+        # `lms` manages, the managed settings refusal), --private or not; only --private keeps the answer from it
+        extra.update({"ORCH_INPUTS": json.dumps(inputs), "ORCH_PRIVATE": "1" if a.private else "",
+                      "ORCH_PRIVATE_CHECKS": "1" if a.private or private_lead() else ""})
     env = worker_env(extra, secrets=secret_names, where=cwd)
     # own process group (POSIX) / kill-on-close job (Windows, started suspended until it is in the job):
     # on timeout or stop the whole tree goes, not just the adapter

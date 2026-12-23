@@ -144,7 +144,7 @@ def ledger_counts(u):
             "cw": writes, "out": tok_int(u.get("output_tokens"))}
 
 
-def daily_message_cost(model, counts, stamp=None):
+def daily_message_cost(model, counts, stamp=None, local=False):
     """USD of one transcript message at its model's price at its own time (cache writes at the model's cache-write
     rate, else at the input rate), or 0. Priced per message, so a session's day is priced at the times it ran, not at
     one time for the whole day."""
@@ -153,7 +153,7 @@ def daily_message_cost(model, counts, stamp=None):
              "cache_write_tokens": tok_int(counts.get("cw"))}
     t = parse_iso(str(stamp).replace("Z", "+00:00")) if isinstance(stamp, str) and stamp else None
     try:
-        return usage_cost(usage, transcript_provider(model), str(model), when=t or now())
+        return usage_cost(usage, transcript_provider(model, local), str(model), when=t or now())
     except Exception:
         return 0.0
 
@@ -390,11 +390,12 @@ def daily_merge_session(store, sid, project, daily, source, paid_via=None):
             for model, counts in models.items():
                 if not isinstance(counts, dict):
                     continue
-                provider = transcript_provider(model)
+                # a private session's account is the local lead's (local@<profile>): all its models are local
+                provider = transcript_provider(model, account.partition("@")[0] == "local")
                 bill = paid_via if paid_via in ("api", "subscription") else slab.get("paid_via")
                 bill = bill or ("subscription" if account == "claude" else "api")
                 if account != "claude":
-                    bill = "api"
+                    bill = "local" if provider == "local" else "api"     # a model on this machine: paid by no one
                 key = "|".join((provider, str(model), account, bill))
                 leaf = days.setdefault(day, {}).setdefault(key, {})
                 for k in ("in", "cr", "cw", "out"):
@@ -414,9 +415,10 @@ def daily_merge_session(store, sid, project, daily, source, paid_via=None):
     return changed
 
 
-def daily_by_account(daily, accounts):
+def daily_by_account(daily, accounts, local=False):
     """{day: {model: counts}} → {day: {account: {model: counts}}}, each model under the account of its provider
-    (`accounts` is {provider: label}; a provider without one keeps its own name)."""
+    (`accounts` is {provider: label}; a provider without one keeps its own name). `local`: a private session's counts
+    (orch launch local), all of them local."""
     out = {}
     for day, models in (daily or {}).items():
         if not isinstance(day, str) or not isinstance(models, dict):
@@ -424,7 +426,7 @@ def daily_by_account(daily, accounts):
         for model, counts in models.items():
             if not isinstance(counts, dict):
                 continue
-            prov = transcript_provider(model)
+            prov = transcript_provider(model, local)
             acct = str(accounts.get(prov) or prov).lower()
             out.setdefault(day, {}).setdefault(acct, {})[str(model)] = counts
     return out
@@ -440,9 +442,10 @@ def session_accounts(sid, where=None):
     if isinstance(entry, dict) and isinstance(entry.get("accounts"), dict):
         out = {str(k): str(v).lower() for k, v in entry["accounts"].items() if v}
     out.setdefault("claude", native_account(where))
-    lead = lead_provider_label("deepseek")
-    if lead:
-        out.setdefault("deepseek", lead)
+    for prov in ("deepseek", "local"):
+        lead = lead_provider_label(prov)
+        if lead:
+            out.setdefault(prov, lead)
     return out
 
 
@@ -454,7 +457,9 @@ def daily_session_end(sid, project, daily, where=None):
     try:
         session_paid_via_note(sid, where or project)
         entry = read_session_entry(session_tokens_path(sid), strict=True)
-        payload = daily_by_account(daily, session_accounts(sid, where or project))
+        # the hook of the session that ended: its own process, so private_lead() is this session's own fact
+        local = entry.get("provider") == "local" or private_lead()
+        payload = daily_by_account(daily, session_accounts(sid, where or project), local)
         return daily_update(lambda store: daily_merge_session(store, sid, project, payload, "end",
                                                                entry.get("paid_via")))[1]
     except Exception:
@@ -475,7 +480,7 @@ def daily_session_source(entry, fallback_sid=None):
     accounts = entry.get("accounts") if isinstance(entry.get("accounts"), dict) else {}
     accounts = {str(k): str(v).lower() for k, v in accounts.items() if v}
     project = entry.get("project") if isinstance(entry.get("project"), str) and entry.get("project") else None
-    return str(sid), project, daily_by_account(daily, accounts)
+    return str(sid), project, daily_by_account(daily, accounts, entry.get("provider") == "local")
 
 
 def session_project(sid):

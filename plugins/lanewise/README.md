@@ -293,10 +293,14 @@ orch launch local --dry-run                # the checks, the command and the env
 - Its every model (main thread, background calls, subagents) is the local one, set up as a private agent run: the
   managed settings check, no cloud model, LM Link off, none of your `ANTHROPIC_*`/`CLAUDE_*` variables and no key
   variable, Claude Code's background traffic off with a dead proxy for all but loopback, no MCP servers, no web tools,
-  no `orch-*` subagents, Telegram off. It has its own config folder (`~/.lanewise/lead/local-<platform>/`) and loads
-  this plugin, not your other plugins or settings.
-- Inside it, `orch run` takes only the local lane; other lanes, manual tasks and other leads answer `PRIVATE_LEAD`
-  (exit 75). `orch status` and the status line say `… — private`.
+  the `orch-*` subagents denied (they would run on the local model anyway), Telegram off. It has its own config folder
+  (`~/.lanewise/lead/local-<platform>/`) and loads this plugin, not your other plugins, settings or project hooks; its
+  settings file and project rules are kept in `~/.lanewise/lead/launch/<project>/`, where its Edit and Write tools are
+  denied.
+- Inside it, `orch run` takes only the local lane, with every check of a `--private` run; other lanes, manual tasks
+  and other leads answer `PRIVATE_LEAD` (exit 75). These refusals keep the model's own routing local; a command you
+  approve can get around them. `orch status` and the status line say `… — private`.
+- Its conversations stay in `~/.lanewise/lead/`, which every other session treats as a private path.
 - The lead's prompt is large: the launch is refused (exit 75) unless it fits, with an answer and room to work, in the
   profile's `lead_ctx` (default 65536) and the model's maximum, and the reason names the setting to change. The model
   is loaded for the session and unloaded after it.
@@ -905,11 +909,11 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/prices/` | one folder per `orch prices check` run: the task written for an agent, then its report |
 | `~/.lanewise/workers/deepseek-<platform>/` | isolated Claude Code config for the DeepSeek executor |
 | `~/.lanewise/workers/local-<platform>/` | isolated Claude Code config for the local lane's agent runs (a `--private` run uses one inside its run folder and removes it) |
-| `~/.lanewise/lead/local-<platform>/` | the Claude Code config folder of a local lead's sessions (`orch launch local`): their conversations and trust answers; no login, plugin or setting of yours |
+| `~/.lanewise/lead/local-<platform>/` | the Claude Code config folder of a local lead's sessions (`orch launch local`): their conversations and trust answers; no login, plugin or setting of yours. A private path for every other session; delete it to delete those conversations |
+| `~/.lanewise/lead/launch/<project hash>/` | a local lead's settings file (`settings.json`: denied tools and commands, the project's deny rules, the status line) and the project rules it is given (`rules.md`), rewritten at each `orch launch local` once its checks have passed |
 | `~/.lanewise/.local-loaded.json` | the LM Studio instance a local run loaded (address, model, instance id, context), while it holds it: the next local run unloads it if a stop left it loaded |
 | `~/.lanewise/agent-sdk/` | the Claude Agent SDK for `claude-sdk`: its virtual environment (`venv/`, made by `orch agent-sdk install`) and the Claude config folder of its runs (`config/`) |
 | `<project>/.lanewise/runs/` | executor runs: prompt, role, project rules, response, log, tokens |
-| `<project>/.lanewise/lead/` | a local lead's settings file (`settings.json`: denied tools, the project's deny rules, the status line) and the project rules it is given (`rules.md`), rewritten at each `orch launch local` |
 | `<project>/.lanewise/secrets.env` | API keys for this project only, the same format as `~/.lanewise/secrets.env`; read by `orch` working in the project; the DeepSeek and Claude executors are denied reading it |
 | `<project>/.lanewise/handoffs/AG-…/` | manual tasks: meta, BODY.md, TASK.md, RESULT.md |
 | `<project>/.lanewise/MANUAL.md` | the manual task board: pool, assigned, completed |

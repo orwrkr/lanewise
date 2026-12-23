@@ -4,9 +4,10 @@
 # Inside a Lanewise worker (ORCH_WORKER set) hooks are a no-op: events belong to the orchestrator.
 # The one exception is `private-guard` (the PreToolUse guard of private paths, see `orch private`; its hook timeout in
 # hooks.json is 60 s): it also guards a Claude Code that runs inside a worker, it exits at once when the home folder
-# can be searched and $ORCH_HOME/private_paths.json is certainly not there (most sessions have no private paths, and no
-# Python starts; a folder that cannot be searched is not "no list"), and, unlike every other hook, it fails closed: with
-# the list present and no Python 3.8+ it prints a denial instead of staying silent.
+# can be searched and neither $ORCH_HOME/private_paths.json nor $ORCH_HOME/lead (a local lead's folder, private without
+# a list) is there (most sessions have no private paths, and no Python starts; a folder that cannot be searched is not
+# "no list"), and, unlike every other hook, it fails closed: with the list present and no Python 3.8+ it prints a
+# denial instead of staying silent.
 # The interpreter that passed the check is cached in $ORCH_HOME/.hook-python-<platform> (one line, sys.executable;
 # per platform, since WSL and Git Bash may share ORCH_HOME), so the usual run starts a single process: in Git Bash
 # `python3` is often the Microsoft Store alias, whose redirect costs ~0.2 s, and every process start is slow. The
@@ -48,7 +49,10 @@ fi
 if [ "${1:-}" = private-guard ]; then
   # `-e` is false for "no such file" and for "cannot look": the fast exit needs a folder that can be searched
   if [ ! -d "$HOME_DIR" ]; then exit 0; fi
-  if [ -x "$HOME_DIR" ] && [ ! -e "$HOME_DIR/private_paths.json" ] && [ ! -L "$HOME_DIR/private_paths.json" ]; then exit 0; fi
+  # no list, and no local lead's folder (orch launch local), which is private without a list in every session but its
+  # own private ones
+  if [ -x "$HOME_DIR" ] && [ ! -e "$HOME_DIR/private_paths.json" ] && [ ! -L "$HOME_DIR/private_paths.json" ] \
+    && { [ ! -e "$HOME_DIR/lead" ] || [ "${ORCH_LEAD_PRIVATE:-}" = 1 ]; }; then exit 0; fi
 fi
 CACHE="$HOME_DIR/.hook-python-${OSTYPE:-posix}"
 if [ -f "$CACHE" ]; then

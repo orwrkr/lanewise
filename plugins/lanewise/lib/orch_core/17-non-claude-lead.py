@@ -364,7 +364,8 @@ def start_lead(a):
         if prof.name == "off":
             raise SystemExit("orch: PROFILE_OFF %s — off for %s (%s); choose one: orch launch %s --profile <name>"
                              % (provider, canon_path(project_root(cwd)), prof.source, provider))
-        model, _, notes, denied = profile_limits(prof, a.model, None, "write")
+        model, _, notes, denied = profile_limits(prof, resolve_cached(provider, prof.label, a.model), None, "write")
+        model = resolve_cached(provider, prof.label, model)    # a family (deepseek-pro): its newest version stored
         if denied:
             raise SystemExit("orch: PROFILE_DENIED %s — %s (%s)" % (prof.label, denied, prof.source))
         declared = directives.get("secrets", "").split()

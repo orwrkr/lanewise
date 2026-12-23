@@ -36,6 +36,8 @@ unset CLAUDE_PROJECT_DIR ORCH_PROJECT_DIR ORCH_WORKER ORCH_CODEX_BIN ORCH_CLAUDE
 unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_MODEL ORCH_LEAD ORCH_LEAD_ENV ORCH_LEAD_VIA ORCH_LEAD_KEY
 unset ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL  # a non-Claude lead's
 export ORCH_BALANCE=off     # no check reaches a real provider for a balance; the balance section turns it on against a local server
+export ORCH_MODEL_LISTS=off   # nor for a model list; the newest-models section turns it on against a fake codex and server
+unset ORCH_DEEPSEEK_MODELS_URL
 export ORCH_TELEGRAM=off    # no check sends to Telegram; the telegram section turns it on against a local server
 unset ORCH_TELEGRAM_API TELEGRAM_STATE_DIR    # nor reads this machine's channel plugin state
 unset CLAUDE_PID    # nor the launch flags of the Claude Code session running the tests
@@ -77,6 +79,11 @@ with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
     f.write("ARGS: " + " ".join(args) + "\n")
 if args[:2] == ["login", "status"]:
     print("Logged in using ChatGPT"); sys.exit(0)
+if args[:2] == ["debug", "models"]:      # the model catalog: FAKE_CODEX_MODELS names a JSON file, else it fails
+    path = os.environ.get("FAKE_CODEX_MODELS")
+    if not path or not os.path.isfile(path):
+        print("error: no model catalog", file=sys.stderr); sys.exit(1)
+    sys.stdout.write(open(path, encoding="utf-8").read()); sys.exit(0)
 out = args[args.index("-o") + 1] if "-o" in args else None
 prompt = sys.stdin.buffer.read().decode("utf-8")
 emit = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)

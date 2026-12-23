@@ -142,7 +142,8 @@ rule in `SKILL.md`, with `prefer for` as the per-profile way to rank a provider 
 
 "Codex is out until 18:00", "topped up DeepSeek", "I'm away" → `orch quota set|clear`.
 
-- Keys: a provider (`codex`), provider/model (`codex/gpt-6.2-sol`), a profile (`deepseek@work` — its own key), or
+- Keys: a provider (`codex`), provider/model (`codex/gpt-6.2-sol`; a family, `codex/sol`, covers every version), a
+  profile (`deepseek@work` — its own key), or
   `operator` (the whole manual lane). Statuses: `low`, `exhausted`, `disabled`, `away`; `busy` is set by `orch`
   for a model at capacity and lifts by itself.
 - "I'm away" → `orch quota set operator away --until 19:00`; "I'm back" → `orch quota clear operator`.
@@ -164,6 +165,17 @@ backup `providers.yaml.bak-<old version>`. The merge starts from `providers.base
 `update` and `diff --accept` store beside the copy (else, in a git checkout, the one at the version's tag). Without
 either, merge by hand: `orch registry diff` shows what the copy changes and `orch registry diff --accept` records the
 built-in registry as current once you have taken over what you need.
+
+**Models: the newest by default.** A slot names a moving alias (Claude's `opus`, `sonnet`, `haiku`, `fable`;
+`deepseek-flash`) or a family (Codex `luna`, `terra`, `sol`, `astra`; `deepseek-pro`). `orch run --model sol` runs the
+newest Sol the provider lists (`codex debug models`, DeepSeek's `GET /models`; read at most once a day, kept in
+`~/.lanewise/models.json`), or the family's own name when the provider lists it. A full id (`gpt-6.2-sol`) pins the
+version. The brief view shows a family slot as `sol→gpt-6.2-sol`; `orch registry models [--refresh]` lists every
+family's version now, the one it replaced and when the list was read; without a list it is the newest version the
+plugin knows, marked unchecked. A move to a newer version: one line in `orch run`, once in `orch status`. A version
+not priced yet is estimated like its family's newest priced one (`price assumed from <id>`). A profile's `models`
+naming a family allow every version of it; `orch registry update` keeps a version you set in a copy where the
+built-in moved to a family. `ORCH_MODEL_LISTS=off` reads no list.
 
 It holds the **slots** (provider × model × effort, with cost, `max_difficulty`, `good_for`), the **routes**
 (`routing`), `policy.never_auto` (slots that need explicit permission), and the **`operator`** manual-lane parameters

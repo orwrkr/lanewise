@@ -348,8 +348,12 @@ def profile_names(profs):
 
 
 def model_allowed(model, models):
+    """A profile's `models` allow an id, the id without its [variant] (deepseek-flash[1m]), and every version of a
+    family they name (sol allows gpt-6.2-sol: `orch run` checks the version a family resolves to)."""
     allowed = [str(m).lower() for m in models]
-    return model.lower() in allowed or re.sub(r"\[[^\]]*\]$", "", model).lower() in allowed   # deepseek-flash[1m]
+    fam = model_family(model)
+    return (model.lower() in allowed or re.sub(r"\[[^\]]*\]$", "", model).lower() in allowed
+            or bool(fam and fam[1] in allowed))
 
 
 def profile_limits(prof, model, effort, mode):

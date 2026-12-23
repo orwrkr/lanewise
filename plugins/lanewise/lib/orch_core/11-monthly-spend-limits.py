@@ -124,13 +124,41 @@ def price_source(provider):
 
 def price_entry(model, provider):
     """The raw rates entry (dict or dated list) for a model, else the default; None when nothing is priced."""
+    return price_lookup(model, provider)[0]
+
+
+def price_assumed_from(model, provider):
+    """The priced id a model's estimate borrows when it has no price of its own (a newer version of a family that
+    prices.json does not list yet), else None."""
+    try:
+        return price_lookup(model, provider)[1]
+    except Exception:
+        return None
+
+
+def price_family_entry(m, rates):
+    """(entry, id) of the newest priced version of the family `m` belongs to (gpt-6.4-sol → gpt-6.2-sol), else None:
+    a version not priced yet costs what its family's newest priced one does, never nothing or the default."""
+    fam = model_family(m)
+    if fam is None:
+        return None
+    priced = [(family_version(fam[0], fam[1], k), k) for k in rates]
+    priced = [p for p in priced if p[0]]
+    if not priced:
+        return None
+    key = max(priced)[1]
+    return rates[key], key
+
+
+def price_lookup(model, provider):
+    """(entry, assumed from) — price_entry, and the priced id it borrowed when the model has none of its own."""
     prices = load_prices()
     rates = prices.get("usd_per_1m_tokens") or {}
     default = prices.get("default")
     m = str(model or "").lower().split("[")[0].strip()
     provider = price_source(provider)
     if provider == "local":                       # this machine's own models cost nothing, not the default rate
-        return None
+        return None, None
     entry = None
     if provider == "claude":                     # the adapter reports aliases or ids like claude-sonnet-5-6-…
         # an entry of this very model (claude-fable-5-1, also with a suffix) wins over its family's current price
@@ -149,9 +177,13 @@ def price_entry(model, provider):
             if m.startswith(key):
                 entry = rates[key]
                 break
+    if entry is None and provider != "claude":
+        borrowed = price_family_entry(m, rates)
+        if borrowed:
+            return borrowed
     if entry is None:
         entry = default if default else None
-    return entry
+    return entry, None
 
 
 def price_for(model, provider, when=None):

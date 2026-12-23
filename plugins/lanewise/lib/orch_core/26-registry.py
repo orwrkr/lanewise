@@ -194,6 +194,76 @@ def registry_merge(ours, base, theirs, labels, prefer=None):
     return r.returncode, r.stdout.decode("utf-8")
 
 
+REGISTRY_MODEL_LINE = re.compile(r"^(\s*model:\s*)([^\s#]+)(.*)$")
+
+
+def registry_pin_hunk(ours, base, theirs):
+    """A conflicting hunk resolved line by line → (lines, [(your model, family)]), or None when it cannot be. Where the
+    built-in moved a slot from a version to its family (model: gpt-6.2-sol → model: sol) and your copy names another
+    model there, yours is kept: a version is a pin, the way to opt one slot out of the newest version."""
+    if base is None or not len(ours) == len(base) == len(theirs):
+        return None
+    out, pins = [], []
+    for o, b, t in zip(ours, base, theirs):
+        if o == b or o == t:
+            out.append(t)
+            continue
+        if t == b:
+            out.append(o)
+            continue
+        mo, mb, mt = (REGISTRY_MODEL_LINE.match(x) for x in (o, b, t))
+        if not (mo and mb and mt):
+            return None
+        fam = model_family(mt.group(2))
+        if not fam or mt.group(2).lower() != fam[1] or model_family(mb.group(2)) != fam:
+            return None
+        out.append(o)
+        pins.append((mo.group(2), fam[1]))
+    return out, pins
+
+
+def registry_resolve(merged, prefer=None):
+    """The conflicting hunks of a diff3 merge resolved → (text, the number not resolved by a pin, pins kept). A hunk
+    that is only pins (registry_pin_hunk) keeps your lines; any other takes `prefer`'s side (mine, builtin), or stays
+    as a conflict without one."""
+    lines, out, pins, left, i = merged.split("\n"), [], [], 0, 0
+    while i < len(lines):
+        if not lines[i].startswith("<<<<<<< your copy"):
+            out.append(lines[i])
+            i += 1
+            continue
+        parts, j = {"ours": [], "base": None, "theirs": []}, i + 1
+        side = "ours"
+        while j < len(lines) and not lines[j].startswith(">>>>>>> built-in "):
+            if lines[j].startswith("||||||| ") and side == "ours":
+                side, parts["base"] = "base", []
+            elif lines[j] == "=======" and side in ("ours", "base"):
+                side = "theirs"
+            else:
+                parts[side].append(lines[j])
+            j += 1
+        if j >= len(lines):                   # no end marker: left as it is
+            out.extend(lines[i:])
+            left += 1
+            break
+        done = registry_pin_hunk(parts["ours"], parts["base"], parts["theirs"])
+        if done is not None:
+            out.extend(done[0])
+            pins.extend(done[1])
+        else:
+            left += 1
+            out.extend((parts["ours"] if prefer == "mine" else parts["theirs"]) if prefer else lines[i:j + 1])
+        i = j + 1
+    return "\n".join(out), left, pins
+
+
+def registry_pins_text(pins):
+    return "kept your model%s %s where the built-in registry now names the famil%s %s (a version pins a slot; the " \
+           "family name follows the newest)" % ("" if len(pins) == 1 else "s", ", ".join(p[0] for p in pins),
+                                                "y" if len({p[1] for p in pins}) == 1 else "ies",
+                                                ", ".join(sorted({p[1] for p in pins})))
+
+
 def registry_conflicts(merged, context=3):
     """Each conflicting hunk of a merge with a few lines around it, as [(line number of its start, lines)]."""
     lines, hunks, start = merged.split("\n"), [], None
@@ -251,11 +321,12 @@ def registry_update_copy(cur, dry_run, prefer):
              ("your copy", "base " + old, "built-in " + version))
     try:
         conflicts, merged = registry_merge(*sides)
-        if conflicts and prefer:
-            merged = registry_merge(*sides, prefer=prefer)[1]
     except RegistryMergeError as e:
         print("nothing written: %s" % e, file=sys.stderr)
         return 1
+    pins = []
+    if conflicts:          # your version where the built-in moved to a family is kept; the rest as `prefer` says
+        merged, conflicts, pins = registry_resolve(merged, prefer)
     counted = "%d conflict%s" % (conflicts, "" if conflicts == 1 else "s")
     if conflicts and not prefer:
         print("nothing written: %s between your edits in %s and the built-in registry's changes." % (counted, cur))
@@ -283,6 +354,8 @@ def registry_update_copy(cur, dry_run, prefer):
                                              tofile="%s (merged)" % cur, lineterm="")))
         if conflicts:
             print("%s would be resolved with --prefer %s" % (counted, prefer))
+        if pins:
+            print(registry_pins_text(pins))
         print("dry run, nothing written. It would write %s (%s), the backup %s and the base %s"
               % (cur, summary, backup, cur.parent / REGISTRY_BASE_NAME))
         return 0
@@ -294,6 +367,8 @@ def registry_update_copy(cur, dry_run, prefer):
     print(summary)
     if conflicts:
         print("%s resolved with --prefer %s" % (counted, prefer))
+    if pins:
+        print(registry_pins_text(pins))
     print("check it: orch registry show")
     return 0
 
@@ -566,12 +641,39 @@ def registry_header(key, prov):
     return "%s: %s" % (key, " · ".join(parts))
 
 
-def registry_slot_lines(prov):
+def registry_model_cell(model, families):
+    """A slot's model; a family as `sol→gpt-6.2-sol`, the version it runs now."""
+    info = (families or {}).get(split_variant(model)[0].lower()) if model else None
+    if not info:
+        return model
+    return "%s→%s%s" % (model, split_variant(info["model"])[0], split_variant(model)[1])
+
+
+def registry_families(view, key):
+    v = (view or {}).get(str(key).lower())
+    return v.get("families") if isinstance(v, dict) else None
+
+
+def registry_families_line(view):
+    """The brief view's line on families: what `a→b` means and where each provider's versions come from."""
+    parts = []
+    for provider, v in (view or {}).items():
+        if not v.get("families"):
+            continue
+        read = parse_iso((v.get("entry") or {}).get("read_at"))
+        parts.append("%s: %s" % (provider, "listed %s" % read.strftime("%Y-%m-%d") if read else "unchecked"))
+    if not parts:
+        return None
+    return "model a→b: family a runs as its newest version b (%s) · orch registry models" % "; ".join(parts)
+
+
+def registry_slot_lines(prov, families=None):
     rows = []
     for s in prov["slots"] if isinstance(prov.get("slots"), list) else []:
         if not isinstance(s, dict):
             continue
-        cells = [registry_text(s.get("id")) or "?", registry_text(s.get("model")) or "-",
+        cells = [registry_text(s.get("id")) or "?",
+                 registry_model_cell(registry_text(s.get("model")), families) or "-",
                  registry_text(s.get("effort")) or "-",
                  "c%s d%s" % (registry_text(s.get("cost")) or "-", registry_text(s.get("max_difficulty")) or "-")]
         tail = [registry_text(s.get("good_for"))] if "good_for" in s else []
@@ -601,7 +703,7 @@ def registry_kind(path):
     return "personal copy" if path == ORCH_HOME / "providers.yaml" else "project copy"
 
 
-def registry_brief(data, comments, path):
+def registry_brief(data, comments, path, view=None):
     """The registry as the orchestrator reads it: settings, slots and routes; a provider's notes stay out."""
     out = ["Registry in effect: %s (%s)" % (registry_kind(path), path)]
     note = registry_stale_note()
@@ -615,9 +717,12 @@ def registry_brief(data, comments, path):
         out.append("difficulty: " + " · ".join("%s %s" % (k, re.split(r"\s[—–]", registry_text(v), maxsplit=1)[0].strip())
                                                  for k, v in levels.items()))
     out.append(REGISTRY_LEGEND)
+    families = registry_families_line(view)
+    if families:
+        out.append(families)
     for key, prov in data["providers"].items():
         prov = registry_map(prov)
-        out += [registry_header(key, prov)] + registry_slot_lines(prov)
+        out += [registry_header(key, prov)] + registry_slot_lines(prov, registry_families(view, key))
     routing = registry_map(data.get("routing"))
     if routing:
         out += ["routing (order = preference):"] + registry_route_lines(routing, comments)
@@ -627,7 +732,7 @@ def registry_brief(data, comments, path):
     return "\n".join(out + [REGISTRY_FOOTER]) + "\n"
 
 
-def registry_provider_view(data, comments, key):
+def registry_provider_view(data, comments, key, view=None):
     """One provider in full: its header, notes as one paragraph, slots and the routes that name them."""
     import textwrap
     prov = registry_map(data["providers"][key])
@@ -637,7 +742,8 @@ def registry_provider_view(data, comments, key):
         out.append("notes:")
         out += [textwrap.fill(p, width=110, initial_indent="  ", subsequent_indent="  ")
                 for p in notes.split("\n") if p.strip()]
-    out += [REGISTRY_LEGEND] + registry_slot_lines(prov)
+    out += [REGISTRY_LEGEND] + ([registry_families_line(view)] if registry_families_line(view) else []) \
+        + registry_slot_lines(prov, registry_families(view, key))
     routes = registry_route_lines(registry_map(data.get("routing")), comments, key)
     if routes:
         out += ["routes naming %s slots:" % key] + routes
@@ -654,6 +760,31 @@ def registry_emit(raw):
         sys.stdout.buffer.flush()
     except AttributeError:
         sys.stdout.write(raw.decode("utf-8", "replace"))
+
+
+def registry_model_view(providers, only=None):
+    """model_families_view for the providers whose slots name a family (only `only` when given): their lists are read
+    first when a day old."""
+    wanted = []
+    for key, prov in providers.items():
+        if only is not None and key != only:
+            continue
+        slots = registry_map(prov).get("slots")
+        if any(isinstance(x, dict) and is_family(str(key), registry_text(x.get("model")))
+               for x in (slots if isinstance(slots, list) else [])):
+            wanted.append(str(key).lower())
+    return model_families_view(wanted) if wanted else {}
+
+
+def registry_json_models(providers, view):
+    """--json: a slot naming a family gets `resolved_model`, the version it runs now."""
+    for key, prov in providers.items():
+        families = registry_families(view, key)
+        slots = registry_map(prov).get("slots") if families else None
+        for x in slots if isinstance(slots, list) else []:
+            if isinstance(x, dict) and registry_model_cell(registry_text(x.get("model")), families) != registry_text(
+                    x.get("model")):
+                x["resolved_model"] = families[split_variant(registry_text(x["model"]))[0].lower()]["model"]
 
 
 def registry_show(a):
@@ -678,13 +809,15 @@ def registry_show(a):
             print("unknown provider %r: the registry has %s" % (a.provider, ", ".join(map(str, providers))),
                   file=sys.stderr)
             return 2
+        view = quietly(registry_model_view, providers, known[wanted] if wanted else None)
         if a.json:
             body = {known[wanted]: providers[known[wanted]]} if wanted else dict(data, routing_comments=comments)
+            registry_json_models(body.get("providers", body), view)
             text = json.dumps(body, indent=2, ensure_ascii=False) + "\n"
         elif wanted:
-            text = registry_provider_view(data, comments, known[wanted])
+            text = registry_provider_view(data, comments, known[wanted], view)
         else:
-            text = registry_brief(data, comments, path)
+            text = registry_brief(data, comments, path, view)
     except Exception as e:
         reason = str(e) or e.__class__.__name__
         if a.json:
@@ -709,6 +842,14 @@ def cmd_registry(a):
         print("`orch registry update` works on the copy in effect: it takes only --dry-run and --prefer",
               file=sys.stderr)
         return 2
+    if a.action != "models" and getattr(a, "refresh", False):
+        print("--refresh belongs to `orch registry models`", file=sys.stderr)
+        return 2
+    if a.action == "models":
+        if a.project or a.force or a.accept:
+            print("`orch registry models` takes only --refresh", file=sys.stderr)
+            return 2
+        return cmd_registry_models(a)
     if a.action == "path":
         print(registry_path())
     elif a.action == "show":

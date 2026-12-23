@@ -7,8 +7,11 @@
 # The registry is what exists at all. What of it is allowed in a given project and with which key/account is
 # set by executor profiles (orch profile show; ~/.lanewise/profiles.json): they disable a provider,
 # narrow models and effort, forbid writing and set rules.
-# Models and effort levels change: check against /model in Claude Code, /model in codex,
-# the model picker in Antigravity and api-docs.deepseek.com (Codex: `codex debug models`). As of 2026-11-05.
+# Models: name the provider's moving alias or a family, and every slot runs the newest model without an edit here.
+# Claude's opus, sonnet, haiku, fable and DeepSeek's deepseek-flash move by themselves; Codex luna, terra, sol, astra
+# and deepseek-pro are families: orch runs the newest version the provider lists (orch registry models). A full
+# version (gpt-6.2-sol, deepseek-v4-pro) pins that slot to it. Effort levels change: check /model in Claude Code and
+# in codex, the model picker in Antigravity and api-docs.deepseek.com. As of 2026-12-23.
 # ─────────────────────────────────────────────────────────────────────────────
 
 version: 1
@@ -150,7 +153,7 @@ providers:
   codex:
     lane: cli
     billing: subscription
-    quota_key: codex          # more precise: codex/gpt-6.2-sol; a profile (second account) — codex@<profile>
+    quota_key: codex          # more precise: codex/sol (every Sol), codex/gpt-6.2-sol; a profile — codex@<profile>
     invoke: orch run codex --model <model> --effort <effort> --mode analysis|write [--cd <worktree>]
     efforts: [low, medium, high, xhigh, max, ultra]  # ultra — not on Luna; default model — from ~/.codex/config.toml
     notes: >
@@ -162,54 +165,54 @@ providers:
       directory or projects under the operator's home; Git and mkdir -p in Git Bash can fail, and WSL is unreachable.
       For tests creating temp repositories, grant a scratch directory with readable parents (e.g. C:/Users/Public/orch-scratch)
       through ORCH_CODEX_EXTRA_ARGS="--add-dir C:/Users/Public/orch-scratch" and set TMPDIR to that directory.
-      Models (codex debug models, 2026-12-22): gpt-6.3-astra — frontier, the newest (expensive; also gpt-6.2-astra
-      and gpt-6-astra), gpt-6.2-sol and gpt-6.1-sol — the workhorses, gpt-6.1-terra — balanced, gpt-6-luna — fast
-      and cheap; gpt-5.6-* — the previous generation.
+      Slots name families, each run at its newest version in `codex debug models` (orch registry models): astra —
+      frontier (expensive), sol — the workhorse, terra — balanced, luna — fast and cheap. On 2026-12-23 they were
+      gpt-6.3-astra, gpt-6.2-sol, gpt-6.1-terra and gpt-6-luna; a full id such as gpt-6.1-sol pins a slot.
     slots:
       - id: codex/luna-low
-        model: gpt-6-luna
+        model: luna
         effort: low
         cost: 1
         max_difficulty: 2
         good_for: [quick checks, boilerplate code generation, bulk repetitive edits]
       - id: codex/luna-medium
-        model: gpt-6-luna
+        model: luna
         effort: medium
         cost: 1
         max_difficulty: 2
         good_for: [routine work, docstrings, simple tests]
       - id: codex/terra-medium
-        model: gpt-6.1-terra
+        model: terra
         effort: medium
         cost: 2
         max_difficulty: 3
         good_for: [ordinary implementation, tests, review of medium-sized diffs]
       - id: codex/terra-high
-        model: gpt-6.1-terra
+        model: terra
         effort: high
         cost: 3
         max_difficulty: 4
         good_for: [medium-complexity features, review of Claude code, refactoring a module]
       - id: codex/sol-high
-        model: gpt-6.2-sol
+        model: sol
         effort: high
         cost: 4
         max_difficulty: 5
         good_for: [complex implementation, adversarial review, hunting correctness bugs]
       - id: codex/sol-xhigh
-        model: gpt-6.2-sol
+        model: sol
         effort: xhigh
         cost: 5
         max_difficulty: 5
         good_for: [security audit, architecture critic, hard algorithms]
       - id: codex/astra-high
-        model: gpt-6.3-astra
+        model: astra
         effort: high
         cost: 5
         max_difficulty: 5
         good_for: [frontier tasks where Sol has already failed — only with explicit permission]
       - id: codex/sol-ultra
-        model: gpt-6.2-sol
+        model: sol
         effort: ultra
         cost: 5
         max_difficulty: 5
@@ -233,8 +236,8 @@ providers:
       only when it is known to be needed — Flash failed at the task, or the reasoning is heavy on scientific or
       factual knowledge.
       deepseek-flash sees images the worker opens with Read (screenshots, UI mockups, diagrams, photographed
-      documents; the files must be inside --cd); deepseek-v4-pro has no vision and must never get a task that needs
-      to see an image. PDFs come only as page images, when pdftoppm (poppler) is on PATH. --allow WebSearch adds
+      documents; the files must be inside --cd); deepseek-pro (V4 Pro) has no vision and must never get a task that
+      needs to see an image. PDFs come only as page images, when pdftoppm (poppler) is on PATH. --allow WebSearch adds
       DeepSeek's server-side web search, billed by DeepSeek per call and not counted in orch's spend estimate.
       To check a page in a browser, allow a screenshot command pinned to the Playwright version whose browsers are
       installed, e.g. --allow 'Bash(npx playwright@1.61.1 screenshot:*)': the worker takes the shot and reads it. A
@@ -262,14 +265,14 @@ providers:
         good_for: [hard debugging and cross-module changes, hard algorithms and correctness,
                    an independent second opinion on architecture]
       - id: deepseek/pro-high
-        model: deepseek-v4-pro     # DeepSeek V4 Pro
+        model: deepseek-pro        # the newest DeepSeek Pro (deepseek-v4-pro on 2026-12-23)
         effort: high
         cost: 3
         max_difficulty: 4
         good_for: [a second opinion when Flash failed at the task or its answer is in doubt,
                    reasoning heavy on scientific or factual knowledge]
       - id: deepseek/pro-max
-        model: deepseek-v4-pro
+        model: deepseek-pro
         effort: max
         cost: 4
         max_difficulty: 4

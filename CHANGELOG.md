@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.60.0
+
+- **The newest models by default.** A registry slot or `orch run --model` may name a family instead of a version:
+  Codex `luna`, `terra`, `sol`, `astra` and DeepSeek `deepseek-pro`. `orch` runs the newest version the provider lists:
+  the highest version number among the listed, non-hidden ids of the family, compared as numbers (`gpt-6.10-sol` is
+  newer than `gpt-6.9-sol`). When the provider lists the family's name itself, that name is passed as is. A full id
+  (`gpt-6.2-sol`) is a pin and passes unchanged. Claude's aliases and `deepseek-flash` already follow the newest model.
+- **The built-in registry names the families**: the Codex slots `luna`, `terra`, `sol`, `astra`, DeepSeek Pro
+  `deepseek-pro`; its header gives the rule. `orch registry update` brings them to a personal copy that still holds
+  the old built-in versions, and keeps a version you set where the built-in now names the family (it says which).
+- **Where the versions come from**: `codex debug models` (run with the profile's `CODEX_HOME`; Codex answers from its
+  catalog cache and refreshes it from OpenAI with your login when that is a few minutes old) and DeepSeek's
+  `GET https://api.deepseek.com/models` with the key a run uses. They are read at most once a day (an hour after a
+  failed read, which keeps the stored list) by `orch run codex|deepseek` with a family, `orch registry show` and the
+  new `orch registry models [--refresh]`, never by a hook or the status line, and kept in `~/.lanewise/models.json`.
+  Without a list a family runs the newest version this release knows, and the output says it is unchecked.
+  `ORCH_MODEL_LISTS=off` reads no list.
+- **Visible, not silent**: `orch registry show` gives a family slot as `sol→gpt-6.2-sol`; `orch registry models`
+  shows every family's version now, the version it replaced and when the list was read. When a family moves to a
+  newer version, `orch run` says so in one line and `orch status` shows it once. The usage log records the version
+  that ran.
+- **Quota keys**: a block on a version (`codex/gpt-6.2-sol`) stops a family run that resolves to it, and one on the
+  family (`codex/sol`) stops every version of it; `orch quota check codex/sol` also sees the block on the version it
+  resolves to. A profile's `--models sol` allows every Sol version; a version there does not allow a newer one.
+- **Prices**: estimates use the version that ran. One that `prices.json` does not price yet is priced like the newest
+  priced version of its family (not the default rate, never $0), so spend limits hold; the run says `price assumed
+  from <id>` and the usage log keeps it as `price_from`. The DeepSeek executor treats every DeepSeek Pro version as
+  unable to see images, as V4 Pro is. DeepSeek's prices are unchanged (checked 2026-12-23).
+- `orch launch deepseek --model deepseek-pro` starts the lead on the version stored for the family.
+- The `registry-brief` size budget is raised from 1950 to 2300 tokens (measured 1956): the family slots show the
+  version they run.
+
 ## 0.59.0
 
 - **A local lead: `orch launch local`.** An interactive Claude Code session whose every model (the main thread,

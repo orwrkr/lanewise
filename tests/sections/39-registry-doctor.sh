@@ -53,7 +53,7 @@ done
 # the brief view: what the orchestrator reads once per session
 $ORCH registry show > "$T/registry-brief.txt"; rc=$?
 expect_rc 0 $rc "registry show (brief)"
-BRIEF_MAX=7700     # bytes (CRLF on Windows included): the built-in good_for texts, ids, models, calls and routes alone come to about 5 KB
+BRIEF_MAX=9000     # bytes (CRLF on Windows included): the built-in good_for texts, ids, models, calls and routes alone come to about 5 KB; 0.60.0 added the version each family slot runs
 brief_checks=$($PY - "$(native "$T/registry-brief.txt")" "$(native "$T/registry-shown.json")" "$BRIEF_MAX" <<'EOF'
 import json, sys
 brief = open(sys.argv[1], encoding="utf-8").read()

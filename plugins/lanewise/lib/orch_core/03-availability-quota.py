@@ -33,7 +33,7 @@ def norm_key(key):
 
 
 def key_chain(key):
-    """codex/gpt-5.6-sol -> [codex/gpt-5.6-sol, codex];
+    """codex/gpt-5.6-sol -> [codex/gpt-5.6-sol, codex/sol, codex]: a versioned model is also blocked by its family;
     deepseek@work/deepseek-flash -> [deepseek@work/deepseek-flash, deepseek/deepseek-flash, deepseek@work, deepseek]"""
     parts = norm_key(key).split("/")
     head, _, prof = parts[0].partition("@")
@@ -43,13 +43,26 @@ def key_chain(key):
         if prof:
             out.append(head + "@" + prof + tail)
         out.append(head + tail)
+        if i == 1 and len(parts) == 2:
+            fam = model_family(parts[1], head)
+            if fam and fam[1] != split_variant(parts[1])[0]:
+                if prof:
+                    out.append(head + "@" + prof + "/" + fam[1])
+                out.append(head + "/" + fam[1])
     return out
 
 
 def availability(key):
-    """Return (available: bool, entry or None, matched_key)."""
+    """Return (available: bool, entry or None, matched_key). A family (codex/sol) is also checked as the version it
+    resolves to now (from what is stored, nothing is read)."""
     entries = load_avail()["entries"]
-    for k in key_chain(key):
+    keys = key_chain(key)
+    parts = norm_key(key).split("/")
+    if len(parts) == 2 and is_family(parts[0].partition("@")[0], parts[1]):
+        resolved = resolve_cached(parts[0].partition("@")[0], parts[0], parts[1])
+        if resolved != parts[1]:
+            keys = key_chain(parts[0] + "/" + resolved)       # the version first, then the family and the provider
+    for k in keys:
         e = entries.get(k)
         if e:
             return (e.get("status") == "low", e, k)

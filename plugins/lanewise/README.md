@@ -85,7 +85,8 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
   - The cache is keyed by a SHA-256 of those sources and the Python version, so a changed file or another Python compiles anew. `PYTHONDONTWRITEBYTECODE=1` keeps it from writing the cache.
   - Nothing is downloaded, and nothing but these files is decoded or run.
 - **Nothing is installed for you.** Commands in this README that install software, such as `npm i -g @openai/codex` for the optional Codex executor, are for you to run if you want that tool; the plugin downloads and installs nothing on its own. The one install command of its own, `orch agent-sdk install`, runs only when you type it: pip (or uv) downloads the `claude-agent-sdk` package and its dependencies from `https://pypi.org` into `~/.lanewise/agent-sdk/venv` (about 160 MB with the Claude Code binary it bundles).
-- **`orch`'s own network requests**, two, each off by its own switch (`orch prices check` makes none: it writes a task for an agent):
+- **`orch`'s own network requests**, three, each off by its own switch (`orch prices check` makes none: it writes a task for an agent):
+  - **DeepSeek's model list**, `GET https://api.deepseek.com/models`, sent with the DeepSeek key a run uses, only to DeepSeek, as a run sends it: at most once a day per profile, when `orch run deepseek` runs a family (`deepseek-pro`), and on `orch registry show` and `orch registry models`, never from a hook or the status line. For Codex the same commands run `codex debug models` with the profile's `CODEX_HOME`: Codex answers from its own catalog cache and refreshes it from OpenAI with your login when the cache is a few minutes old. `ORCH_MODEL_LISTS=off` turns both off; families then run the newest version the plugin knows. See [Model registry](#model-registry).
   - **DeepSeek's balance**, `GET https://api.deepseek.com/user/balance`, sent with each DeepSeek key your profiles use. It happens on `orch balance`, `orch status` and `orch spend`, before a DeepSeek run that a per-session budget checks and after every DeepSeek run, and on SessionStart and on each user prompt through a detached `orch balance --quiet` when any stored figure is older than 10 minutes. That covers every key, including the ones the current project does not use; hooks start at most one fetch every two minutes. `ORCH_BALANCE=off` turns it off everywhere.
   - **Telegram**, `POST https://api.telegram.org/bot<token>/<method>`, **only when you have turned the Telegram
     integration on** for a project (`orch telegram setup`) — **it is off by default**. It sends the turn digest, "the
@@ -863,6 +864,7 @@ This way the rules don't drift apart, and each agent sees them exactly once.
 | `orch registry path` | prints the file in effect |
 | `orch registry show [<provider>] [--full] [--json]` | the registry in brief, one provider with its notes, the whole file, or the parsed data |
 | `orch registry init [--project] [--force]` | copies the built-in registry to edit, personal or for this project |
+| `orch registry models [--refresh]` | the version each model family runs now, the version it replaced and when the provider's list was read; `--refresh` reads the lists now |
 | `orch registry update [--dry-run] [--prefer mine\|builtin]` | merges what the built-in registry changed since the copy was made into the copy in effect, keeping your edits |
 | `orch registry diff [--accept]` | shows how the copy differs from the built-in registry; `--accept` records the built-in one as current after a merge by hand |
 
@@ -874,7 +876,15 @@ What it contains:
 - **`policy.never_auto`** — slots that are used only with your permission (Codex ultra, Fable);
 - **manual channel parameters** (`operator`).
 
-Model names and effort levels change. Check against `/model` in Claude Code, `/model` in Codex, the Antigravity model picker and api-docs.deepseek.com (currently `deepseek-flash` — V4.1 Flash — and `deepseek-v4-pro`; for a 1M context you can pass `--model deepseek-flash[1m]`).
+**The newest models by default.** A slot names a moving alias or a family, so a new model release needs no edit:
+- Claude's `opus`, `sonnet`, `haiku`, `fable` (Claude Code's aliases) and DeepSeek's `deepseek-flash` follow the newest model by themselves (for a 1M context, `--model deepseek-flash[1m]`).
+- Codex `luna`, `terra`, `sol`, `astra` and DeepSeek `deepseek-pro` are **families**: `orch run` runs the newest version the provider lists, the highest version number among the listed, non-hidden ids of the family (`gpt-6.10-sol` is newer than `gpt-6.9-sol`). When the provider lists the family's name itself, that name is passed as is. `orch registry show` gives each such slot as `sol→gpt-6.2-sol`; `orch registry models` lists what every family runs now.
+- A full id (`gpt-6.2-sol`, `deepseek-v4-pro`) **pins** a slot to that version. `orch registry update` keeps a version you set where the built-in registry moved to the family.
+- The lists come from `codex debug models` and DeepSeek's `GET /models`, read at most once a day (an hour after a failed read) by `orch run codex|deepseek` with a family, `orch registry show` and `orch registry models`, and kept in `~/.lanewise/models.json`. Without a list a family runs the newest version the plugin knew at its release, and the output says it is unchecked.
+- When a family moves to a newer version, `orch run` says so in one line and `orch status` shows it once. The usage log records the version that ran. A version that `prices.json` does not price yet is estimated at the price of its family's newest priced version, and the run says `price assumed from <id>`.
+- An `orch quota` block on a version (`codex/gpt-6.2-sol`) stops a family run that resolves to it; one on the family (`codex/sol`) stops every version of it. A profile's `--models sol` allows every Sol version.
+
+Effort levels change too: check `/model` in Claude Code and in Codex, the Antigravity model picker and api-docs.deepseek.com.
 
 ## New executors (CLI / API / MCP)
 
@@ -913,6 +923,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/spend_limits.json` | spend limits, their mode and reset, per scope (`orch spend`) |
 | `~/.lanewise/session_budget.json` | each session's starting account balance, for the per-session budgets (`session_soft`, `session_hard`, `balance_floor`) |
 | `~/.lanewise/prices.json` | your price overrides and the dated entries `orch prices apply` writes |
+| `~/.lanewise/models.json` | the model lists `codex debug models` and DeepSeek's `/models` gave, per profile, with when they were read and the last failure; the version each model family last ran; the moves to a newer version `orch status` has yet to show |
 | `~/.lanewise/prices/` | one folder per `orch prices check` run: the task written for an agent, then its report |
 | `~/.lanewise/workers/deepseek-<platform>/` | isolated Claude Code config for the DeepSeek executor |
 | `~/.lanewise/workers/local-<platform>/` | isolated Claude Code config for the local lane's agent runs (a `--private` run uses one inside its run folder and removes it) |

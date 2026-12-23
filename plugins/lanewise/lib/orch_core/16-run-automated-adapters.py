@@ -876,7 +876,18 @@ def cmd_run(a):
                 "Ask the operator, or wait; private content goes to no other lane." if a.private
                 else "Assign the task to another provider.", provider))
             return EXIT_QUOTA
-        model, effort, notes, denied = profile_limits(prof, a.model, a.effort, a.mode)
+        # a family (sol, deepseek-pro) runs its newest version: the list is read first when a day old
+        family = None
+        if is_family(provider, a.model):
+            refresh_model_list(provider, prof, cwd)
+            family = resolve_model(provider, prof.label, a.model)
+        model, effort, notes, denied = profile_limits(prof, family["model"] if family else a.model, a.effort, a.mode)
+        if not a.model and is_family(provider, model):        # the profile's first model names a family
+            refresh_model_list(provider, prof, cwd)
+            family = resolve_model(provider, prof.label, model)
+            model = family["model"]
+        for line in model_run_notes(provider, prof.label, family):
+            print(line)
         if denied:
             print("PROFILE_DENIED %s — %s (%s)." % (prof.label, denied, prof.source))
             print("Pick a slot the profile allows (orch profile show) %s." % (
@@ -1166,11 +1177,15 @@ def cmd_run(a):
     # A corrupt usage file or bad price data must not lose the ledger line: keep the tokens, price 0, and say so.
     run_cost = 0.0
     cost_note = ""
+    price_from = None
     if usage:
         try:
             run_cost = usage_cost(usage, provider, usage.get("model") or model)
         except Exception:
             cost_note = " (cost not priced)"
+        price_from = price_assumed_from(usage.get("model") or model, provider) if billing != "local" else None
+        if price_from and scope and not cost_note:      # a version prices.json does not list yet (orch prices)
+            cost_note = " · est. $%.2f, price assumed from %s" % (run_cost, price_from)
     run_cost_as_of = price_as_of(provider)
     meta.update({"finished": iso(now()), "elapsed_s": elapsed, "exit": rc, "status": status, "usage": usage,
                  "billing": billing})
@@ -1180,7 +1195,8 @@ def cmd_run(a):
                    "id": run_id, "provider": provider, "label": prof.label,
                    "model": (usage or {}).get("model") or model, "effort": effort, "mode": a.mode, "task": task,
                    "status": status, "elapsed_s": elapsed, "usage": usage, "handoff": handoff, "billing": billing,
-                   "cost_usd": run_cost, "cost_as_of": run_cost_as_of})
+                   "cost_usd": run_cost, "cost_as_of": run_cost_as_of,
+                   **({"price_from": price_from} if price_from else {})})
     try:
         live_runs_note(run_id)          # logged: the ledger counts it from now on
     except Exception:

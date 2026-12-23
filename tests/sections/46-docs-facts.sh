@@ -36,7 +36,8 @@ NET_IMPORT = re.compile(
     r"^\s*(?:import|from)\s+(urllib\.request|http\.client|socket|ssl|ftplib|smtplib|requests)\b", re.M)
 NETWORK_IMPORTERS = {
     "plugins/lanewise/lib/orch_core/15-provider-account-balances.py":
-        "reads the provider's own account balance: GET https://api.deepseek.com/user/balance",
+        "reads the provider's own account balance (GET https://api.deepseek.com/user/balance) and its model list "
+        "(GET https://api.deepseek.com/models, from 12-model-families.py)",
     "plugins/lanewise/lib/orch_core/23-telegram.py":
         "sends the user's own Telegram messages when they turned it on: POST https://api.telegram.org/bot<token>/…",
     "plugins/lanewise/adapters/_local_servers.py":

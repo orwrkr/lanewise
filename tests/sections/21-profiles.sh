@@ -104,7 +104,10 @@ assert c("/mnt/c/Users/Me/Proj/") == c("C:\\Users\\me\\proj") == "c:/users/me/pr
 assert c("/home/me/x/") == "/home/me/x" and c("C:\\") == "c:/"
 chain = m.key_chain("deepseek@work/deepseek-flash")
 assert chain == ["deepseek@work/deepseek-flash", "deepseek/deepseek-flash", "deepseek@work", "deepseek"], chain
-assert m.key_chain("codex/gpt-5.6-sol") == ["codex/gpt-5.6-sol", "codex"]
+assert m.key_chain("codex/gpt-5.6-sol") == ["codex/gpt-5.6-sol", "codex/sol", "codex"]      # a version: its family too
+assert m.key_chain("codex@alt/gpt-6.2-sol") == ["codex@alt/gpt-6.2-sol", "codex/gpt-6.2-sol", "codex@alt/sol", "codex/sol",
+                                                "codex@alt", "codex"]
+assert m.key_chain("codex/sol") == ["codex/sol", "codex"]
 EOF
 # a project's own secrets file: a key that exists only there
 mkdir -p "$REPO/.lanewise"

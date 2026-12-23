@@ -7,7 +7,8 @@ account, no server, no telemetry and no analytics, and nothing about you or your
 
 - With Telegram on, the hooks read the launch command of the Claude Code process (`CLAUDE_PID`) to see whether it
   runs the Telegram channel, and nothing else of that process; it is neither stored nor sent.
-- `~/.lanewise/`: your settings, executor profiles, API keys (`secrets.env`), spend limits, balances (the providers' figures and any you type in, such as a Claude plan's API credits as the Console shows them), each
+- `~/.lanewise/`: your settings, executor profiles, API keys (`secrets.env`), spend limits, balances (the providers' figures and any you type in, such as a Claude plan's API credits as the Console shows them), the
+  providers' model lists and the version each model family ran (`models.json`: model names only), each
   session's answer to the limit-watch question (`watch.json`), the limit promotions you record with `orch promo`
   (`promotions.json`: factors, dates, your notes; no request is made for them), the runs in progress (`runs_live.json`:
   run ID, folder, provider, model, project, start and `--max-usd` cap, removed as each run ends), the usage log (which model did what, and how many
@@ -45,8 +46,12 @@ and `orch migrate` moves it to the new name.
   executor sends to Anthropic through the Claude Agent SDK, on its profile's API key (a plan's API credits). Images
   the worker opens are sent like any file it reads, and a worker granted `--allow WebSearch` sends its search
   queries to the provider's server-side search (DeepSeek's). Claude subagents run inside your Claude Code session, like any subagent.
-- **Two requests of the plugin's own, each turned off by its own switch.** `orch` reads your DeepSeek account balance
+- **Three requests of the plugin's own, each turned off by its own switch.** `orch` reads your DeepSeek account balance
   from DeepSeek (`GET https://api.deepseek.com/user/balance`), with your DeepSeek key; `ORCH_BALANCE=off` turns it off.
+  It reads the list of DeepSeek's models (`GET https://api.deepseek.com/models`), with the DeepSeek key a run would use,
+  at most once a day, to run the newest DeepSeek Pro; and for the same purpose it runs `codex debug models`, which
+  answers from Codex's own catalog cache and refreshes it from OpenAI with your Codex login when that is a few minutes
+  old. Only model names come back, kept in `~/.lanewise/models.json`; `ORCH_MODEL_LISTS=off` turns both off.
   It also sends messages to Telegram (`POST https://api.telegram.org/bot<token>/<method>`), **only when you have
   turned the Telegram integration on** for a project with `orch telegram setup` — **it is off by default**. What is
   sent, to the chat you configured, is a digest of each turn, "the session waits for you" notices (a question

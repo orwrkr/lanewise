@@ -69,6 +69,8 @@ def status_blocks(brief):
     blocks.append(api_keys_block(project_dir()))
     if private:
         del blocks[paid:]
+    else:                              # a family that moved to a newer version: shown once
+        blocks.append(quietly(model_news_block))
     blocks.append(quietly(local_status_block, project_dir()))
     blocks.append(quietly(private_status_block, project_dir()))
     blocks.append(restrictions_block(data))

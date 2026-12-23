@@ -849,7 +849,7 @@ def spend_limits():
     # staleness: prices older than 30 days warn and name the source; a fresh list doesn't
     with mock.patch.object(m, "now", return_value=dt.datetime(2026, 11, 2, tzinfo=dt.timezone.utc)):
         assert m.price_staleness("deepseek") is None
-    with mock.patch.object(m, "now", return_value=dt.datetime(2027, 1, 15, tzinfo=dt.timezone.utc)):
+    with mock.patch.object(m, "now", return_value=dt.datetime(2027, 2, 15, tzinfo=dt.timezone.utc)):
         assert "api-docs.deepseek.com" in m.price_staleness("deepseek")
 
     # cost_usd is frozen in the ledger and preferred over the table; sessions freeze spend_usd

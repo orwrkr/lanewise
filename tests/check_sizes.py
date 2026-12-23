@@ -27,7 +27,8 @@ BUDGETS = {
 }
 # Output that `orch` prints into a session; the self-test pipes it in with `--output NAME`.
 OUTPUT_BUDGETS = {
-    "registry-brief": 1950,                 # `orch registry show`, the built-in registry: measured 1631 tokens
+    "registry-brief": 2300,                 # `orch registry show`, the built-in registry: measured 1956 tokens
+                                            # (raised from 1950 in 0.60.0: family slots show the version they run)
     "session-start": 550,                   # `orch hook session-start` in the suite's used home: measured 429 tokens
 }
 WARN_AT = 0.85

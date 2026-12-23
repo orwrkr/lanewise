@@ -465,10 +465,10 @@ def build_parser():
     x.set_defaults(fn=cmd_handoff_close)
 
     g = sub.add_parser("registry", help="model registry (providers.yaml)")
-    g.add_argument("action", choices=("path", "show", "init", "diff", "update"),
+    g.add_argument("action", choices=("path", "show", "init", "diff", "update", "models"),
                    help="init: copy the built-in registry to edit; diff: what the copy in effect changes, vs. the "
                         "built-in one; update: merge the built-in one's later changes into that copy; show: the "
-                        "registry in brief (slots and routes)")
+                        "registry in brief (slots and routes); models: the version each model family runs now")
     g.add_argument("provider", nargs="?",
                    help="show: that provider in full (its notes, slots and routes) instead of the brief view")
     g.add_argument("--full", action="store_true", help="show: the whole file")
@@ -480,6 +480,8 @@ def build_parser():
     g.add_argument("--dry-run", action="store_true", help="update: show what it would change, write nothing")
     g.add_argument("--prefer", choices=("mine", "builtin"),
                    help="update: resolve conflicting hunks with the copy's lines (mine) or the built-in ones")
+    g.add_argument("--refresh", action="store_true",
+                   help="models: read the providers' model lists now, even when the stored ones are not a day old")
     g.set_defaults(fn=cmd_registry)
 
     d = sub.add_parser("doctor", help="environment check")

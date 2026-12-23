@@ -32,6 +32,7 @@
 # Overrides: ORCH_CLAUDE_BIN, ORCH_DEEPSEEK_BASE_URL, ORCH_DEEPSEEK_FAST_MODEL, ORCH_DEEPSEEK_EXTRA_ARGS.
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -44,8 +45,9 @@ DEFAULT_MODEL = "deepseek-flash"
 FAST_MODEL = os.environ.get("ORCH_DEEPSEEK_FAST_MODEL") or "deepseek-flash"
 NO_KEY = "DEEPSEEK_API_KEY is not set — add a line DEEPSEEK_API_KEY=sk-… to %s (or the environment)"
 # Models that cannot see images: DeepSeek replaces an image in the request with the text "[Unsupported Image]", and a
-# worker that is not told may make up what it shows. Matched on the id without a "[1m]"-style suffix.
-NO_VISION = ("deepseek-v4-pro",)
+# worker that is not told may make up what it shows. Matched on the id without a "[1m]"-style suffix: every DeepSeek Pro
+# (deepseek-v4-pro, and a newer version orch resolves the family deepseek-pro to), and the family name itself.
+NO_VISION = re.compile(r"deepseek-(?:v\d+(?:\.\d+)*-)?pro")
 NO_VISION_NOTE = (
     "This model cannot see images: an image or a PDF page you open arrives as the text `[Unsupported Image]`. "
     "Never describe or guess what an image shows; say that you could not see it, and stop that part of the task "
@@ -64,7 +66,7 @@ def say(msg):
 
 def vision_note(model):
     """Text for a model without vision; "" for one that sees images."""
-    return NO_VISION_NOTE if model.split("[", 1)[0] in NO_VISION else ""
+    return NO_VISION_NOTE if NO_VISION.fullmatch(model.split("[", 1)[0].lower()) else ""
 
 
 def executor_note(model):

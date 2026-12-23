@@ -27,10 +27,11 @@ Subcommands
   migrate [PATH] [--all] [--home] [--yes]
                              move the old .partitura and .orchestra folders to .lanewise (dry run by default)
   worktree add NAME          isolated git worktree for a write task
-  registry path|show|init|diff|update
+  registry path|show|init|diff|update|models
                              model registry (providers.yaml); show is brief, [PROVIDER|--full|--json] for more;
                              diff [--accept] compares a copy with the built-in one; update [--dry-run]
-                             [--prefer mine|builtin] merges the built-in one's later changes into a copy
+                             [--prefer mine|builtin] merges the built-in one's later changes into a copy;
+                             models [--refresh]: the version each model family (sol, deepseek-pro) runs now
   doctor                     environment check
 
 Runs in WSL/Linux/macOS and natively on Windows (shell adapters via Git Bash).

@@ -31,10 +31,11 @@ Detailed sections of this skill: `orch guide <section>` (`manual`, `quota`, `pro
    nothing new until the pause ends or the user says continue. The operator reports an offer on the limits (usage counts
    half, a free reset) → `orch promo add|reset`. Details: `orch guide budget`.
 2. Registry — once per session (and whenever the operator changed it): `orch registry show` (brief: slots —
-   provider × model × effort, cost, `max_difficulty`, `good_for` — operator parameters, routes). Before first using a
+   provider × model × effort, cost, `max_difficulty`, `good_for` — operator parameters, routes; `sol→gpt-6.2-sol`: pass
+   the family, `--model sol`, for the newest; a full id pins). Before first using a
    provider in a session, read its notes: `orch registry show <provider>`.
 3. A slot is unavailable if `orch status` shows a restriction on its key or on its provider's key
-   (`codex/gpt-6.2-sol` is also blocked by a `codex` entry; `deepseek@work` blocks only the `work` profile).
+   (`codex/gpt-6.2-sol` is also blocked by `codex/sol` or `codex`; `deepseek@work` blocks only the `work` profile).
    `low` = available but conserve: use it only if no other suitable slot exists.
 4. Profiles narrow the registry for the project: `OFF` — no slots of that provider (`claude OFF`: no orch-*
    subagents and no `orch run claude` — do it yourself or route elsewhere); `models:` — only these;
@@ -93,7 +94,7 @@ the project rules (CLAUDE.md, AGENTS.md) itself — put only the task in the pro
    the executor doesn't see our conversation.
 2. Writing task in parallel with other work → `orch worktree add <name>`, then `--cd <path>`.
 3. Launch **in the background** (Bash, `run_in_background: true`); `--task` is for the usage log:
-   `orch run codex --model gpt-6.1-terra --effort high --mode write --cd <path> --task "<short>" --prompt-file .lanewise/prompts/x.md`
+   `orch run codex --model terra --effort high --mode write --cd <path> --task "<short>" --prompt-file .lanewise/prompts/x.md`
    `orch run deepseek --model deepseek-flash --effort high --mode write --cd <path> --allow 'Bash(npm test:*)' --task "<short>" --prompt-file …`
    The DeepSeek key and the Codex account come from the project profile. `--profile <name>` — only at the
    operator's direct request.

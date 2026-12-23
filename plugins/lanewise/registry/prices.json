@@ -5,7 +5,7 @@
   "sources": {
     "claude":   { "as_of": "2026-12-22", "source": "platform.claude.com/docs/en/about-claude/pricing" },
     "codex":    { "as_of": "2026-12-22", "source": "developers.openai.com/api/docs/pricing" },
-    "deepseek": { "as_of": "2026-11-02", "source": "api-docs.deepseek.com/quick_start/pricing" }
+    "deepseek": { "as_of": "2026-12-23", "source": "api-docs.deepseek.com/quick_start/pricing" }
   },
   "usd_per_1m_tokens": {
     "fable":   { "input": 8.00, "cache_read": 0.20, "cache_write": 10.00, "output": 40.00 },

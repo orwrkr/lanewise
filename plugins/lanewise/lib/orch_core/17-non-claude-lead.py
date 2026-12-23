@@ -35,6 +35,9 @@ def private_lead():
 
 
 PRIVATE_LEAD_WHY = "this session is private (orch launch local): what it holds may not leave this machine"
+# What a private session's records outside ~/.lanewise/lead say in place of a title, a task or a description: they keep
+# numbers, times and classes only
+PRIVATE_SESSION_LABEL = "private session"
 
 
 def private_lead_refusal(what):
@@ -400,22 +403,27 @@ def start_lead(a):
     try:
         if private:
             env.update(private_lead_files(cwd, tmp))
+            env["ORCH_LEAD_LABEL"] = prof.label          # the adapter pins it in the session's settings
             # a dry run, or the check before a window, loads and writes nothing: the window's own launch does
             env.update({"ORCH_LAUNCH_CHECK_ONLY": "1" if a.dry_run or a.window else "", "ORCH_TIMEOUT": "600"})
         r = subprocess.run(adapter_command(adapter, head) + ["--launch-env"], env=env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=660 if private else 60)
-        spec = json.loads(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else None
-    except (OSError, ValueError, subprocess.TimeoutExpired) as ex:
+    except (OSError, subprocess.TimeoutExpired) as ex:
         raise SystemExit("orch: %s --launch-env failed: %s" % (adapter, ex))
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
+    spec = launch_spec(r.stdout) if r.returncode == 0 else None
     # the model a launch loaded for the session: released after the session, and also when the session never starts
+    # (read before anything else can fail: the adapter has handed it over and no longer notes it)
     release = spec.get("release") if private and isinstance(spec, dict) and isinstance(spec.get("release"), dict) \
         else None
     try:
         if not isinstance(spec, dict) or not isinstance(spec.get("set"), dict):
             print(redacted((r.stdout + r.stderr).decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed]))
+            if r.returncode == 0:
+                print("orch: %s --launch-env printed no launch spec%s" % (
+                    adapter, ": a model it loaded may still be loaded (orch local scan shows it)" if private else ""))
             return r.returncode or 1
         said = redacted(r.stderr.decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed])
         if said:                                     # what the adapter checked and loaded
@@ -478,6 +486,9 @@ def start_lead(a):
             if a.window:
                 print("Window: %s" % (" ".join(window[0]) if window else "none — no terminal to open here"))
             print("Command: %s" % " ".join(cmd))
+            if private:
+                print("  (its --settings and --append-system-prompt-file files are written at launch, once every check "
+                      "has passed: a dry run writes neither)")
             for name in sorted(n for n in lead if os.environ.get(n) != lead[n]):
                 print("  %s=%s" % (name, masked(name, lead[name])))
             return 0
@@ -494,9 +505,12 @@ def start_lead(a):
                 raise SystemExit("orch: %s is set in this shell only, and the new terminal does not inherit it: %s, "
                                  "or set ORCH_TERMINAL" % (", ".join(missing), key_line_hint(missing[0])))
             return open_window(window, cwd, prof.label)
-        if not IS_WINDOWS and not a.hold and not release:
-            os.execve(cmd[0], cmd, lead)                # the session replaces orch
-        proc = subprocess.Popen(cmd, env=lead)
+        try:
+            if not IS_WINDOWS and not a.hold and not release:
+                os.execve(cmd[0], cmd, lead)            # the session replaces orch
+            proc = subprocess.Popen(cmd, env=lead)
+        except OSError as ex:
+            raise SystemExit("orch: cannot start %s: %s" % (cmd[0], ex))
         while True:
             try:
                 rc = proc.wait()
@@ -513,10 +527,24 @@ def start_lead(a):
                 print("orch: could not unload the session's model: %s" % ex)
 
 
+def launch_spec(stdout):
+    """The JSON object `--launch-env` printed: the whole of stdout, else its last line (a line printed before it by
+    something else), else None."""
+    text = stdout.decode("utf-8", "replace").strip()
+    for candidate in (text, text.rsplit("\n", 1)[-1]):
+        try:
+            value = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
 def private_lead_files(cwd, tmp):
     """A private lead's files, as the adapter's environment: the project rules (CLAUDE.md and AGENTS.md, which the
     session's user settings do not load), assembled into the temporary folder `tmp`, and the launch's own folder in the
-    personal folder, out of the project and of the session's Edit and Write tools, where the adapter keeps them and its
+    personal folder, out of the project and of the session's file-writing tools, where the adapter keeps them and its
     settings file once every check has passed (a dry run or a refused launch writes nothing there)."""
     import hashlib
     rules = Path(tmp) / "rules.md"

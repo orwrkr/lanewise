@@ -12,15 +12,23 @@
   cloud models refused, LM Link clearly off on the server `lms` manages, the memory check, the scrubbed environment
   (none of your `ANTHROPIC_*`/`CLAUDE_*` variables), Claude Code's background traffic off, the dead proxy for all but
   loopback, `--strict-mcp-config` and `--setting-sources user` (so the project's hooks do not run). Also: its own config
-  folder `~/.lanewise/lead/local-<platform>/` (no login, plugin or setting of yours), the plugin loaded with
+  folder `~/.lanewise/lead/local-<platform>/` (no login, plugin or setting of yours; a launch is refused while its own
+  user settings hold a key the managed settings check refuses, or `availableModels`), the plugin loaded with
   `--plugin-dir`, and a settings file and the project rules (`CLAUDE.md`, `AGENTS.md`) in
-  `~/.lanewise/lead/launch/<project>/`, out of the project, written only once every check has passed. The settings
-  deny `WebFetch`, `WebSearch`, the `orch-*` subagents by their scoped and bare names (they would run on the local
-  model anyway), the commands that start another lane, a manual task or another lead (`orch run claude|claude-sdk|codex
-  |deepseek`, `orch handoff`, `orch launch deepseek`, `codex`, `claude`), `Edit` and `Write` in `~/.lanewise/lead/`, and
-  every deny rule of the project's own; the status line is orch's. No variable named in `secrets.env` or a profile, or
-  with a KEY, TOKEN, SECRET, PASS, PWD, PAT or CREDENTIALS part or APIKEY, PASSWORD or PASSWD anywhere in its name,
-  or whose value is a URL with a password, nor `SSH_AUTH_SOCK`; and `ORCH_TELEGRAM=off`, `ORCH_BALANCE=off`.
+  `~/.lanewise/lead/launch/<project>/`, out of the project, written only once every check has passed. The settings deny
+  `WebFetch`, `WebSearch`, the `orch-*` subagents by their scoped and bare names (they would run on the local model
+  anyway), the commands that start another lane, a manual task or another lead (`orch run claude|claude-sdk|codex
+  |deepseek`, `orch handoff`, `orch launch deepseek`, `codex`, `claude`), in Bash and PowerShell, by prefix and with
+  options before the provider (`orch run * claude *`); `Edit` in `~/.lanewise/lead/` (an `Edit` rule covers every tool
+  that writes a file; a `Write` rule matches nothing); `Read` of `secrets.env` (the personal folder's and the
+  project's); and every deny rule of the project's own, a `/path` one made absolute at the project's root. They pin the
+  endpoint, the token's placeholder, every model, the traffic switches, the proxies and the private marks in their
+  `env`, above any user settings, and allow no model but the launched one (`availableModels`); the status line is
+  orch's. No variable named in `secrets.env` or a profile, or that has a KEY, TOKEN, SECRET, SECRETS, PASS, PWD, PAT,
+  AUTH or CREDENTIALS part or APIKEY, PASSWORD, PASSWD or PASSPHRASE anywhere in it, or holds a URL with a user name or
+  a password, nor `SSH_AUTH_SOCK` or `OTEL_EXPORTER_OTLP_HEADERS`; and `ORCH_TELEGRAM=off`, `ORCH_BALANCE=off`. A launch
+  on Ollama warns when Ollama lists cloud models: Claude Code also allows a model id that extends the allowed one
+  (`<id>-cloud`).
 - **A model that cannot lead is refused up front** (exit 75): the lead's prompt (Claude Code's full prompt and tools,
   the plugin's skill and lists, the project rules) plus an answer and room to work must fit the new profile field
   `lead_ctx` (default 65536) and the model's maximum; the refusal gives the figures and the setting to change. The
@@ -37,7 +45,16 @@
   and events, Telegram sends nothing, and the session's tokens count as local, at $0, by a mark in its own counter file,
   so that folding other sessions' counters from inside it keeps their providers.
 - **Its conversations are private elsewhere**: every other guarded session treats `~/.lanewise/lead/` as a private
-  path, with or without a private path list.
+  path, with or without a private path list, by its real path too (a link or junction). The hook launcher reads the
+  call itself and lets a file tool whose input does not say `lead` pass with no Python, so other sessions pay little
+  for it; such a call can reach the folder only through a link made outside Claude Code. This holds in Claude Code
+  sessions that load this plugin; Codex, manual agents and other programs read the folder freely.
+- **What a private session leaves outside `~/.lanewise/lead/` is numbers only**: its usage snapshot has no title and
+  no subagent's task (`private session` in their place), its activity file times and classes but no description,
+  command words, note or error; every `orch run local` from it, `--private` or not, keeps its run folder in
+  `~/.lanewise/lead/runs/<id>/` (an agent run's Claude Code folder inside it) and a neutral task in the usage log.
+- `orch launch` reads the adapter's launch spec from the last line when other output came before it, and says when
+  there is none; a session that cannot start still releases the model its launch loaded.
 - Verified with the self-test's fake servers and a fake `claude` (section 58-local-lead); what needs a live check is
   listed in `orch guide local` (A local lead).
 

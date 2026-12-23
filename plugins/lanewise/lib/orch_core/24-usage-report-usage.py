@@ -240,10 +240,14 @@ def log_session(data):
     # cost_usd is Claude Code's own totalCostUSD; spend_usd is our token×price estimate for the lead's API billing,
     # the sum of spend_parts: each message priced at its own time, split where a counter may start
     parts = session_spend_parts(lead, info["messages"]) if lead else None
+    rows, title = info["rows"], info["title"]
+    if private_lead():          # a private session's snapshot keeps numbers only: no title, no subagent's task
+        title = PRIVATE_SESSION_LABEL
+        rows = [dict(r, task=PRIVATE_SESSION_LABEL if r.get("task") else r.get("task")) for r in rows]
     rec = {"kind": "session", "session": data.get("session_id") or info["session"], "project": canon_path(proj),
-           "project_path": str(proj), "title": info["title"], "start": info["start"], "end": info["end"],
+           "project_path": str(proj), "title": title, "start": info["start"], "end": info["end"],
            "cost_usd": info["cost_usd"], "spend_usd": sum(p["spend_usd"] for p in parts) if lead else None,
-           "rows": info["rows"], "lead": lead}
+           "rows": rows, "lead": lead}
     if lead:
         rec["spend_parts"] = parts
     ledger_append(rec)

@@ -939,12 +939,15 @@ def cmd_run(a):
     if handoff:
         load_meta(handoff)                 # a reclaimed pooled task this run executes: must exist
     run_id = "%s-%s-%s" % (provider[:3], now().strftime("%m%d-%H%M%S"), rand_suffix())
-    run_dir = state_dir(create=True) / "runs" / run_id
+    # a run from a private session (orch launch local) is kept as privately as the session, --private or not: its
+    # folder in the local lead's folder (which the guard keeps from every other session), a neutral task in the ledger
+    kept_private = private_lead()
+    run_dir = (ORCH_HOME / "lead" / "runs" if kept_private else state_dir(create=True) / "runs") / run_id
     run_dir.mkdir(parents=True)
     (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
     out_file = run_dir / "output.md"
     log_file = run_dir / "log.txt"
-    task = task_title(prompt, a.task)
+    task = PRIVATE_SESSION_LABEL if kept_private else task_title(prompt, a.task)
     meta = {"id": run_id, "provider": provider, "profile": prof.name if prof.explicit else None,
             "profile_source": prof.source, "model": model, "effort": effort, "mode": a.mode, "task": task,
             "session": session_id(), "cwd": str(cwd), "started": iso(now()), "adapter": str(adapter),

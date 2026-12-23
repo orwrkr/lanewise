@@ -96,6 +96,23 @@ def activity_enabled():
         and not (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").startswith("sdk")
 
 
+def activity_private(rec):
+    """`rec` as a private session (orch launch local) keeps it outside ~/.lanewise/lead: times and classes, no
+    description, waiting command's words, note, reason or error text."""
+    rec = dict(rec)
+    if isinstance(rec.get("bg"), dict):
+        rec["bg"] = dict(rec["bg"], desc="")
+    elif isinstance(rec.get("bg"), list):
+        rec["bg"] = [dict(b, desc="") if isinstance(b, dict) else b for b in rec["bg"]]
+    if rec.get("wait"):
+        rec["wait"] = "command"
+    for key in ("text", "reason"):
+        if rec.get(key):
+            rec[key] = PRIVATE_SESSION_LABEL
+    rec.pop("err", None)
+    return rec
+
+
 def activity_append(sid, rec, first=True):
     """Append one line; a new file starts with the session's project and Claude Code's process id (not with
     first=False: a line about another session's past, which may belong to another project). Never raises."""
@@ -103,6 +120,8 @@ def activity_append(sid, rec, first=True):
     if path is None:
         return False
     try:
+        if private_lead():
+            rec = activity_private(rec)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             if f.tell() == 0 and first:

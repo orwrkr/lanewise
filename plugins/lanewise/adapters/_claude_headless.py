@@ -6,6 +6,7 @@
 # 0.36.0 and ~/.orchestra before 0.35.0), copy this file next to it.
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -119,10 +120,32 @@ def tool_policy():
     return "Read,Grep,Glob,Bash" + web, allowed
 
 
+# the tools whose rules take a path: `/path` in a project's settings is relative to the project's root
+PATH_RULE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "NotebookRead", "Glob", "Grep", "LS")
+
+
+def rule_path(path):
+    """A path in Claude Code's permission rules: `//` and the absolute path, a Windows one in the POSIX form Claude Code
+    matches against (`C:\\path\\to\\x` → `//c/path/to/x`)."""
+    text = Path(path).as_posix()
+    if re.match(r"^[A-Za-z]:/", text):
+        text = "/" + text[0].lower() + text[2:]
+    return "/" + text if text.startswith("/") else text
+
+
+def anchored_rule(rule, root):
+    """A project's path rule with a `/path` anchor, made absolute (`//<root>/path`): forwarded in a --settings file or
+    on the command line, `/path` would be read from another folder. `//`, `~/` and relative forms are kept."""
+    m = re.match(r"^\s*([A-Za-z]+)\((/(?!/).*)\)\s*$", rule, re.S)
+    if not m or m.group(1) not in PATH_RULE_TOOLS:
+        return rule
+    return "%s(%s%s)" % (m.group(1), rule_path(root).rstrip("/"), m.group(2))
+
+
 def settings_deny(say, kinds=("Read", "Bash")):
     """The target project's permissions.deny rules of these tools (every one with `kinds=None`: a local lead's).
     `--setting-sources user` skips the project's settings, so orch forwards the deny rules the worker would otherwise
-    lose."""
+    lose, a `/path` one made absolute (anchored_rule)."""
     deny = []
     d = Path(os.environ.get("ORCH_CWD") or ".").resolve()
     for _ in range(8):
@@ -140,7 +163,7 @@ def settings_deny(say, kinds=("Read", "Bash")):
             if isinstance(rules, list):
                 for rule in rules:
                     if isinstance(rule, str) and rule.strip() and (kinds is None or rule.split("(", 1)[0] in kinds):
-                        deny.append(rule)
+                        deny.append(anchored_rule(rule, d))
         if (d / ".git").exists() or any((d / name).exists() for name in STATE_DIR_NAMES):
             break
         if d.parent == d:

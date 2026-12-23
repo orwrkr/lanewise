@@ -53,6 +53,11 @@ with open(os.environ["FAKE_LEAD_LOG"], "w", encoding="utf-8") as f:
                "rules": text(opt("--append-system-prompt-file")), "loaded": loaded, "lock_held": held,
                "onboarded": state.get("hasCompletedOnboarding"),
                "marker": os.path.exists(os.path.join(os.environ["ORCH_HOME"], ".local-loaded.json"))}, f)
+# FAKE_LEAD_WRITE=name=content: the session changes the fake server's state (a model reloaded meanwhile)
+if os.environ.get("FAKE_LEAD_WRITE"):
+    name, _, content = os.environ["FAKE_LEAD_WRITE"].partition("=")
+    with open(os.path.join(os.environ["FAKE_LOCAL_DIR"], name), "w", encoding="utf-8") as f:
+        f.write(content)
 EOF
 cat > "$T/fakebin/fake_term_rec.py" <<'EOF'
 import json, os, sys
@@ -68,7 +73,7 @@ export ORCH_CLAUDE_BIN; ORCH_CLAUDE_BIN="$(native "$T/fakebin/fake_lead.py")"
 LL="$T/lead-proj"; mkdir -p "$LL/.claude" && cd "$LL" || die "cannot create the lead project"
 git init -q && git config user.email t@t && git config user.name t
 echo "hello" > app.txt; echo "LEAD-RULES-MARKER" > AGENTS.md; echo "LEAD-CLAUDE-MARKER" > CLAUDE.md
-printf '{"permissions": {"deny": ["Bash(rm -rf:*)", "Edit(secret/**)", "WebFetch(domain:example.com)"]}}\n' > .claude/settings.json
+printf '{"permissions": {"deny": ["Bash(rm -rf:*)", "Edit(secret/**)", "WebFetch(domain:example.com)", "Read(/anchored/**)", "Read(//abs/kept)", "Read(~/home-kept)"]}}\n' > .claude/settings.json
 git add . && git commit -qm init
 LLN="$(native "$LL")"
 $ORCH profile use local inherit --default >/dev/null 2>&1
@@ -120,6 +125,19 @@ not_led "…no session for either"
 [[ ! -e "$ORCH_HOME/lead" && ! -e "$LL/.lanewise/lead" ]] && ok "a refused launch writes nothing (no settings, rules or config folder)" \
   || bad "a refused launch wrote files: $(ls -R "$ORCH_HOME/lead" "$LL/.lanewise" 2>&1 | head -5)"
 
+# the lead's own user settings (its config folder, loaded by --setting-sources user) may not reach away or add models
+LCFG="$ORCH_HOME/lead/local-$($PY -c 'import sys; print(sys.platform)')"
+mkdir -p "$LCFG"
+printf '{"env": {"HTTPS_PROXY": "http://proxy.example.invalid"}, "hooks": {"Stop": []}}\n' > "$LCFG/settings.json"
+lreset_lead; printf '131072' > "$LD/lm-max-ctx"
+out=$(launch); expect_rc 75 $? "the lead's user settings with env and hooks → exit 75"
+contains "$out" "settings.json (env, hooks)" "…naming the file and the keys"
+printf '{"availableModels": ["far:cloud"]}\n' > "$LCFG/settings.json"
+out=$(launch); expect_rc 75 $? "…and with an availableModels list that would add a model"
+not_led "…no session"
+lcheck '[r for r in l if r["path"] == "/api/v1/models/load"] == []' "…refused before any model is loaded"
+rm -rf "$ORCH_HOME/lead"
+
 # LM Studio: the model loaded with lead_ctx, the session isolated, the instance unloaded when it ends
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
 cp "$ORCH_HOME/secrets.env" "$T/secrets.lead.bak" 2>/dev/null || : > "$T/secrets.lead.bak"
@@ -128,6 +146,8 @@ out=$(ANTHROPIC_API_KEY=sk-parent-key ANTHROPIC_AUTH_TOKEN=parent-token ANTHROPI
   CLAUDE_CODE_OAUTH_TOKEN=parent-oauth GITHUB_TOKEN=ghp-parent LEAD_FILE_VAR=from-the-file AWS_SECRET_ACCESS_KEY=x \
   MYSQL_PWD=x PGPASSWORD=x GITHUB_PAT=x SOMEAPIKEY=x SSH_AUTH_SOCK=/path/to/agent.sock \
   DATABASE_URL=postgres://me:pw@db.example.invalid/x LEAD_PLAIN_VAR=kept \
+  NPM_AUTH=x GPG_PASSPHRASE=x VAULT_SECRETS=x OTEL_EXPORTER_OTLP_HEADERS=x REPO_URL=https://tok123@git.example.invalid/r \
+  DOCS_URL=https://docs.example.invalid/a@b \
   HTTPS_PROXY=http://proxy.example.invalid:8080 https_proxy=http://proxy.example.invalid:8080 \
   http_proxy=http://proxy.example.invalid:8080 all_proxy=socks5://proxy.example.invalid:1080 \
   launch -- --resume); expect_rc 0 $? "orch launch local on LM Studio"
@@ -139,15 +159,21 @@ lacks "$out" "sk-parent-key" "…never printing a value"
 lchk 'opt("--model") == "inst-1" and "--strict-mcp-config" in a and opt("--setting-sources") == "user" and same(opt("--plugin-dir"), plugin) and a[-1] == "--resume"' "claude: the loaded instance, no MCP servers, user settings only, the plugin, the operator's arguments last"
 lchk '"LEAD-RULES-MARKER" in r["rules"] and "LEAD-CLAUDE-MARKER" in r["rules"]' "the project rules in the appended system prompt"
 lchk 's["permissions"]["deny"][:2] == ["WebFetch", "WebSearch"] and all(("Agent(lanewise:%s)" % f[:-3]) in s["permissions"]["deny"] and ("Agent(%s)" % f[:-3]) in s["permissions"]["deny"] for f in os.listdir(os.path.join(plugin, "agents")) if f.startswith("orch-"))' "settings: no web tools, no orch-* subagents by their scoped and bare names"
-lchk '{"Bash(orch run claude:*)", "Bash(orch run claude-sdk:*)", "Bash(orch run codex:*)", "Bash(orch run deepseek:*)", "Bash(orch handoff:*)", "Bash(orch launch deepseek:*)", "Bash(codex:*)", "Bash(claude:*)"} <= set(s["permissions"]["deny"])' "settings: the commands of other lanes and leads denied"
-lchk '{"Bash(rm -rf:*)", "Edit(secret/**)", "WebFetch(domain:example.com)"} <= set(s["permissions"]["deny"])' "settings: every deny rule of the project's own, not only Read and Bash"
-lchk 'any(x.startswith("Edit(//") and x.endswith("/lead/**)") for x in s["permissions"]["deny"]) and {"Write" + x[4:] for x in s["permissions"]["deny"] if x.startswith("Edit(//")} == {x for x in s["permissions"]["deny"] if x.startswith("Write(//")} and {"Edit" + x[5:] for x in s["permissions"]["deny"] if x.startswith("Write(//")} <= set(s["permissions"]["deny"])' "settings: no Edit or Write in the lead's folder (settings, rules, config folder)"
+lchk 'all({"%s(orch run claude:*)" % t, "%s(orch run claude-sdk:*)" % t, "%s(orch run codex:*)" % t, "%s(orch run deepseek:*)" % t, "%s(orch handoff:*)" % t, "%s(orch launch deepseek:*)" % t, "%s(codex:*)" % t, "%s(claude:*)" % t} <= set(s["permissions"]["deny"]) for t in ("Bash", "PowerShell"))' "settings: the commands of other lanes and leads denied, in Bash and PowerShell"
+lchk 'all({"%s(orch run * %s *)" % (t, p) for p in ("claude", "claude-sdk", "codex", "deepseek")} | {"%s(orch run * %s)" % (t, p) for p in ("claude", "claude-sdk", "codex", "deepseek")} | {"%s(orch launch * deepseek*)" % t} <= set(s["permissions"]["deny"]) for t in ("Bash", "PowerShell"))' "…also with options before the provider (orch run --task t claude …)"
+lchk '{"Bash(rm -rf:*)", "Edit(secret/**)", "WebFetch(domain:example.com)", "Read(//abs/kept)", "Read(~/home-kept)"} <= set(s["permissions"]["deny"])' "settings: every deny rule of the project's own, not only Read and Bash"
+lchk 'sys.path.insert(0, os.environ["FAKE_ADAPTERS"]) or __import__("_claude_headless").rule_path(os.path.realpath(".")) + "/anchored/**" in [x[5:-1] for x in s["permissions"]["deny"] if x.startswith("Read(")] and "Read(/anchored/**)" not in s["permissions"]["deny"]' "…a /path rule made absolute at the project's root (in a --settings file it would be read from the settings' folder)"
+lchk 'any(x.startswith("Edit(//") and x.endswith("/lead/**)") for x in s["permissions"]["deny"]) and not any(x.startswith("Write(") for x in s["permissions"]["deny"])' "settings: no Edit in the lead's folder (settings, rules, config folder), and no Write rule, which matches nothing"
+lchk 'sum(x.startswith("Read(//") and x.endswith("/.lanewise/secrets.env)") for x in s["permissions"]["deny"]) >= 1 and any(x.startswith("Read(//") and x.endswith("/" + os.path.basename(os.environ["ORCH_HOME"]) + "/secrets.env)") for x in s["permissions"]["deny"])' "settings: no Read of secrets.env, the personal folder's or the project's"
+lchk 'all(s["env"][k] == e[k] for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")) and s["env"]["ALL_PROXY"] == "" and s["env"]["ORCH_LEAD_PRIVATE"] == "1" and s["env"]["ORCH_LEAD"] == "local@lead" and s["env"]["ORCH_LEAD_MODEL"] == "lmstudio:vendor/small-7b"' "settings: the endpoint, models, proxies, traffic switches and private marks pinned in env, above any user settings"
+lchk 's["availableModels"] == ["inst-1"]' "settings: availableModels is the launched model alone (no /model or subagent model beside it)"
 lchk 'same(os.path.dirname(opt("--settings")), os.path.dirname(opt("--append-system-prompt-file"))) and same(os.path.dirname(os.path.dirname(opt("--settings"))), os.path.join(os.environ["ORCH_HOME"], "lead", "launch")) and not os.path.exists(os.path.join(".lanewise", "lead"))' "settings and rules in the lead's folder in ~/.lanewise, not in the project"
 lchk 's["statusLine"]["command"].endswith("statusline") and "bin/orch" in s["statusLine"]["command"]' "settings: orch's status line"
 lchk '{k for k in e if k.startswith("ANTHROPIC_")} == {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"} and e["ANTHROPIC_AUTH_TOKEN"] == "local"' "no ANTHROPIC_* of yours: no key, token or endpoint"
 lchk 'e["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:%s" % os.environ["FAKE_LMS_PORT"] and {e[k] for k in e if k.endswith("_MODEL") and k.startswith(("ANTHROPIC_", "CLAUDE_"))} == {"inst-1"}' "every model (main, background, subagents) is the local one"
 lchk 'not {"CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN", "LEAD_FILE_VAR", "AWS_SECRET_ACCESS_KEY"} & set(e)' "no cloud credential: no OAuth token, no key variable, nothing from secrets.env"
 lchk 'not {"MYSQL_PWD", "PGPASSWORD", "GITHUB_PAT", "SOMEAPIKEY", "SSH_AUTH_SOCK", "DATABASE_URL"} & set(e) and e.get("LEAD_PLAIN_VAR") == "kept"' "no password, PAT, APIKEY, SSH agent or URL with a password either; other variables kept"
+lchk 'not {"NPM_AUTH", "GPG_PASSPHRASE", "VAULT_SECRETS", "OTEL_EXPORTER_OTLP_HEADERS", "REPO_URL"} & set(e) and e.get("DOCS_URL") == "https://docs.example.invalid/a@b"' "…nor an AUTH or SECRETS part, a PASSPHRASE, the OpenTelemetry headers or a URL with a token as its user name; an @ in a URL's path is kept"
 lchk 'e["HTTPS_PROXY"] == e["HTTP_PROXY"] == "http://127.0.0.1:9" and e["NO_PROXY"] == "127.0.0.1,localhost,::1" and "ALL_PROXY" not in e' "a dead proxy for everything but loopback"
 lchk 'os.name == "nt" or (e.get("https_proxy") == e.get("http_proxy") == "http://127.0.0.1:9" and e.get("no_proxy") == "127.0.0.1,localhost,::1" and "all_proxy" not in e)' "…the lower-case proxy variables too, inherited or not (POSIX)"
 lchk 'all(e.get(k) == "1" for k in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "DISABLE_FEEDBACK_COMMAND", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", "CLAUDE_CODE_DISABLE_AUTO_MEMORY")) and e["ORCH_TELEGRAM"] == e["ORCH_BALANCE"] == "off"' "Claude Code's own traffic (all eight switches), Telegram and balance checks off"
@@ -163,12 +189,44 @@ printf '{"vendor/small-7b": [["vendor/small-7b", 131072]]}' > "$LD/lm-loaded"
 out=$(launch); expect_rc 0 $? "orch launch local with the model already loaded"
 lchk 'opt("--model") == "vendor/small-7b"' "…the instance that was there"
 lstate 's.get("vendor/small-7b") == [["vendor/small-7b", 131072]]' "…and it stays loaded"
+# what a launch loaded is released only as it left it, also when the session never starts or the spec follows other output
+lreset_lead; printf '131072' > "$LD/lm-max-ctx"
+out=$(FAKE_LEAD_WRITE='lm-loaded={"vendor/small-7b": [["inst-1", 4096]]}' launch)
+expect_rc 0 $? "a session in which the launched LM Studio instance was reloaded with another context"
+lstate 's.get("vendor/small-7b") == [["inst-1", 4096]]' "…leaves it loaded: it is no longer as the launch left it"
+lreset_lead; printf '131072' > "$LD/lm-max-ctx"
+out=$(ORCH_CLAUDE_BIN="$(native "$T/no-such-dir/claude")" launch); rc=$?
+[[ $rc -ne 0 ]] && ok "a session that cannot start → an error (rc=$rc)" || bad "a launch whose claude cannot start returned 0"
+contains "$out" "orch: cannot start .*no-such-dir" "…saying what could not start"
+lstate 's.get("vendor/small-7b") == []' "…and the instance the launch loaded is unloaded"
+mkdir -p "$ORCH_HOME/adapters"
+{ head -n 18 "$PLUGIN/adapters/local"; cat <<'EOF'
+import os, subprocess, sys
+r = subprocess.run([sys.executable, os.path.join(os.environ["FAKE_ADAPTERS"], "local")] + sys.argv[1:],
+                   stdout=subprocess.PIPE)
+out = r.stdout.decode("utf-8")
+if "--launch-env" in sys.argv:
+    out = os.environ.get("FAKE_NOISE", "") + ("" if os.environ.get("FAKE_NOISE_ONLY") else out)
+sys.stdout.write(out)
+sys.exit(r.returncode)
+EOF
+} > "$ORCH_HOME/adapters/local"
+lreset_lead; printf '131072' > "$LD/lm-max-ctx"
+out=$(FAKE_NOISE=$'a line before the spec\n' launch); expect_rc 0 $? "a launch spec printed after another line still starts the session"
+lstate 's.get("vendor/small-7b") == []' "…and what the launch loaded is released after it"
+lreset_lead; printf '131072' > "$LD/lm-max-ctx"
+out=$(FAKE_NOISE='not a spec' FAKE_NOISE_ONLY=1 launch); rc=$?
+[[ $rc -ne 0 ]] && ok "--launch-env that prints no spec → an error (rc=$rc)" || bad "a launch without a spec returned 0"
+contains "$out" "printed no launch spec: a model it loaded may still be loaded" "…saying a model may still be loaded"
+not_led "…no session"
+rm -f "$ORCH_HOME/adapters/local"
 # --dry-run and --window: the checks, no load, no file written
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
 rm -rf "$ORCH_HOME/lead/launch"
 out=$(launch --dry-run); expect_rc 0 $? "orch launch local --dry-run"
 contains "$out" "Command: .*--model vendor/small-7b --strict-mcp-config" "…prints the command"
 contains "$out" "ORCH_LEAD_PRIVATE=1" "…and the environment"
+contains "$out" "files are written at launch, once every check has passed: a dry run writes neither" "…saying its settings and rules files are written at launch"
 lcheck '[r for r in l if r["path"] == "/api/v1/models/load"] == []' "…and loads nothing"
 not_led "…no session"
 [[ ! -e "$ORCH_HOME/lead/launch" && ! -e "$LL/.lanewise/lead" ]] && ok "…and writes no settings or rules file" \
@@ -203,8 +261,14 @@ not_led "…no session"
 lreset_lead; printf '131072' > "$LD/ollama-max-ctx"; printf '65536' > "$LD/ollama-default-ctx"
 out=$(launch --model small); expect_rc 0 $? "orch launch local on Ollama"
 contains "$out" "Lead: Local@lead · ollama:small:7b — a private session" "…the Ollama model leads"
+contains "$out" "warning: Ollama lists cloud models (far:cloud)" "…warning that Ollama lists cloud models"
 lchk 'opt("--model") == "small:7b" and e["ANTHROPIC_BASE_URL"] == "http://" + os.environ["OLLAMA_HOST"] and r["loaded"] == {"small:7b": 65536}' "…loaded before the session, with lead_ctx"
 lcheck 'unloads == [{"model": "small:7b", "messages": [], "keep_alive": 0}]' "…and unloaded when the session ends"
+lreset_lead; printf '131072' > "$LD/ollama-max-ctx"; printf '65536' > "$LD/ollama-default-ctx"
+out=$(FAKE_LEAD_WRITE='ollama-loaded={"small:7b": 4096}' launch --model small)
+expect_rc 0 $? "an Ollama session whose model was reloaded with another context"
+contains "$out" "small:7b is loaded with a context of 4096 now" "…says so"
+lcheck 'unloads == []' "…and leaves it loaded"
 
 # inside the private session: only the local lane, the status says what it is
 pl() { env ORCH_LEAD=local@lead ORCH_LEAD_PRIVATE=1 ORCH_LEAD_MODEL=lmstudio:vendor/small-7b \
@@ -218,8 +282,20 @@ out=$(pl $ORCH handoff new --title t 2>&1); expect_rc 75 $? "orch handoff new fr
 contains "$out" "PRIVATE_LEAD orch handoff new (a manual agent works in the cloud)" "…a manual agent is cloud"
 out=$(pl $ORCH launch deepseek --dry-run 2>&1); expect_rc 75 $? "orch launch deepseek from a private session → exit 75"
 lreset_lead
-out=$(pl $ORCH run local --model small --input app.txt --task t "x" 2>&1); expect_rc 0 $? "orch run local from a private session runs"
+out=$(pl $ORCH run local --model small --input app.txt --task priv-run-marker "priv-prompt-marker" 2>&1)
+expect_rc 0 $? "orch run local from a private session runs"
 lacks "$out" "PRIVATE_LEAD" "…unrefused"
+grep -l "priv-prompt-marker" "$ORCH_HOME"/lead/runs/loc-*/prompt.md >/dev/null 2>&1 \
+  && ok "…its run folder kept in the local lead's folder, without --private" || bad "no run folder in ~/.lanewise/lead/runs"
+grep -rl "priv-prompt-marker" "$LL/.lanewise" >/dev/null 2>&1 && bad "the private session's run left its prompt in the project" \
+  || ok "…none in the project"
+$PY - "$(native "$ORCH_HOME/usage.jsonl")" <<'EOF' && ok "…and the usage log keeps a neutral task, not its own" || bad "the usage log kept the private run's task"
+import json, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+runs = [json.loads(l) for l in text.splitlines() if '"kind": "run"' in l or '"kind":"run"' in l]
+assert "priv-run-marker" not in text and "priv-prompt-marker" not in text
+assert runs and runs[-1]["provider"] == "local" and runs[-1]["task"] == "private session", runs[-1:]
+EOF
 # every local run from a private session gets the private checks, --private or not
 lreset_lead
 out=$(FAKE_LINK=on $ORCH run local --model medium --input app.txt --task t "x" 2>&1); expect_rc 0 $? "outside a private session LM Link on only warns a run that is not --private"
@@ -234,6 +310,8 @@ out=$(pl $ORCH run local --model medium --task t "x" 2>&1); expect_rc 75 $? "a l
 contains "$out" "A private agent run (and any from a private session) does not start" "…as for a private run"
 not_led "…no Claude Code started"
 rm -f "$T/managed/managed-settings.json"
+out=$(pl $ORCH run local --model medium --task t "x" 2>&1)
+lchk 'os.path.normcase(os.path.realpath(e["CLAUDE_CONFIG_DIR"])).startswith(os.path.normcase(os.path.realpath(os.path.join(os.environ["ORCH_HOME"], "lead", "runs"))))' "a local agent run from a private session keeps its Claude Code folder (transcripts) in its run folder, without --private"
 out=$(pl $ORCH status)
 contains "$out" "Lead: Local@lead · lmstudio:vendor/small-7b (orch launch) — private" "status: the lead is local and the session private"
 contains "$(flat "$out")" "nothing of this session leaves the machine: only orch run local" "…and what that means"
@@ -248,6 +326,51 @@ contains "$out" "Private · Local@lead · inst-1" "status line: private, the loc
 out=$(pl env -u ORCH_TELEGRAM $ORCH telegram send "x" 2>&1); rc=$?
 [[ $rc -ne 0 ]] && ok "telegram send from a private session is refused (rc=$rc)" || bad "telegram send from a private session: rc=0"
 contains "$out" "sending to Telegram is off (a private session" "…as a private session"
+
+# a private session leaves numbers only outside ~/.lanewise/lead: no title or task in the usage log's snapshot, no
+# description, waiting command's words or note in its activity file
+PTR="$T/privtr"; mkdir -p "$PTR/s-priv-end/subagents"
+$PY - "$(native "$PTR")" <<'EOF'
+import json, os, sys
+d = sys.argv[1]
+u = {"input_tokens": 10, "output_tokens": 2}
+line = lambda ev: json.dumps(ev, separators=(",", ":")) + "\n"          # compact, as Claude Code writes it
+with open(os.path.join(d, "s-priv-end.jsonl"), "w", encoding="utf-8") as f:
+    f.write(line({"type": "ai-title", "aiTitle": "priv-title-marker"}))
+    f.write(line({"type": "assistant", "timestamp": "2026-12-20T10:00:00Z",
+                  "message": {"id": "m1", "model": "inst-1", "usage": u}}))
+with open(os.path.join(d, "s-priv-end", "subagents", "agent-a1.jsonl"), "w", encoding="utf-8") as f:
+    f.write(line({"type": "assistant", "isSidechain": True, "agentId": "a1", "timestamp": "2026-12-20T10:01:00Z",
+                  "message": {"id": "m2", "model": "inst-1", "usage": u}}))
+with open(os.path.join(d, "s-priv-end", "subagents", "agent-a1.meta.json"), "w", encoding="utf-8") as f:
+    json.dump({"agentType": "Explore", "description": "priv-task-marker"}, f)
+EOF
+printf '{"session_id":"s-priv-end","transcript_path":"%s","cwd":"%s"}' "$(native "$PTR/s-priv-end.jsonl")" "$LLN" \
+  | pl $ORCH hook session-end >/dev/null 2>&1
+$PY - "$(native "$ORCH_HOME/usage.jsonl")" <<'EOF' && ok "a private session's usage snapshot: numbers only, a neutral title and task" \
+  || bad "a private session's usage snapshot kept its title or a subagent's task"
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+snap = [r for r in recs if r.get("kind") == "session" and r.get("session") == "s-priv-end"]
+assert snap, "no snapshot"
+r, text = snap[-1], json.dumps(snap[-1])
+assert "priv-title-marker" not in text and "priv-task-marker" not in text, text
+assert r["title"] == "private session", text
+assert any(x.get("who") == "subagent" and x.get("task") == "private session" for x in r["rows"]), text
+assert sum(x["calls"] for x in r["rows"]) == 2, text
+EOF
+for j in '{"session_id":"s-priv-act","cwd":"%s","tool_name":"Bash","tool_input":{"command":"sleep 1","description":"priv-bg-marker","run_in_background":true},"tool_response":"Command running in background with ID: b77"}' \
+         '{"session_id":"s-priv-act","cwd":"%s","tool_name":"Bash","tool_input":{"command":"sleep 99","description":"Wait for free memory priv-wait-marker"},"duration_ms":90000}'; do
+  printf "$j" "$LLN" | pl $ORCH hook post-tool >/dev/null 2>&1
+done
+printf '{"session_id":"s-priv-act","cwd":"%s","background_tasks":[{"id":"b77","type":"shell","status":"running","description":"priv-stop-marker"}]}' "$LLN" \
+  | pl $ORCH hook stop >/dev/null 2>&1
+pl env CLAUDE_CODE_SESSION_ID=s-priv-act $ORCH activity note "priv-note-marker" >/dev/null 2>&1
+act="$(cat "$ORCH_HOME/activity/s-priv-act.jsonl" 2>/dev/null)"
+contains "$act" '"bg":{"id":"b77","type":"shell","cls":"work"' "a private session's activity: a background task's time and class are kept"
+contains "$act" '"wait":"command"' "…a waiting command is kept as one"
+lacks "$act" "priv-" "…without the words of a task, a command, a wait or a note"
+contains "$act" '"text":"private session"' "…a note kept as a neutral one"
 
 # token accounting is the session's own fact: a Claude session's stale counter folded from inside a private session
 # keeps provider claude, and a private session's counter keeps provider local when anyone folds it
@@ -298,6 +421,39 @@ out=$(guard_in Read file_path "$LCONV" | pl $ORCH hook private-guard)
 [[ -z "$out" ]] && ok "…but not the private session itself" || bad "the guard denied the private session its own folder: $out"
 out=$(guard_in Read file_path "$LLN/app.txt" | $ORCH hook private-guard)
 [[ -z "$out" ]] && ok "…and nothing else is denied" || bad "the guard denied another path: $out"
+# the launcher, with the lead's folder and no list: a file tool whose input does not say `lead` passes with no Python; a
+# Read of the folder and any command still go to Python (a recording interpreter stands in the launcher's cache)
+REC_CACHE="$ORCH_HOME/.hook-python-$(sh -c 'printf %s "${OSTYPE:-posix}"')"
+rm -f "$T/hook-python.bak"; [[ -f "$REC_CACHE" ]] && cp "$REC_CACHE" "$T/hook-python.bak"
+REALPY="$(command -v "$PY")"
+printf '#!/bin/sh\necho call >> "%s"\nexec "%s" "$@"\n' "$T/python-rec.log" "$REALPY" > "$T/fakebin/python-rec"
+chmod +x "$T/fakebin/python-rec"
+printf '%s\n' "$(native "$T/fakebin/python-rec")" > "$REC_CACHE"
+ORD="$(native "$REPO")"
+rm -f "$T/python-rec.log"
+out=$(printf '{"tool_name":"Read","tool_input":{"file_path":"%s/README.md"},"cwd":"%s"}' "$ORD" "$ORD" | sh "$PLUGIN/hooks/run.sh" private-guard)
+[[ -z "$out" && ! -e "$T/python-rec.log" ]] && ok "the launcher lets a Read of an ordinary path pass with no Python started" \
+  || bad "a Read of an ordinary path: '$out', $(cat "$T/python-rec.log" 2>/dev/null | wc -l) interpreter calls"
+out=$(guard_in Read file_path "$LCONV" | sh "$PLUGIN/hooks/run.sh" private-guard)
+contains "$out" '"permissionDecision": "deny"' "…a Read of the lead's folder is denied"
+[[ -s "$T/python-rec.log" ]] && ok "…by Python, given the input the launcher read" || bad "the Read of the lead's folder did not reach Python"
+rm -f "$T/python-rec.log"
+out=$(printf '{"tool_name":"Bash","tool_input":{"command":"ls"},"cwd":"%s"}' "$ORD" | sh "$PLUGIN/hooks/run.sh" private-guard)
+[[ -z "$out" && -s "$T/python-rec.log" ]] && ok "…and a Bash command still goes to Python" || bad "a Bash command: '$out', no Python call"
+rm -f "$REC_CACHE"
+SHBIN="$(command -v sh)"
+out=$(printf '{"tool_name":"Bash","tool_input":{"command":"ls"},"cwd":"%s"}' "$ORD" | env PATH="$T/no-such-bin" "$SHBIN" "$PLUGIN/hooks/run.sh" private-guard)
+contains "$out" "cannot be checked against the local lead's folder" "with no Python 3.8+ and no list, the launcher's denial names the lead's folder"
+[[ -f "$T/hook-python.bak" ]] && cp "$T/hook-python.bak" "$REC_CACHE"
+# a personal folder reached through a link: the lead's folder is private by its real path too
+ln -s "$ORCH_HOME" "$T/home-link" 2>/dev/null
+if [[ -L "$T/home-link" ]]; then
+  out=$(guard_in Read file_path "$LCONV" | ORCH_HOME="$(native "$T/home-link")" $ORCH hook private-guard)
+  contains "$out" '"permissionDecision": "deny"' "with ORCH_HOME a link, the guard denies the lead's folder by its real path"
+  rm -f "$T/home-link"
+else
+  ok "with ORCH_HOME a link: skipped, no symbolic links here"
+fi
 mv "$T/private_paths.lead.bak" "$ORCH_HOME/private_paths.json" 2>/dev/null
 unset -f guard_in
 

@@ -90,15 +90,23 @@ class PrivateBuiltinRule(PrivateRule):
 
 
 def private_builtin_rules():
-    """[the local lead's folder] once it exists, outside a private session; else []. A personal folder that cannot be
-    searched is the list's error to report (private_read), which denies the guarded tools anyway."""
+    """[the local lead's folder, and its real path when a link or junction leads there] once it exists, outside a
+    private session; else []. A personal folder that cannot be searched is the list's error to report (private_read),
+    which denies the guarded tools anyway."""
     folder = ORCH_HOME / "lead"
     try:
         if private_lead() or not folder.is_dir():
             return []
     except OSError:
         return []
-    return [PrivateBuiltinRule(str(folder), private_norm_glob("**"))]
+    folders = [str(folder)]
+    try:
+        real = str(folder.resolve())
+        if private_key(real) != private_key(str(folder)):
+            folders.append(real)
+    except (OSError, RuntimeError):
+        pass
+    return [PrivateBuiltinRule(f, private_norm_glob("**")) for f in folders]
 
 
 def private_is_drive_key(key):

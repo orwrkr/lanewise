@@ -883,7 +883,8 @@ def cmd_run(a):
         if is_family(provider, requested):
             refresh_model_list(provider, prof, cwd)
             family = resolve_model(provider, prof.label, requested, effort=profile_effort(prof, a.effort),
-                                   allow=prof.data.get("models") or None)
+                                   allow=prof.data.get("models") or None,
+                                   record=not model_list_withheld(provider, prof))   # a withheld list: no move
         model, effort, notes, denied = profile_limits(prof, family["model"] if family and a.model else a.model,
                                                       a.effort, a.mode)
         if family and not a.model:

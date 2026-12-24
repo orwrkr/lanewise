@@ -191,6 +191,13 @@ out=$(ORCH_HOME="$NH" ORCH_MODEL_LISTS=off FAKE_CODEX=ok $ORCH run codex --model
 [[ $(nm_exec_model) == gpt-6.2-sol ]] && ok "…a run of sol runs the known gpt-6.2-sol" || bad "ran $(nm_exec_model)"
 contains "$out" "orch: Codex sol → gpt-6.2-sol, unchecked: model lists are off (ORCH_MODEL_LISTS)" "…and says it is unchecked"
 [[ $(nm_codex_reads) -eq $cxo ]] && ok "…and reads no list" || bad "a list was read with lists off"
+out=$(FAKE_CODEX=ok nm run codex --model sol "x")
+[[ $(nm_exec_model) == gpt-6.11-sol ]] && ok "lists on again: sol runs the stored list's gpt-6.11-sol" || bad "ran $(nm_exec_model)"
+lacks "$out" "now runs" "…without a notice: the run with lists off recorded nothing"
+# a private session reads and uses no list either, and says that is why
+out=$(ORCH_HOME="$NH" ORCH_MODEL_LISTS=on ORCH_LEAD=local@lead ORCH_LEAD_PRIVATE=1 $ORCH registry models 2>&1)
+contains "$out" "no list (this session is private: orch launch local)" "registry models in a private session names it as the reason"
+lacks "$out" "ORCH_MODEL_LISTS" "…not ORCH_MODEL_LISTS"
 
 # ── DeepSeek's list goes only where runs send the key, from an https address (http only on loopback)
 NN="$(native "$T/nm-endpoint")"; mkdir -p "$T/nm-endpoint"
@@ -259,6 +266,19 @@ nm profile set codex other --models gpt-6.1-terra >/dev/null
 out=$(FAKE_CODEX=ok nm run codex --profile other --model sol "x"); rc=$?
 expect_rc 75 $rc "a profile that allows no Sol version refuses sol"
 contains "$out" "not allowed (allowed: gpt-6.1-terra)" "…naming the versions it allows"
+# quota check resolves a family as the run does: under the bound profile, with the versions its `models` allow
+nm profile use codex pin >/dev/null
+nm registry models --refresh >/dev/null             # codex@pin's list: gpt-6.11-sol, gpt-6.2-sol
+nm quota set codex/gpt-6.2-sol exhausted >/dev/null
+out=$(FAKE_CODEX=ok nm run codex --model sol "x"); expect_rc 75 $? "profile pin: a run of sol resolves to the allowed gpt-6.2-sol, which is blocked"
+out=$(nm quota check codex/sol); expect_rc 75 $? "…and quota check codex/sol says so too (the profile's models, not the newest gpt-6.11-sol)"
+out=$(nm quota check codex@pin/sol); expect_rc 75 $? "…as does quota check codex@pin/sol"
+nm quota clear codex/gpt-6.2-sol >/dev/null
+nm quota set codex/gpt-6.11-sol exhausted >/dev/null
+out=$(FAKE_CODEX=ok nm run codex --model sol "x"); expect_rc 0 $? "profile pin: a block on gpt-6.11-sol does not stop a run of sol"
+out=$(nm quota check codex/sol); expect_rc 0 $? "…and quota check codex/sol says it is available"
+nm quota clear codex/gpt-6.11-sol >/dev/null
+nm profile use codex inherit >/dev/null
 
 # ── effort: a family runs its newest version that supports the effort asked for, and says so
 nm_catalog gpt-6.11-sol@low,medium,high gpt-6.10-sol@low,medium,high,xhigh gpt-6.2-sol gpt-6.1-terra gpt-6-luna gpt-6.3-astra
@@ -272,6 +292,14 @@ lacks "$out" "not the newest" "…without a note"
 out=$(nm registry show 2>&1)
 contains "$out" "codex/sol-xhigh *sol→gpt-6.10-sol" "registry show: the xhigh slot shows the version that supports xhigh"
 contains "$out" "codex/sol-high *sol→gpt-6.11-sol" "…the high slot the newest"
+# a profile's max_effort lowers the slot's effort, in registry show as in the run
+nm profile set codex capped --max-effort high >/dev/null; nm profile use codex capped >/dev/null
+nm registry models --refresh >/dev/null
+out=$(nm registry show 2>&1)
+contains "$out" "codex/sol-xhigh *sol→gpt-6.11-sol" "registry show: max_effort high runs the xhigh slot at high, so the newest Sol"
+out=$(FAKE_CODEX=ok nm run codex --model sol --effort xhigh "x")
+[[ $(nm_exec_model) == gpt-6.11-sol ]] && ok "…as the run does" || bad "ran $(nm_exec_model)"
+nm profile use codex inherit >/dev/null; nm profile rm codex capped --force >/dev/null
 
 # ── a list without a member of the family: "not listed", a warning, not "no model list"
 nm_catalog gpt-6.11-sol gpt-6.2-sol gpt-6.1-terra gpt-6-luna
@@ -332,21 +360,31 @@ cp "$T/nm-profiles.bak" "$NDIR/profiles.json"
 
 # ── the list read's timeout stops codex's whole process tree
 hang_out=$($PY - "$(native "$PLUGIN/bin/orch")" "$NH" "$(native "$T/nm-hang")" <<'EOF'
-import importlib.machinery, importlib.util, os, sys, time
+import importlib.machinery, importlib.util, os, subprocess, sys, time
 os.environ["ORCH_HOME"] = sys.argv[2]
 os.environ["FAKE_CODEX_MODELS_HANG"] = sys.argv[3]
 loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
 m.MODEL_LIST_TIMEOUT = 4
-t0 = time.time()
+# independent of how fast processes start: the 4 s count only once codex's child runs (it writes NAME.started); a
+# slow machine gets up to two minutes for that
+seen, real_wait = [], subprocess.Popen.wait
+def wait(self, timeout=None):
+    if timeout is not None and not seen:
+        bound = time.time() + 120
+        while not os.path.exists(sys.argv[3] + ".started") and time.time() < bound:
+            time.sleep(0.05)
+        seen.append(time.time())
+    return real_wait(self, timeout)
+subprocess.Popen.wait = wait
 try:
     m.codex_model_list(m.Profile("codex", "default", {}, "built-in", False), os.getcwd())
     print("HANG-BAD no error")
 except m.ModelListError as ex:
-    took = time.time() - t0
-    time.sleep(8)               # the child would write its file 6 s after it started
+    took = time.time() - seen[0]
+    time.sleep(max(0.0, seen[0] + 13 - time.time()))      # the child would write its file 10 s after it started
     started, late = os.path.exists(sys.argv[3] + ".started"), os.path.exists(sys.argv[3])
-    print("HANG-OK" if "did not answer within 4 s" in str(ex) and took < 15 and started and not late
+    print("HANG-OK" if "did not answer within 4 s" in str(ex) and took < 9.5 and started and not late
           else "HANG-BAD %r %.1f started=%s late=%s" % (str(ex), took, started, late))
 EOF
 )
@@ -372,6 +410,14 @@ assert m.usage_cost({"input_tokens": 1000000, "output_tokens": 0}, "codex", "gpt
 v5, v4, dflt = m.price_entry("deepseek-v5-pro", "deepseek"), m.price_entry("deepseek-v4-pro", "deepseek"), m.load_prices()["default"]
 assert v5["input"] == max(v4["input"], dflt["input"]) and v5["output"] == max(v4["output"], dflt["output"]), v5
 assert m.price_assumed_from("deepseek-v5-pro", "deepseek") == "deepseek-v4-pro or the default rate, the higher"
+# …without the family's off-peak discount once a rate is the default's: off-peak, the default's figures still
+import datetime as dt
+sat, peak = dt.datetime(2026, 12, 26, 12, tzinfo=dt.timezone.utc), dt.datetime(2026, 12, 28, 2, tzinfo=dt.timezone.utc)
+for when in (sat, peak):
+    got, want = m.price_for("deepseek-v5-pro", "deepseek", when), m.price_for("no-such-model", "deepseek", when)
+    assert (got["input"], got["output"]) == (want["input"], want["output"]) == (dflt["input"], dflt["output"]), (when, got)
+assert "off_peak_multiplier" not in v5, v5
+assert m.price_for("deepseek-v4.1-pro", "deepseek", sat)["input"] == v4["input"] * v4["off_peak_multiplier"]   # same major: its discount
 # made-up price lists: the order exact → family → prefix (at a boundary) → default; only active entries lend
 import datetime as dt
 from unittest import mock
@@ -410,6 +456,44 @@ contains "$out" "price assumed from deepseek-v4-pro" "the run's estimate says it
 run_rec=$(nm_last_run)
 $PY -c 'import sys; m, cost, src, st = sys.argv[1].split(" "); sys.exit(0 if m == "deepseek-v4.1-pro" and float(cost) > 0 and src == "deepseek-v4-pro" else 1)' "$run_rec" \
   && ok "the usage log: the resolved version, a cost above zero, and the id its price came from" || bad "ledger: $run_rec"
+# a list withheld from the profile (runs go to another endpoint) is not used from storage either: launch and quota check
+# take the version this plugin knows; a run records nothing, so the next run with the list says no move
+nmw() { ORCH_HOME="$NH" ORCH_MODEL_LISTS=on ORCH_DEEPSEEK_BASE_URL=https://gateway.invalid/anthropic $ORCH "$@"; }
+out=$(nm launch deepseek --model deepseek-pro --dry-run 2>&1)
+contains "$out" "Command: .*--model deepseek-v4.1-pro" "launch deepseek --model deepseek-pro: the stored list's newest"
+out=$(nmw launch deepseek --model deepseek-pro --dry-run 2>&1)
+contains "$out" "Command: .*--model deepseek-v4-pro" "…runs on another endpoint: the version this plugin knows, not the stored list's"
+nm quota set deepseek/deepseek-v4-pro exhausted >/dev/null
+out=$(nm quota check deepseek/deepseek-pro); expect_rc 0 $? "quota check deepseek/deepseek-pro: the stored list's deepseek-v4.1-pro is not blocked"
+out=$(nmw quota check deepseek/deepseek-pro); expect_rc 75 $? "…on another endpoint it is deepseek-v4-pro, which is"
+nm quota clear deepseek/deepseek-v4-pro >/dev/null
+out=$(FAKE_CLAUDE=ok nmw run deepseek --model deepseek-pro "x"); rc=$?
+expect_rc 0 $rc "run deepseek-pro on another endpoint"
+check 'a[a.index("--model") + 1] == "deepseek-v4-pro"' "…runs the known deepseek-v4-pro"
+out=$(FAKE_CLAUDE=ok nm run deepseek --model deepseek-pro "x")
+check 'a[a.index("--model") + 1] == "deepseek-v4.1-pro"' "back on DeepSeek: the list's deepseek-v4.1-pro"
+lacks "$out" "now runs" "…without a notice: the run with the list withheld recorded nothing"
+
+# ── a [variant] and a profile's versions: the variant once, the pin's own when the slot has none
+var_out=$($PY - "$(native "$PLUGIN/bin/orch")" "$NH" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+os.environ["ORCH_HOME"] = sys.argv[2]
+os.environ["ORCH_MODEL_LISTS"] = "on"
+loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
+entry = {"models": ["deepseek-v4.1-pro", "deepseek-v4-pro"]}
+def run(slot, allow):
+    return m.resolve_model("deepseek", "deepseek", slot, record=False, entry=entry, allow=allow)["model"]
+cases = [("deepseek-pro[1m]", ["deepseek-v4-pro[1m]"], "deepseek-v4-pro[1m]"),   # a variant pin under its slot: once
+         ("deepseek-pro[1m]", ["deepseek-v4-pro"], "deepseek-v4-pro[1m]"),       # a plain pin under a [1m] slot
+         ("deepseek-pro[1m]", ["deepseek-v3-pro"], "deepseek-v3-pro[1m]"),       # …one the list lacks
+         ("deepseek-pro", ["deepseek-v4-pro[1m]"], "deepseek-v4-pro[1m]"),       # a variant pin under a plain slot
+         ("deepseek-pro", ["deepseek-v3-pro[1m]"], "deepseek-v3-pro[1m]")]
+bad = [(s, a, run(s, a), w) for s, a, w in cases if run(s, a) != w or not m.model_allowed(run(s, a), a)]
+print("VARIANT-OK" if not bad else "VARIANT-BAD %r" % bad)
+EOF
+)
+contains "$var_out" "VARIANT-OK" "a profile's version with or without a [variant]: the variant appears once"
 
 # ── orch registry update: brings the families to a copy that holds the old versions, keeps a version you set
 NU="$T/nm-regup"; NU_PLUGIN="$NU/checkout/plugins/lanewise"; NU_HOME="$(native "$NU/home")"

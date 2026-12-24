@@ -43,6 +43,12 @@ def model_lists_off():
     return os.environ.get("ORCH_MODEL_LISTS", "").strip().lower() in ("off", "0", "no", "false") or private_lead()
 
 
+def model_lists_off_why():
+    """Why no list is read or used (model_lists_off): the private session, else ORCH_MODEL_LISTS."""
+    return ("this session is private (orch launch local): it reads and uses no model list" if private_lead()
+            else "model lists are off (ORCH_MODEL_LISTS)")
+
+
 def split_variant(model):
     """'deepseek-pro[1m]' → ('deepseek-pro', '[1m]'); a model without a bracketed variant → (model, '')."""
     m = re.match(r"^(.*?)(\[[^\]]*\])?$", str(model or "").strip())
@@ -398,11 +404,14 @@ def resolve_model(provider, label, model, record=True, state=None, effort=None, 
         members = [MODEL_FAMILY_KNOWN[provider][family]]
     head, cands, why = members[0], members, []
     if allow:
-        fits = [m for m in cands if model_allowed(m, allow)]
-        if not fits:            # the profile names versions none of which is listed: the newest of them
-            pins = sorted(((family_version(provider, family, str(x)), str(x)) for x in allow
-                           if family_version(provider, family, str(x))), reverse=True)
+        # a profile may name a version with the slot's variant (deepseek-v4-pro[1m]) or without it
+        fits = [m for m in cands if model_allowed(m + variant, allow) or model_allowed(m, allow)]
+        if not fits:            # the profile names versions none of which is listed: the newest of them, with its own
+            pins = sorted(((family_version(provider, family, str(x)),) + split_variant(str(x)) for x in allow
+                           if family_version(provider, family, str(x))), reverse=True)  # variant if the slot has none
             fits = [pins[0][1]] if pins else []
+            if pins and not variant:
+                variant = pins[0][2]
         if fits and fits[0] != cands[0]:
             why.append("the profile does not allow %s" % cands[0])
         cands = fits or cands   # none allowed: the profile refuses it (orch run)
@@ -417,8 +426,8 @@ def resolve_model(provider, label, model, record=True, state=None, effort=None, 
     got = cands[0]
     out.update(model=got + variant, family=family, how=how, newest=head, note="; ".join(why) or None,
                read_at=entry.get("read_at") if how in ("list", "provider") else None, error=entry.get("error"))
-    if record:
-        try:
+    if record and not model_lists_off():      # lists off: the built-in version is no move to note (nor is it, the
+        try:                                  # caller says, for a list withheld from this profile)
             out["changed"] = model_record(provider, label, family, head)
         except Exception:
             pass
@@ -447,16 +456,22 @@ def model_run_notes(provider, label, info):
         out.append("orch: warning: %s lists no %s model: %s → %s, the newest this plugin knows, unchecked (orch "
                    "registry models)" % (scope_name(label), info["family"], who, info["model"]))
     elif info["how"] == "known":
-        why = ("model lists are off (ORCH_MODEL_LISTS)" if model_lists_off() else
+        why = (model_lists_off_why() if model_lists_off() else
                "no model list from %s%s" % (scope_name(label), ": " + info["error"] if info.get("error") else ""))
         out.append("orch: %s → %s, unchecked: %s" % (who, info["model"], why))
     return out
 
 
-def resolve_cached(provider, label, model, allow=None, effort=None):
-    """A family resolved from what is stored, recording nothing (availability checks, launches); else `model`."""
+def resolve_cached(provider, label, model, allow=None, effort=None, prof=None):
+    """A family resolved from what is stored, recording nothing (availability checks, launches); else `model`. A list
+    withheld from the profile (`prof`, else the built-in one: model_list_withheld) is not used: the version this plugin
+    knows, as with lists off."""
     try:
-        return resolve_model(provider, label, model, record=False, allow=allow, effort=effort)["model"]
+        entry = None
+        if is_family(provider, model) and model_list_withheld(
+                (provider or "").lower(), prof or Profile((provider or "").lower(), "default", {}, "built-in", False)):
+            entry = {}
+        return resolve_model(provider, label, model, record=False, allow=allow, effort=effort, entry=entry)["model"]
     except Exception:
         return model
 
@@ -486,19 +501,20 @@ def model_news_block():
     return block
 
 
-def model_profile_label(provider, where):
-    """The label of the profile a run of this provider would use here; None when it is off or profiles are unreadable."""
+def model_profile(provider, where, name=None):
+    """The profile a run of this provider would use here (`name`: --profile); None when it is off or profiles are
+    unreadable."""
     try:
-        prof = resolve_profile(provider, where)
+        prof = resolve_profile(provider, where, name)
     except Exception:
         return None
-    return None if prof.name == "off" else prof.label
+    return None if prof.name == "off" else prof
 
 
 def model_families_view(providers=None, refresh=True, force=False, where=None):
-    """{provider: {provider, label, entry, error, allow, families: {family: resolution}}} for the providers with
-    families (those of `providers` when given), each list read first when due (or forced). Nothing is recorded: the
-    move to a newer version is the next run's to say. A provider whose profile is off gets {off}, one whose profiles
+    """{provider: {provider, label, entry, error, allow, profile, families: {family: resolution}}} for the providers
+    with families (those of `providers` when given), each list read first when due (or forced). Nothing is recorded:
+    the move to a newer version is the next run's to say. A provider whose profile is off gets {off}, one whose profiles
     cannot be read {profile_error}: no list is read for either."""
     where = where or project_dir()
     out = {}
@@ -525,12 +541,14 @@ def model_families_view(providers=None, refresh=True, force=False, where=None):
             if isinstance(r, dict) and r.get("model") == info["newest"] and r.get("was"):
                 info["was"], info["changed_at"] = r["was"], r.get("changed_at")
         out[provider] = {"provider": provider, "label": prof.label, "entry": entry, "error": error, "allow": allow,
-                         "families": fams}
+                         "families": fams, "profile": prof}
     return out
 
 
 def model_list_text(provider, view):
     """'list from codex debug models, read 24.12 10:05 (2h ago)' / 'no list (why): unchecked'."""
+    if private_lead():
+        return "no list (this session is private: orch launch local): unchecked, the newest versions this plugin knows"
     if model_lists_off():
         return "no list (model lists are off: ORCH_MODEL_LISTS): unchecked, the newest versions this plugin knows"
     entry = view.get("entry") or {}

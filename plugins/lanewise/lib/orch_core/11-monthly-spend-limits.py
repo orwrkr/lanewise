@@ -143,8 +143,8 @@ def price_family_entry(m, rates, default=None, when=None):
     """(rates, assumed from) for a version prices.json does not price, from its family's versions priced at `when` (a
     dated entry that ended or has not begun does not count), else None. The same major version: the newest priced one
     of that major (gpt-6.11-sol → gpt-6.2-sol). A newer major version (deepseek-v5-pro beside deepseek-v4-pro), or the
-    family's own name: each rate the higher of the family's newest priced version and the default. An older major
-    version borrows nothing. Never $0."""
+    family's own name: each rate the higher of the family's newest priced version and the default, and once any rate
+    is the default's, without the family's off-peak discount. An older major version borrows nothing. Never $0."""
     fam = model_family(m)
     if fam is None:
         return None
@@ -168,12 +168,16 @@ def price_family_entry(m, rates, default=None, when=None):
     base = _active_rate(default, when) if default else None
     if not isinstance(base, dict):
         return rate, key
-    merged = dict(rate)
+    merged, from_default = dict(rate), False
     for f in PRICE_FIELDS:
         if f in rate or f in base:
-            merged[f] = max(float(rate.get(f) or 0), float(base.get(f) or 0))
-    if merged == rate:
+            own, other = float(rate.get(f) or 0), float(base.get(f) or 0)
+            merged[f] = max(own, other)
+            from_default = from_default or other > own
+    if not from_default:
         return rate, key
+    for f in PRICE_PEAK_FIELDS:       # the family's off-peak discount would take the default's rates below the default
+        merged.pop(f, None)
     return merged, "%s or the default rate, the higher" % key
 
 

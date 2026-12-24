@@ -177,7 +177,7 @@ plain id. A move to a newer version: one line in `orch run`, once in `orch statu
 A version not priced yet is estimated like its family's newest priced one (`price assumed from <id>`). A profile's
 `models` naming a family allow every version of it; naming versions, a family slot runs the newest of them.
 `orch registry update` keeps a version you set in a copy where the built-in moved to a family.
-`ORCH_MODEL_LISTS=off` reads no list and uses none stored.
+`ORCH_MODEL_LISTS=off` reads no list and uses none stored; nor does a private session.
 
 It holds the **slots** (provider × model × effort, with cost, `max_difficulty`, `good_for`), the **routes**
 (`routing`), `policy.never_auto` (slots that need explicit permission), and the **`operator`** manual-lane parameters

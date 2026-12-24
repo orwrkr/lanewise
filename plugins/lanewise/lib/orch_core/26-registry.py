@@ -641,11 +641,13 @@ def registry_header(key, prov):
 
 
 def registry_model_cell(model, pv, effort=None):
-    """A slot's model; a family as `sol→gpt-6.2-sol`, the version a run of the slot (its effort) runs now. `pv`: the
-    provider's entry of model_families_view."""
+    """A slot's model; a family as `sol→gpt-6.2-sol`, the version a run of the slot (its effort, lowered to the
+    profile's max_effort as a run's) runs now. `pv`: the provider's entry of model_families_view."""
     fams = (pv or {}).get("families") if isinstance(pv, dict) else None
     if not model or not fams or split_variant(model)[0].lower() not in fams:
         return model
+    if pv.get("profile") is not None:
+        effort = profile_effort(pv["profile"], effort)
     info = resolve_model(pv["provider"], pv["label"], model, record=False, effort=effort, allow=pv.get("allow"),
                          entry=pv.get("entry") or {})
     return "%s→%s" % (model, info["model"])

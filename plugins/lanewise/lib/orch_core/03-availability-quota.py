@@ -64,18 +64,19 @@ def key_chain(key):
     return out
 
 
-def availability(key, label=None):
+def availability(key, prof=None):
     """Return (available: bool, entry or None, matched_key): the worst restriction along the key chain (an unavailable
     entry anywhere wins over a `low` one), the most specific of its kind. A family (codex/sol) is also checked as the
-    version it resolves to now (from what is stored, nothing is read), under `label` (a profile label such as
-    codex@work) when given: the profile a run here would use."""
+    version it resolves to now (from what is stored, nothing is read), under `prof` when given (the profile a run here
+    would use: its label, such as codex@work, and the versions its `models` allow), as the run resolves it."""
     entries = load_avail()["entries"]
     keys = key_chain(key)
     parts = norm_key(key).split("/")
     provider = parts[0].partition("@")[0]
     if len(parts) == 2 and is_family(provider, parts[1]):
-        at = label or parts[0]
-        resolved = resolve_cached(provider, at, parts[1])
+        at = prof.label if prof is not None else parts[0]
+        allow = (prof.data.get("models") or None) if prof is not None else None
+        resolved = resolve_cached(provider, at, parts[1], allow, prof=prof)
         if resolved != parts[1] or at != parts[0]:
             keys = key_chain(at + "/" + resolved) + [k for k in keys if k not in key_chain(at + "/" + resolved)]
     found = [(k, entries[k]) for k in keys if entries.get(k)]
@@ -148,10 +149,11 @@ def cmd_quota(a):
         return 0
     if a.action == "check":
         parts = norm_key(a.key).split("/")
-        label = None          # a family: as it resolves under the profile a run here would use (codex@work)
-        if len(parts) == 2 and "@" not in parts[0] and is_family(parts[0], parts[1]):
-            label = model_profile_label(parts[0], project_dir())
-        ok, e, k = availability(a.key, label)
+        prof = None           # a family: as it resolves under the profile a run here would use (codex@work), its models
+        head, _, name = parts[0].partition("@")
+        if len(parts) == 2 and is_family(head, parts[1]):
+            prof = model_profile(head, project_dir(), name or None)
+        ok, e, k = availability(a.key, prof)
         if e is None:
             print("%s: available" % norm_key(a.key))
             return 0

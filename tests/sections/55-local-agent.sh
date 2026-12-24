@@ -339,6 +339,9 @@ areset
 out=$(FAKE_AGENT=sleep $ORCH run local --model medium --timeout 15s --task t "x"); expect_rc 124 $? "an agent run over its time → 124"
 contains "$out" "\[TIMEOUT\]" "…reported as TIMEOUT"
 lcheck '[r["body"] for r in l if r["path"] == "/api/v1/models/unload"] == [{"instance_id": "inst-1"}]' "…claude is ended and the model unloaded"
+areset; rm -f "$T/agent.json"
+out=$(FAKE_AGENT=sleep $CONSOLE -c "$FAKE_AGENT_LOG" $ORCH run local --model medium --task t "x"); expect_rc 130 $? "an agent run stopped by Ctrl+C → 130"
+lstate 'not s["vendor/small-7b"]' "…the adapter unloads the model before it ends"
 
 # private: nothing the model read or wrote leaves the run folder
 areset

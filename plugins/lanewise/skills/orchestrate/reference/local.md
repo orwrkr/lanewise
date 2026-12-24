@@ -336,10 +336,11 @@ What is enforced, and where:
   model are listed before the load; an instance with enough context is used as it is; the one a load returns is the
   run's only if it was not listed, its echoed context must be at least what was asked, and a load that fails or times
   out is followed by unloading any new instance of the model.
-- Stopped by `orch` (time limit, interrupt): the adapter gets 45 s between SIGTERM and the group kill
-  (`# orch-stop-grace`) to unload and stop what it loaded and started. `orch local scan` waits up to 60 s after Ctrl-C
-  for the adapter to do the same. Windows ends the adapter at once with its job object; LM Studio's load endpoint takes
-  no time-to-live, so while a run holds an instance it loaded, it notes it in `~/.lanewise/.local-loaded.json` (one
+- Stopped by `orch` (time limit, interrupt): the adapter gets 45 s between the stop signal (SIGTERM; a console break on
+  Windows) and the kill of its process tree (`# orch-stop-grace`) to unload and stop what it loaded and started. `orch
+  local scan` waits up to 60 s after Ctrl-C for the adapter to do the same. An adapter killed outright (`orch` itself
+  was killed, a second Ctrl-C, on Windows an `orch` without a console) unloads nothing, and LM Studio's load endpoint
+  takes no time-to-live. So while a run holds an instance it loaded, it notes it in `~/.lanewise/.local-loaded.json` (one
   entry per instance; a run writes, sweeps and forgets only its own, under a short lock of its own,
   `.local-loaded.lock`), and the next local run unloads that instance if the model still has one of that id and
   context (then drops the entry). An entry whose holder, a local lead's launcher, still runs is left.

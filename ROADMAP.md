@@ -13,11 +13,7 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Next
 
-- **A graceful stop on Windows.** *product* On POSIX a stopped executor gets SIGTERM and a grace (5 s, up to 120 s
-  by `# orch-stop-grace:`) before its process group is killed; on Windows its job is terminated at once, so an adapter
-  cannot save its usage or end its agent cleanly. Start the adapter in a process group of its own, send it a console
-  break first, wait the same grace, then terminate the job; keep the job as the guarantee that nothing outlives the
-  stop. Next after 0.60.0 ships.
+Nothing is queued.
 
 ## Parked
 

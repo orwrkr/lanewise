@@ -1923,6 +1923,8 @@ def main(args):
     for name in ("SIGTERM", "SIGHUP", "SIGINT", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), on_signal)
+    if os.name == "nt":
+        S.cut_requests_on_signal(unless=lambda: shield["depth"])       # cleanup's own requests run on
     global launching
     scanning = "--scan" in args
     launching = "--launch-env" in args or "--launch-release" in args

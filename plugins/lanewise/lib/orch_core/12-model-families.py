@@ -185,7 +185,8 @@ def codex_model_list(prof, where=None):
             raise ModelListError("codex debug models did not answer within %d s" % MODEL_LIST_TIMEOUT)
         reader.join(2)
     finally:
-        kill_tree(proc, job, grace=1)        # the whole tree, also a helper that outlived codex
+        # the whole tree, also a helper that outlived codex. Windows: no break first, a list read has nothing to save
+        kill_tree(proc, job, grace=0 if IS_WINDOWS else 1)
         close_job(job)
         reader.join(2)
         if not reader.is_alive():

@@ -19,6 +19,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -109,7 +110,41 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None                 # a 3xx stays an error: a redirect could lead to another host
 
 
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())     # never through a proxy
+class _Connection(http.client.HTTPConnection):
+    current = None                  # the socket of the newest request
+
+    def connect(self):
+        http.client.HTTPConnection.connect(self)
+        _Connection.current = self.sock
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_Connection, req)
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), _HTTPHandler())     # no proxy
+
+
+def cut_requests_on_signal(unless):
+    """Windows: a signal's handler runs only once the main thread is back in Python, and there a socket read does not
+    end for a signal as it does on POSIX, so an answer that takes minutes would outlast the grace of a stop. A thread
+    hears of the signal at once (set_wakeup_fd) and ends the request that is waited on, except while `unless()`. A
+    request over https is not known here: it ends by itself."""
+    hear, wake = socket.socketpair()
+    wake.setblocking(False)
+    signal.set_wakeup_fd(wake.fileno(), warn_on_full_buffer=False)
+
+    def listen():
+        while wake.fileno() >= 0 and hear.recv(1):          # this thread keeps both sockets open
+            sock = _Connection.current      # picked before asking: a later request, of the cleanup, is never cut
+            if sock is not None and not unless():
+                try:                        # closed: a shutdown does not end a read there. detach() first, so that
+                    socket.close(sock.detach())     # its owner does not close the same handle number again
+                except OSError:             # already over
+                    pass
+
+    threading.Thread(target=listen, daemon=True).start()
 
 
 def call(base, path, body=None, timeout=10):

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.61.0
+
+- **A graceful stop on Windows.** When `orch run` stops an executor (time limit, spend limit, Ctrl+C), its adapter now
+  gets a signal and time to clean up on Windows too, as on Linux and macOS: a console break (CTRL_BREAK, `SIGBREAK` in
+  Python) to the adapter's process group, then up to 5 seconds, or what the adapter's `# orch-stop-grace:` asks for (at
+  most 120). Then the job object ends the whole tree as before, whatever the adapter did. Until now the job was ended
+  at once, so the local lane left its model loaded, and an adapter of yours could not save its usage.
+- No signal is sent, and nothing is waited for, when the adapter has already ended, when `orch` and the adapter share no
+  console (`orch` started detached), or when no job object could be made. The break is sent only to an adapter that is
+  on `orch`'s own console: Windows would deliver one for any other process to everything on that console.
+- The built-in `codex`, `claude`, `claude-sdk` and `deepseek` adapters end at the signal at once, as they do at SIGTERM.
+  So does an adapter written in bash: Git Bash ends at a break without running its traps.
+- **The local lane stops while the model works.** On Windows a signal does not interrupt a program that waits for a
+  server's answer, so the `local` adapter now closes the request itself, then unloads the model and stops the server it
+  started.
+- **A second Ctrl+C ends the grace** on every system: the tree is killed at once and the run is still recorded. On Linux
+  and macOS it used to skip that kill, start a second grace and end `orch` without a record of the run.
+
 ## 0.60.0
 
 - **The newest models by default.** A registry slot or `orch run --model` may name a family instead of a version:

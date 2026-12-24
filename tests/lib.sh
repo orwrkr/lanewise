@@ -226,6 +226,47 @@ r = json.load(open(sys.argv[1], encoding="utf-8")); a = r["args"]; e = r["env"]
 sys.exit(0 if eval(sys.argv[2]) else 1)' "$FAKE_CLAUDE_LOG" "$1" && ok "$2" || { bad "$2"; cat "$T/claude.json"; echo; }
 }
 
+# console.py [-c FILE]… cmd…: run a command in a hidden console of its own (Windows), where a console break or a Ctrl+C
+# meets nothing but it; on POSIX, just run it. Each -c: a Ctrl+C for the command once FILE exists. A break that reaches
+# the console's other programs (here: console.py) prints STRAY-BREAK. The exit code is the command's.
+cat > "$T/fakebin/console.py" <<'EOF' || die "cannot write console.py"
+import os, signal, subprocess, sys, time
+args = sys.argv[1:]
+nt = os.name == "nt"
+if nt and args[0] != "--inner":
+    sys.exit(subprocess.run([sys.executable, os.path.abspath(__file__), "--inner"] + args, stdin=subprocess.DEVNULL,
+                            stdout=sys.stdout, stderr=sys.stderr, creationflags=0x08000000).returncode)
+args = args[1:] if nt else args
+files, stray = [], []
+while args[0] == "-c":
+    files.append(args[1])
+    del args[:2]
+if nt:
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32")
+    k32.SetConsoleCtrlHandler(None, False)          # Ctrl+C may be off in what started this, and children inherit that
+    signal.signal(signal.SIGBREAK, lambda *a: stray.append(1))
+signal.signal(signal.SIGINT, lambda *a: None)       # a handler, not SIG_IGN, which the command would inherit
+proc = subprocess.Popen(args)
+for name in files:
+    end = time.time() + 90
+    while not os.path.exists(name) and proc.poll() is None and time.time() < end:
+        time.sleep(0.1)
+    if proc.poll() is not None or not os.path.exists(name):
+        break
+    if nt:
+        k32.GenerateConsoleCtrlEvent(0, 0)
+    else:
+        proc.send_signal(signal.SIGINT)
+while proc.poll() is None:
+    time.sleep(0.1)
+if stray:
+    print("STRAY-BREAK", flush=True)
+# ended by a Ctrl+C (Windows: STATUS_CONTROL_C_EXIT, at which Git Bash would interrupt the whole test script)
+sys.exit(130 if proc.returncode in (0xC000013A, -signal.SIGINT) else proc.returncode)
+EOF
+CONSOLE="$PY $(native "$T/fakebin/console.py")"
+
 # temp git repo
 REPO="$T/proj"
 mkdir -p "$REPO" || die "cannot create test repository"

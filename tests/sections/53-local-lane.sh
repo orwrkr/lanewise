@@ -530,6 +530,13 @@ out=$($ORCH run local --input app.txt --model small --timeout 10s --task t "x");
 contains "$out" "\[TIMEOUT\]" "…reported as TIMEOUT"
 lcheck 'len(unloads) == 1' "…and the model is unloaded"
 rm -f "$LD/slow"
+# interrupted (Ctrl+C) while the server works on the answer: the adapter ends the request, and cleans up within its grace
+lreset; printf '100' > "$LD/slow"; t0=$SECONDS
+out=$($CONSOLE -c "$(native "$LD/ollama-loaded")" $ORCH run local --input app.txt --model small --task t "x"); expect_rc 130 $? "a run stopped by Ctrl+C → 130"
+[[ $((SECONDS-t0)) -lt 90 ]] && ok "…without waiting for the answer" || bad "…only after $((SECONDS-t0)) s"
+lcheck 'len(chats) == 1 and len(unloads) == 1' "…and the model is unloaded"
+lacks "$out" "STRAY-BREAK" "…and the stop signal reaches nothing but the adapter"
+rm -f "$LD/slow"
 # a redirect is never followed
 lreset; lserve lmstudio "$LPORT"; printf '"http://127.0.0.1:%s/elsewhere"' "$LPORT" > "$LD/redirect"
 out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 1 $? "a redirecting server → failed"

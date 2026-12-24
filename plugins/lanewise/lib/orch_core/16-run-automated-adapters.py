@@ -237,7 +237,7 @@ def win_job(proc):
     return job
 
 
-STOP_GRACE = 5                         # seconds an adapter gets between the stop signal and the group kill
+STOP_GRACE = 5                         # seconds an adapter gets between the stop signal and the kill of its tree
 STOP_GRACE_MAX = 120
 
 
@@ -249,11 +249,48 @@ def stop_grace(directives):
         return STOP_GRACE
 
 
+def win_break(proc):
+    """Windows: send CTRL_BREAK to the process group `proc` leads (CREATE_NEW_PROCESS_GROUP). → whether it was sent.
+    Only while `proc` runs and is on this process's console: a break for a process that is not on it goes to everything
+    that is, orch and the shell that called it included. The Popen handle keeps the id from being reused meanwhile."""
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32")
+    size, count = 0, 64
+    while count > size:                         # a buffer too small gets the number needed, and no ids
+        size = count + 16
+        pids = (ctypes.c_uint32 * size)()
+        count = k32.GetConsoleProcessList(pids, size)           # 0: this process has no console
+    if proc.poll() is not None or proc.pid not in pids[:count]:
+        return False
+    return bool(k32.GenerateConsoleCtrlEvent(1, proc.pid))      # 1 = CTRL_BREAK_EVENT
+
+
 def kill_tree(proc, job=None, grace=STOP_GRACE):
-    """Stop the adapter and everything it started (codex, claude, test runs): an orphaned agent keeps spending. POSIX:
-    SIGTERM to the group, `grace` seconds for the adapter to clean up, then SIGKILL to the group."""
+    """Stop the adapter and everything it started (codex, claude, test runs): an orphaned agent keeps spending. First
+    the stop signal to its group and up to `grace` seconds for the adapter to clean up: SIGTERM on POSIX, CTRL_BREAK on
+    Windows. Then the group is killed (POSIX: SIGKILL; Windows: the job), whatever the adapter did. Windows sends no
+    break, and does not wait, when the adapter has ended, when it shares no console with orch, or when there is no job:
+    without one only taskkill is left, which finds the adapter's children through the adapter, so it must still run.
+    A Ctrl+C during the grace ends the grace, not the stop: it is raised again once the tree is gone."""
     import signal
     import subprocess
+    again = None
+    try:
+        if IS_WINDOWS:
+            if grace and job and win_break(proc):
+                end = time.monotonic() + grace
+                while proc.poll() is None and time.monotonic() < end:
+                    time.sleep(0.1)             # not proc.wait(grace): on Windows a Ctrl+C does not interrupt it
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+    except KeyboardInterrupt as ex:
+        again = ex
+    except Exception:
+        pass
     try:
         if IS_WINDOWS:
             import ctypes
@@ -261,11 +298,6 @@ def kill_tree(proc, job=None, grace=STOP_GRACE):
                 subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, timeout=30)
         else:
-            os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=grace)
-            except subprocess.TimeoutExpired:
-                pass
             os.killpg(proc.pid, signal.SIGKILL)
     except Exception:
         pass
@@ -274,6 +306,8 @@ def kill_tree(proc, job=None, grace=STOP_GRACE):
         proc.wait(timeout=10)
     except Exception:
         pass
+    if again is not None:
+        raise again
 
 
 # A run whose `orch run` was killed (Claude Code stops background shells when memory runs low) never writes its end:
@@ -1054,8 +1088,15 @@ def cmd_run(a):
         except Exception:
             pass
 
+        def end_run():
+            """kill_tree; a further Ctrl+C only cuts the grace short, and the run is still recorded below."""
+            try:
+                kill_tree(proc, job, grace)
+            except KeyboardInterrupt:
+                pass
+
         def stop(signum, frame):
-            kill_tree(proc, job, grace)
+            end_run()
             state["interrupted"] = signum
         for name in ("SIGTERM", "SIGHUP"):
             if hasattr(signal, name):
@@ -1069,14 +1110,14 @@ def cmd_run(a):
                 if deadline:
                     remaining = deadline - time.time()
                     if remaining <= 0:
-                        kill_tree(proc, job, grace)
+                        end_run()
                         rc = EXIT_TIMEOUT
                         log.write("\n[orch] killed after timeout %ss\n" % timeout)
                         break
                     wait = min(wait, remaining)
                 try:
                     rc = proc.wait(timeout=wait)
-                    kill_tree(proc, job, grace)   # reap what the worker left behind (e.g. codex's Windows sandbox helper)
+                    end_run()   # reap what the worker left behind (e.g. codex's Windows sandbox helper)
                     break
                 except subprocess.TimeoutExpired:
                     try:
@@ -1089,7 +1130,7 @@ def cmd_run(a):
                             except Exception:
                                 continue      # a half-written usage_live.json / unreadable rollout skips one poll
                             if why:
-                                kill_tree(proc, job, grace)
+                                end_run()
                                 rc = EXIT_QUOTA
                                 spend_killed = why
                                 log.write("\n[orch] killed: %s (%s)\n" % (RUN_STOP_WORDS[why], scope or provider))
@@ -1097,15 +1138,15 @@ def cmd_run(a):
                                     quietly(stop_orphan_adapters, scope, cwd)
                                 break
                     except KeyboardInterrupt:      # a Ctrl-C during the poll must stop the run, not escape the handler
-                        kill_tree(proc, job, grace)
+                        end_run()
                         state["interrupted"] = "keyboard"
                         break
                 except KeyboardInterrupt:
-                    kill_tree(proc, job, grace)
+                    end_run()
                     state["interrupted"] = "keyboard"
                     break
         finally:
-            kill_tree(proc, job, grace)         # an orphaned agent keeps spending; kill it whatever happened
+            end_run()         # an orphaned agent keeps spending; kill it whatever happened
     if state["interrupted"] == "keyboard":
         rc = 130
     elif isinstance(state["interrupted"], int):

@@ -13,24 +13,6 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Next
 
-- **A local lead: `orch launch local` as a fully private session.** *product* The whole session on a model on this
-  machine, with no Claude or cloud executor: what the operator says and the files it reads stay here. It builds on the
-  agent runs of the local lane (isolation, context, traffic), and needs a model that copes with the lead's prompt.
-  In progress as 0.59.0.
-- **Status layout: blocks, verdicts in headings, one fact per line.** *product* `orch status`, the hook events and
-  the Telegram status as blocks per source with a marked verdict (SURPLUS, TIGHT, …), aligned facts, advice on its own
-  line and merged API key entries; one block model, three renderers. In progress as 0.57.0.
-- **Plan credits: runs in progress, a forecast past the reset, never below zero.** *product* A run counts only when it
-  finishes, so long runs on plan credits (several at once, from several sessions) stay invisible until then and the
-  balance can run out while `orch status` still shows money left. Count each run's live usage (`usage_live.json`,
-  stale entries of crashed runs dropped) in the spend lines and the credits forecast. Judge the credits by whether
-  Claude would be TIGHT before they expire, not by today's pace alone: if the next Claude week covers the work, the
-  credits have no use after its reset and count as SURPLUS now. Keep a reserve (a profile setting): below it no new
-  run starts on the credits and running ones stop, as at a spend cap; a run whose likely cost does not fit above it is
-  refused; near the end orch asks the operator for a fresh Console figure. When both the Claude week and the credits
-  would expire, name the pace that uses both (parallel tasks) and whether it falls behind, stop drawing the credits
-  when both cannot be used, remind 12 and 4 hours before the week ends, and let a planned use of a promotion's free
-  reset (`orch promo reset claude --plan`) end the week for the forecast. In progress as 0.58.0.
 - **A graceful stop on Windows.** *product* On POSIX a stopped executor gets SIGTERM and a grace (5 s, up to 120 s
   by `# orch-stop-grace:`) before its process group is killed; on Windows its job is terminated at once, so an adapter
   cannot save its usage or end its agent cleanly. Start the adapter in a process group of its own, send it a console

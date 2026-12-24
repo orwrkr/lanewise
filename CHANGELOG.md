@@ -109,10 +109,10 @@
   $3). A run whose likely cost (the new `orch run --max-usd` cap, else the model's recent average on the key, else twice
   the reserve) does not fit above it, beside what the runs in progress still likely spend, is refused with exit 75
   `CREDITS_RESERVE`; runs started together check and list themselves one at a time, and one that cannot list itself
-  does not start; a `runs_live.json` that cannot be read refuses the start, a corrupt one is moved aside and that start
-  refused, and a run whose `meta.json` cannot be read counts at its likely cost. `--force` bypasses none of it, nor a
-  provider block of the credits: it is money. Credits at the reserve, used up or blocked count as exhausted for the
-  profile's `fallback`, which takes over. A running one stops
+  does not start; a `runs_live.json` that cannot be read refuses the start, a corrupt one (not UTF-8 included) is moved
+  aside and that start refused, and a run whose `meta.json` cannot be read counts at its likely cost. `--force` bypasses
+  none of it, nor a provider block of the credits: it is money. Credits at the reserve, used up or blocked count as
+  exhausted for the profile's `fallback`, which takes over. A running one stops
   (`SPEND_LIMIT`) when the key's runs from all sessions, its own cost included, reach it, or (`RUN_CAP`, a status of its
   own) at its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the
   period's end instead of an estimated amount left. With under 15% left, or runs spending on an old Console figure,
@@ -134,7 +134,8 @@
   week ends at the planned reset Fri 09:30`, `↺ free reset planned` on the status line), its week reserve shrinking
   toward it. A plan after the reset's deadline is refused. Once the planned moment has passed with no measurement
   since, the forecast assumes the reset was used then: the week counts from 0% at that time (`week reset  assumed, not
-  measured`, `↺ reset assumed` on the status line) until a measurement after it arrives.
+  measured`, `↺ reset assumed` on the status line) until a measurement after it arrives. `orch watch` and the pause
+  question count the week the same way.
 - **Status words.** Plan credits used up or at their reserve read `🔴 Claude plan credits — TIGHT (exhausted)`, blocked
   by the provider `— TIGHT (blocked)`: still `TIGHT`, the word the routing reads.
 

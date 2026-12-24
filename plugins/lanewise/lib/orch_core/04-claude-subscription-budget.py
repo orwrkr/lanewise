@@ -1416,12 +1416,18 @@ def watch_early(used, reset, measured, rates, cfg, window_minutes, provider=None
 
 
 def watch_week(snap, week, cfg):
-    """The Claude weekly limit as a watched limit (a window of a day or more: the regular and the early rule)."""
-    used, reset = week
+    """The Claude weekly limit as a watched limit (a window of a day or more: the regular and the early rule), counted
+    as the status line counts it (window_projection): a planned free reset ahead ends the week (week_end), and once one
+    has passed since the measurement the week runs from 0% then, assumed (week_assumed). `tie`, which tells one week
+    from the next, stays the natural reset."""
+    used, natural = week
     used = float(used)
     measured = measured_at(snap, "seven_day")
-    rates = week_rates(snap.get("week_history"), used, reset, measured, provider="claude")
+    rates = week_rates(snap.get("week_history"), used, natural, measured, provider="claude")
     rate, basis = (rates[0][0], rates[0][1]) if rates else (None, None)     # a thin estimate warns too
+    thin = week_thin(rates, natural, measured)        # judged on the measurement as it is, as week_rate does
+    reset = week_end(snap, natural)[0]
+    used, measured, assumed = week_assumed(used, natural, measured)
     known = measured and reset
     projected = projected_at_reset(used, reset, rate, measured, "claude") if rate is not None and known else None
     remaining = max(100.0 - used, 0.0)
@@ -1430,12 +1436,13 @@ def watch_week(snap, week, cfg):
     horizon = exhaust is not None and exhaust <= now() + dt.timedelta(hours=cfg["watch_horizon_h"])
     before_reset = projected is not None and projected >= 100
     risk = before_reset and (low or horizon)
+    age = " (reset assumed %s)" % watch_clock(assumed) if assumed else watch_age(measured)
     item = {"key": "week", "kind": "week", "name": "Claude weekly limit", "daily": True,
-            "used": used, "used_text": "%d%% used%s" % (pct(used), watch_age(measured)), "projected": projected,
-            "rate": rate, "basis": basis, "exhaust_at": exhaust, "reset": reset, "tie": iso(reset),
+            "used": used, "used_text": "%d%% used%s" % (pct(used), age), "projected": projected,
+            "rate": rate, "basis": basis, "exhaust_at": exhaust, "reset": reset, "tie": iso(natural),
             "conservative_rate": rate, "conservative_projected": projected,
             "conservative_risk": risk, "risk": risk, "early": False, "levels": [],
-            "thin": week_thin(rates, reset, measured)}        # the status line shows no projection, so neither do we
+            "thin": thin}                        # the status line shows no projection, so neither do we
     early = watch_early(used, reset, measured, rates, cfg, WATCH_WEEK_MINUTES, "claude")
     if early:
         item.update(early)
@@ -1830,14 +1837,15 @@ def watch_reset_early(answer):
         return False
     until = parse_iso(str(answer.get("until") or ""))
     for l in answer.get("limits") or []:
-        if not isinstance(l, dict) or until is None or l.get("tie") != answer.get("until"):
+        if not isinstance(l, dict) or until is None or (l.get("until") or l.get("tie")) != answer.get("until"):
             continue
+        natural = parse_iso(str(l.get("tie") or "")) or until      # the window's own reset, maybe after `until`
         w = usage_window(snap, {"five_hour": "five_hour", "week": "seven_day"}.get(l.get("key"), ""))
         try:
             paused_at = float(l.get("used"))
         except (TypeError, ValueError):
             continue
-        if w and w[1] is not None and (w[0] < paused_at or (w[1] - until).total_seconds() >= 600):
+        if w and w[1] is not None and (w[0] < paused_at or (w[1] - natural).total_seconds() >= 600):
             return True
     return False
 
@@ -2009,7 +2017,8 @@ def watch_answer(kind):
     entry = state["sessions"].get(sid) if isinstance(state["sessions"].get(sid), dict) else {}
     risks = watch_risks(settings=cfg)
     t = now()
-    limits = [{"key": r["key"], "kind": r["kind"], "tie": r["tie"], "used": round(r["used"], 1)} for r in risks]
+    limits = [{"key": r["key"], "kind": r["kind"], "tie": r["tie"], "until": iso(r.get("reset")),
+               "used": round(r["used"], 1)} for r in risks]
     if kind == "continue-session":
         answer = {"kind": kind, "at": iso(t)}
     elif kind == "continue":

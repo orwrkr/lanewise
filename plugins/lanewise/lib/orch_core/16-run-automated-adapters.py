@@ -587,16 +587,16 @@ def credits_claim(run_id, entry, scope, where, likely):
 
 
 def live_run_state(entry, t_now=None):
-    """'running', 'dead' (its process is gone, the run not logged yet), 'unknown' (its folder is there but its
-    meta.json cannot be read: the money checks count it at its likely cost, everything else leaves it out) or None
-    (over, gone, or not a run entry). A run whose adapter process is recorded is running while that process is (its
-    `orch` may be gone)."""
-    if not isinstance(entry, dict) or not entry.get("dir"):
+    """'running', 'dead' (its process is gone, the run not logged yet), 'unknown' (its meta.json cannot be read: its
+    folder is there, or the entry has a label and names none; the money checks count it at its likely cost, everything
+    else leaves it out) or None (over, gone, or not a run entry). A run whose adapter process is recorded is running
+    while that process is (its `orch` may be gone)."""
+    if not isinstance(entry, dict) or not (entry.get("dir") or entry.get("label")):
         return None
     t_now = time.time() if t_now is None else t_now
-    run_dir = Path(str(entry["dir"]))
+    run_dir = Path(str(entry["dir"])) if entry.get("dir") else None
     try:
-        meta = read_json(run_dir / "meta.json", None)
+        meta = read_json(run_dir / "meta.json", None) if run_dir else False
     except StateError:
         meta = False
     if not isinstance(meta, dict) and (meta is False or run_dir.is_dir()):
@@ -631,20 +631,21 @@ def live_runs_strict_file():
     """The runs of runs_live.json for a money check, failing closed: {} when there is no file; LiveRunsError when it
     cannot be read, or when it is corrupt — moved aside first (preserve_corrupt, under the home lock), so the next start
     finds it gone."""
+    # read as latin-1, one character a byte: a file that is not UTF-8 reads too, and is judged corrupt below
     try:
-        text = _read_text_retry(LIVE_RUNS_FILE)
+        text = _read_text_retry(LIVE_RUNS_FILE, "latin-1")
     except FileNotFoundError:
         return {}
     except OSError:
         try:                    # every writer holds the home lock: read once more under it, so a replace racing a
             with state_lock(ORCH_HOME / ".state.lock"):     # read on Windows is not taken for an unreadable file
-                text = _read_text_retry(LIVE_RUNS_FILE)
+                text = _read_text_retry(LIVE_RUNS_FILE, "latin-1")
         except FileNotFoundError:
             return {}
         except (OSError, StateError) as ex:
             raise LiveRunsError("cannot read %s (%s)" % (LIVE_RUNS_FILE, ex))
     try:
-        data = json.loads(text)
+        data = json.loads(text.encode("latin-1").decode("utf-8"))
         runs = data.get("runs", {}) if isinstance(data, dict) else None
         if not isinstance(runs, dict):
             raise ValueError("no object of runs in it")
@@ -653,7 +654,7 @@ def live_runs_strict_file():
         problem = str(ex) or type(ex).__name__
     try:
         with state_lock(ORCH_HOME / ".state.lock"):
-            if _read_text_retry(LIVE_RUNS_FILE) != text:         # replaced meanwhile: this start reads it again
+            if _read_text_retry(LIVE_RUNS_FILE, "latin-1") != text:    # replaced meanwhile: this start reads it again
                 raise LiveRunsError("%s changed while it was read" % LIVE_RUNS_FILE)
             backup = preserve_corrupt(LIVE_RUNS_FILE)
     except (StateError, OSError) as ex:
@@ -1176,11 +1177,11 @@ def cmd_run(a):
                  "billing": billing})
     write_json(run_dir / "meta.json", meta)
     proj = project_root(cwd)
-    ledger_append({"kind": "run", "session": meta["session"], "project": canon_path(proj), "project_path": str(proj),
-                   "id": run_id, "provider": provider, "label": prof.label,
-                   "model": (usage or {}).get("model") or model, "effort": effort, "mode": a.mode, "task": task,
-                   "status": status, "elapsed_s": elapsed, "usage": usage, "handoff": handoff, "billing": billing,
-                   "cost_usd": run_cost, "cost_as_of": run_cost_as_of})
+    logged = ledger_append({
+        "kind": "run", "session": meta["session"], "project": canon_path(proj), "project_path": str(proj), "id": run_id,
+        "provider": provider, "label": prof.label, "model": (usage or {}).get("model") or model, "effort": effort,
+        "mode": a.mode, "task": task, "status": status, "elapsed_s": elapsed, "usage": usage, "handoff": handoff,
+        "billing": billing, "cost_usd": run_cost, "cost_as_of": run_cost_as_of})
     try:
         live_runs_note(run_id)          # logged: the ledger counts it from now on
     except Exception:
@@ -1215,7 +1216,9 @@ def cmd_run(a):
         print("Model at capacity at the provider, not your limit; %s. Take a fallback or another model of the provider. "
               "Whatever the run already changed stays in its folder: check it before running the task again." % scope_note)
     if status in ("SPEND_LIMIT", "RUN_CAP"):
-        print(run_stop_text(spend_killed, scope, cwd, cap, run_id))     # the ledger has its cost now: not again
+        # the ledger has its cost now: not again; with no ledger line (off, or not written) it is passed on
+        print(run_stop_text(spend_killed, scope, cwd, cap, run_id, 0.0 if logged else run_cost,
+                            parse_iso(meta["started"])))
     if a.private:
         # no answer text and no log: only the STATUS word it starts with, and why it failed in the adapter's own words
         if report:

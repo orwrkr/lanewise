@@ -148,8 +148,9 @@ A question about a Claude window gives its projection at the reset as the status
 the same rounding, names that pace and says when it runs the limit out: `70% used → ≈118% by the reset at this pace
 (the last 1d 6h), exhausted around Dec 04 09:32` beside the status line's `week 70% → ≈118% by Sat`. An early question
 then adds the other estimate, which the status line does not show (`; at the week's average around Dec 04 05:41`);
-`orch watch` gives the same figures. A monthly spend limit reads the same way, though the status line has no projection
-for it; a limit without a reset (a balance, a manual counter) has none.
+`orch watch` gives the same figures. A planned free reset (below) ends the week here too, and one that has passed since the
+measurement counts the week from 0% (`0% used (reset assumed Fri 09:30)`). A monthly spend limit reads the same way, though
+the status line has no projection for it; a limit without a reset (a balance, a manual counter) has none.
 
 Hooks ask per session. SessionStart and UserPromptSubmit print the question; PostToolUse adds it as context (at most
 once per 2 minutes per session, a marker file); an unanswered question repeats after 15 minutes, not before. The operator
@@ -328,26 +329,26 @@ shared counter. The states:
 runs in progress of every session likely still spend (exit 75 `CREDITS_RESERVE`). A run's likely cost is its own cap
 `--max-usd`, else the average of the model's last 10 runs on the key in 30 days, else (no such run) twice the reserve
 (at least $6): give `--max-usd` to say less. A run in progress likely still spends that less what it has spent. The
-check and the run's entry in `runs_live.json` are one step under the home lock, so runs started together see each
-other; a run that cannot write its entry does not start. The check fails closed: a `runs_live.json` that cannot be read
-refuses the start (exit 75, with the reason), a corrupt one is moved aside (`runs_live.json.corrupt`) and that start is
-refused naming it, and a run in progress whose `meta.json` cannot be read counts at its likely cost; the status line
-and the hooks stay silent about it. `--force` bypasses none of this: it is money. Credits at their reserve, used up or
-blocked count as exhausted for the profile's `fallback`, which then takes over (a refusal names it only then; a run
-that merely does not fit is no reason to move). A run in progress stops (exit 75 `SPEND_LIMIT`) when the runs on the
-key from every session, its own cost included, reach the reserve, or (exit 75 `RUN_CAP`) at its own `--max-usd`. A run
-whose `orch` was killed while its executor ran on (POSIX: the executor has a process group of its own) counts as
-running while that recorded process does, and the sweep, or a reserve stop of another run (after its own), stops those
-process groups together: SIGTERM to each, one wait of at most 3 seconds in all, then SIGKILL to each group, members
-that ignore SIGTERM included (the adapter's own stop grace is for `orch`'s stop of its own run). It stops only a process
-recognised exactly by what its run recorded at launch, the boot's id and the process's start in clock ticks (which no
-clock step moves), in the same pid namespace and WSL distro, never one found by name; a run of another distro is left
-to that distro's own sweep, and where nothing was recorded (macOS has no `/proc`, an older `orch`) the process is left
-running and its run logged once quiet. A child that left the group (`setsid`) is not stopped. An `orch` that is a zombie
-counts as gone. With under 15% left and a Console figure over an hour old (or none), or runs spending on one
-over six hours old, the block, the status line (`Console figure?`) and Telegram ask for a fresh one: `→ read the
-Console's figure and type it in: orch balance claude-sdk@credits --set AMOUNT`. Ask the operator for it. The
-provider's "credit balance is too low" remains the last line of defence.
+check and the run's entry in `runs_live.json` are one step under the home lock, so runs started together see each other; a
+run that cannot write its entry does not start. The check fails closed: a `runs_live.json` that cannot be read refuses the
+start (exit 75, with the reason), a corrupt one (not UTF-8 included) is moved aside (`runs_live.json.corrupt`) and that
+start is refused naming it, and a run in progress whose `meta.json` cannot be read (or whose entry names no folder) counts
+at its likely cost; the status line and the hooks stay silent about it. `--force` bypasses none of this: it is money.
+Credits at their reserve, used up or blocked count as exhausted for the profile's `fallback`, which then takes over (a
+refusal names it only then; a run that merely does not fit is no reason to move). A run in progress stops (exit 75
+`SPEND_LIMIT`) when the runs on the key from every session, its own cost included, reach the reserve, or (exit 75
+`RUN_CAP`) at its own `--max-usd`. A run whose `orch` was killed while its executor ran on (POSIX: the executor has a
+process group of its own) counts as running while that recorded process does, and the sweep, or a reserve stop of
+another run (after its own), stops those process groups together: SIGTERM to each, one wait of at most 3 seconds in all,
+then SIGKILL to each group, members that ignore SIGTERM included (the adapter's own stop grace is for `orch`'s stop of
+its own run). It stops only a process recognised exactly by what its run recorded at launch, the boot's id and the
+process's start in clock ticks (which no clock step moves), in the same pid namespace and WSL distro, never one found by
+name; a run of another distro is left to that distro's own sweep, and where nothing was recorded (macOS has no `/proc`,
+an older `orch`) the process is left running and its run logged once quiet. A child that left the group (`setsid`) is
+not stopped. An `orch` that is a zombie counts as gone. With under 15% left and a Console figure over an hour old (or
+none), or runs spending on one over six hours old, the block, the status line (`Console figure?`) and Telegram ask for a
+fresh one: `→ read the Console's figure and type it in: orch balance claude-sdk@credits --set AMOUNT`. Ask the operator
+for it. The provider's "credit balance is too low" remains the last line of defence.
 
 ## Codex subscription limits
 

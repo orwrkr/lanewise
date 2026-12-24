@@ -294,9 +294,10 @@ _exhaustion_memo = {}   # a hook or status line resolves a profile many times ov
 
 def profile_exhaustion(prof, where):
     """Why a profile counts as exhausted → "limit" (its spend scope is at its limit under stop/evaluate), "exhausted"
-    or "disabled" (an availability entry on the profile's own key, deepseek@work), "reserve" or "exhausted" (plan
-    credits no run may start on: at their reserve, used up or blocked), else None. `low`, an entry on the whole
-    provider, a `continue` mode and an unreadable limits file are not exhaustion."""
+    or "disabled" (an availability entry on the profile's own key, deepseek@work), "reserve", "exhausted" or "blocked"
+    (plan credits no run may start on: at their reserve, used up, or blocked, an `exhausted` entry on their key
+    included), else None. `low`, an entry on the whole provider, a `continue` mode and an unreadable limits file are
+    not exhaustion."""
     key = (prof.label, str(where))
     hit = _exhaustion_memo.get(key)
     if hit and 0 <= time.time() - hit[0] < EXHAUSTION_MEMO_SECONDS:
@@ -312,6 +313,9 @@ def _profile_exhaustion(prof, where):
     # reset. A rate limit is no reason to start spending another key.
     if isinstance(entry, dict) and entry.get("status") in ("exhausted", "disabled") and not (
             entry.get("source") == "auto" and entry.get("until")):
+        # on plan credits such an entry is a block of them (_blocked_now), not a balance used up
+        if entry["status"] == "exhausted" and scope_credits(prof.label)[0] is not None:
+            return "blocked"
         return entry["status"]
     scope = profile_api_scope(prof, prof.provider, where)
     if not scope:
@@ -321,7 +325,7 @@ def _profile_exhaustion(prof, where):
         # exhausted for the fallback, which takes over then; a run that only does not fit is no exhaustion
         f = credits_forecast(scope, where, past=False)
         if f["state"] == "used":
-            return "reserve" if f.get("cause") == "reserve" else "exhausted"
+            return f["cause"] if f.get("cause") in ("reserve", "blocked") else "exhausted"
     config, err = load_spend_limits()
     if err:
         return None

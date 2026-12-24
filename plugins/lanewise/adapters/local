@@ -106,7 +106,7 @@ SYSTEM_PROMPT = (
     "answer in plain text.")
 SETUP_HINT = ("See the installed models with `orch local scan`, then: orch profile set local <name> --opt "
               "small=<backend>:<id> --opt medium=<backend>:<id>, and orch profile use local <name> --default")
-stopping = False
+stopping = 0                        # the exit code of a run that was stopped: 128 + the signal
 shield = {"depth": 0, "pending": None}
 launching = False                   # --launch-env: stdout carries the JSON, so the log goes to stderr
 
@@ -259,10 +259,16 @@ class Shielded(object):
 
     def __exit__(self, kind, value, trace):
         shield["depth"] -= 1
-        if shield["depth"] == 0 and shield["pending"] is not None and kind is None:
+        if shield["depth"] == 0 and shield["pending"] is not None:
             code, shield["pending"] = shield["pending"], None
-            raise SystemExit(code)
+            raise SystemExit(code)          # also over an exception on its way: the stop decides how the run ends
         return False
+
+
+def end_if_stopped():
+    """Before every request: a run that was stopped sends no more of them, but for its cleanup's."""
+    if stopping and not shield["depth"]:
+        raise SystemExit(stopping)
 
 
 def unload(server, what):
@@ -277,8 +283,8 @@ def unload(server, what):
 
 
 # ───────── an LM Studio instance a stopped run left loaded ─────────
-# On Windows a stop ends the adapter at once (orch's job object), so the instance a run loaded may stay. LM Studio's load
-# endpoint takes no time-to-live (LM Studio's REST docs, "Load a model"): the run notes the instance in the
+# An adapter that is killed outright leaves the instance its run loaded. LM Studio's load endpoint takes no time-to-live
+# (LM Studio's REST docs, "Load a model"): the run notes the instance in the
 # personal folder while it holds it, and the next local run unloads it if it is still loaded as the run left it.
 # The file holds one entry per instance (key: backend and instance id), so a local run beside a lead's session notes,
 # sweeps and forgets only its own; every read-modify-write holds the notes' short lock, never across a request.
@@ -1895,11 +1901,11 @@ def scan(as_json, start):
 
 def on_signal(signum, frame):
     global stopping
-    stopping = True
+    stopping = 128 + signum
     if shield["depth"]:                     # cleanup is running: it finishes, then the run ends
-        shield["pending"] = 128 + signum
+        shield["pending"] = stopping
         return
-    raise SystemExit(128 + signum)          # the `finally` blocks unload and stop what this run loaded and started
+    raise SystemExit(stopping)              # the `finally` blocks unload and stop what this run loaded and started
 
 
 def stop_note(run_dir, text, kind=None):
@@ -1923,6 +1929,7 @@ def main(args):
     for name in ("SIGTERM", "SIGHUP", "SIGINT", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), on_signal)
+    S.before_request = end_if_stopped
     if os.name == "nt":
         S.cut_requests_on_signal(unless=lambda: shield["depth"])       # cleanup's own requests run on
     global launching

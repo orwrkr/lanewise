@@ -15,8 +15,12 @@
 - **The local lane stops while the model works.** On Windows a signal does not interrupt a program that waits for a
   server's answer, so the `local` adapter now closes the request itself, then unloads the model and stops the server it
   started.
+- **Ctrl+C on Windows is noticed at once.** `orch run` used to see it only when its 15-second wait ended, and two
+  within one wait counted as one.
 - **A second Ctrl+C ends the grace** on every system: the tree is killed at once and the run is still recorded. On Linux
   and macOS it used to skip that kill, start a second grace and end `orch` without a record of the run.
+- **One stop is one signal and one grace.** SIGTERM or SIGHUP during a stop no longer signals the adapter again or starts
+  the grace anew, and a run ended by its time or spend limit keeps that status and exit code.
 
 ## 0.60.0
 

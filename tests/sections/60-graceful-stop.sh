@@ -17,7 +17,8 @@ def note(name, text=""):
 
 
 def on_stop(signum, frame):
-    note("asked")
+    with open(os.path.join(D, "asked"), "a") as f:      # one line for each signal
+        f.write("signal\n")
     if mode == "clean":
         time.sleep(7)
         with open(os.path.join(os.environ["ORCH_RUN_DIR"], "usage.json"), "w") as f:
@@ -39,7 +40,7 @@ if mode != "end":
         time.sleep(0.1)
 EOF
 gadapter() { printf '#!/usr/bin/env python3\n# orch-stop-grace: %s\n' "$2" | cat - "$GD/body.py" > "$ORCH_HOME/adapters/$1"; }
-gadapter stopshort 5; gadapter stoplong 40; gadapter stopmax 120
+gadapter stopshort 5; gadapter stoplong 40; gadapter stopmax 120; gadapter stoponce 12
 rundir_g() { local d; d="$(sed -n 's/^-- files: \(.*\)output\.md.*/\1/p' <<<"$1" | tr -d '\r')"; printf '%s' "${d//\\//}"; }
 greset() { rm -f "$GD/asked" "$GD/cleaned" "$GD/pids"; }
 gthere() { [[ -f "$GD/$1" ]] && ok "$2" || bad "$2"; }
@@ -90,7 +91,8 @@ gthere asked "…got it"
 gclear "…and is ended after the grace, with its child"
 
 greset; t0=$SECONDS
-out=$(FAKE_STOP=ignore $CONSOLE -c "$GRACE_DIR/pids" -c "$GRACE_DIR/asked" $ORCH run stopmax "x"); expect_rc 130 $? "Ctrl+C, and again during a grace of 120 s"
+out=$(FAKE_STOP=ignore $CONSOLE -c "$GRACE_DIR/pids" -c "$GRACE_DIR/pids" $ORCH run stopmax "x"); expect_rc 130 $? "Ctrl+C, and again 3 s later, with a grace of 120 s"
+gthere asked "…the first one is noticed at once: the adapter got the signal"
 [[ $((SECONDS-t0)) -lt 100 ]] && ok "…the second one ends the grace" || bad "…the second one ends the grace: $((SECONDS-t0)) s"
 gclear "…and nothing is left running"
 contains "$out" "\[FAILED\]" "…and the run is recorded as any other"
@@ -104,6 +106,74 @@ gclear "…and the child it left behind is gone"
 printf '#!/usr/bin/env bash\n# orch-stop-grace: 120\nsleep 300\n' > "$ORCH_HOME/adapters/stopshell"
 t0=$SECONDS; out=$($CONSOLE $ORCH run stopshell --timeout 5s "x"); expect_rc 124 $? "a shell adapter over its time"
 [[ $((SECONDS-t0)) -lt 90 ]] && ok "…ends at the stop signal" || bad "…ends at the stop signal: $((SECONDS-t0)) s"
+
+# signals that come while a stop is under way, sent from inside orch's own process: at a chosen moment, on both systems
+cat > "$GD/within.py" <<'EOF'
+import importlib.machinery, importlib.util, io, os, signal, subprocess, sys, threading, time
+from contextlib import redirect_stdout
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("orch_within", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(m)
+D = os.environ["GRACE_DIR"]
+here = lambda name: os.path.join(D, name)
+
+
+def there(name, seconds=60):
+    end = time.time() + seconds
+    while not os.path.exists(here(name)) and time.time() < end:
+        time.sleep(0.05)
+    return os.path.exists(here(name))
+
+
+def send(name):
+    if hasattr(signal, name):
+        if os.name == "nt":
+            signal.raise_signal(getattr(signal, name))
+        else:
+            os.kill(os.getpid(), getattr(signal, name))
+
+
+if sys.argv[2] == "limit":          # a run over its time; SIGTERM and SIGHUP come during the grace
+    def signals():
+        if there("asked"):
+            for name in ("SIGTERM", "SIGHUP"):
+                time.sleep(1)
+                send(name)
+    threading.Thread(target=signals, daemon=True).start()
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = m.main(["run", "stoponce", "--timeout", "8s", "x"])
+    asked = open(here("asked")).read().count("signal")
+    print("rc=%s asked=%d %s" % (rc, asked, "[TIMEOUT]" if "[TIMEOUT]" in buf.getvalue() else buf.getvalue()[:80]))
+else:                               # a Ctrl+C at the moment of the kill: by taskkill here on Windows (no job)
+    nt = os.name == "nt"
+    proc = subprocess.Popen([sys.executable, here("body.py")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if nt else
+                               {"start_new_session": True}))
+    assert there("pids")
+    where, name = (subprocess, "run") if nt else (os, "killpg")
+    real = getattr(where, name)
+
+    def kill(*args, **kw):
+        if nt or args[1] == signal.SIGKILL:
+            send("SIGINT")
+        return real(*args, **kw)
+    setattr(where, name, kill)
+    try:
+        m.kill_tree(proc, None, 1)
+        print("no-ctrl-c")
+    except KeyboardInterrupt:
+        print("ctrl-c passed on, adapter %s" % ("ended" if proc.poll() is not None else "RUNS"))
+EOF
+within() { FAKE_STOP=ignore $CONSOLE $PY "$(native "$GD/within.py")" "$(native "$PLUGIN/bin/orch")" "$1" 2>&1; }
+greset; out=$(within limit)
+contains "$out" "rc=124 .*TIMEOUT" "SIGTERM (and SIGHUP) during the grace of a run over its time: it stays a TIMEOUT"
+contains "$out" "asked=1 " "…and the adapter gets one signal, not another with another grace"
+gclear "…and nothing is left running"
+greset; out=$(within kill)
+contains "$out" "ctrl-c passed on, adapter ended" "a Ctrl+C at the moment of the kill: the kill is done, then the Ctrl+C passed on"
+gclear "…and nothing is left running"
 
 # where no break may be sent (Windows): the tree is ended at once, and nothing else hears of it
 if command -v cygpath >/dev/null 2>&1; then
@@ -153,5 +223,5 @@ EOF
   contains "$out" "no-console GOOD" "orch without a console: the tree is ended at once"
   lacks "$out" "STRAY-BREAK" "…and no break reached anything else"
 fi
-rm -f "$ORCH_HOME"/adapters/stop{short,long,max,shell}
+rm -f "$ORCH_HOME"/adapters/stop{short,long,max,once,shell}
 unset GRACE_DIR

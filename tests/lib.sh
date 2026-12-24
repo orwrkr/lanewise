@@ -227,7 +227,8 @@ sys.exit(0 if eval(sys.argv[2]) else 1)' "$FAKE_CLAUDE_LOG" "$1" && ok "$2" || {
 }
 
 # console.py [-c FILE]… cmd…: run a command in a hidden console of its own (Windows), where a console break or a Ctrl+C
-# meets nothing but it; on POSIX, just run it. Each -c: a Ctrl+C for the command once FILE exists. A break that reaches
+# meets nothing but it; on POSIX, just run it. Each -c: a Ctrl+C for the command once FILE exists, at least 3 s after the
+# one before (enough for the command to notice that one, too short for a wait of 15 s to end). A break that reaches
 # the console's other programs (here: console.py) prints STRAY-BREAK. The exit code is the command's.
 cat > "$T/fakebin/console.py" <<'EOF' || die "cannot write console.py"
 import os, signal, subprocess, sys, time
@@ -248,12 +249,13 @@ if nt:
     signal.signal(signal.SIGBREAK, lambda *a: stray.append(1))
 signal.signal(signal.SIGINT, lambda *a: None)       # a handler, not SIG_IGN, which the command would inherit
 proc = subprocess.Popen(args)
-for name in files:
+for number, name in enumerate(files):
     end = time.time() + 90
     while not os.path.exists(name) and proc.poll() is None and time.time() < end:
         time.sleep(0.1)
     if proc.poll() is not None or not os.path.exists(name):
         break
+    time.sleep(3 * bool(number))
     if nt:
         k32.GenerateConsoleCtrlEvent(0, 0)
     else:

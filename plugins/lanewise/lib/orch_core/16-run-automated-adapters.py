@@ -254,60 +254,112 @@ def win_break(proc):
     Only while `proc` runs and is on this process's console: a break for a process that is not on it goes to everything
     that is, orch and the shell that called it included. The Popen handle keeps the id from being reused meanwhile."""
     import ctypes
+    from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32")
+    k32.GetConsoleProcessList.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD]
+    k32.GetConsoleProcessList.restype = wintypes.DWORD
+    k32.GenerateConsoleCtrlEvent.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.GenerateConsoleCtrlEvent.restype = wintypes.BOOL
     size, count = 0, 64
     while count > size:                         # a buffer too small gets the number needed, and no ids
         size = count + 16
-        pids = (ctypes.c_uint32 * size)()
+        pids = (wintypes.DWORD * size)()
         count = k32.GetConsoleProcessList(pids, size)           # 0: this process has no console
     if proc.poll() is not None or proc.pid not in pids[:count]:
         return False
     return bool(k32.GenerateConsoleCtrlEvent(1, proc.pid))      # 1 = CTRL_BREAK_EVENT
 
 
+def win_end_job(job):
+    """Windows: end every process in the job. → whether that was done."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32")
+    k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.TerminateJobObject.restype = wintypes.BOOL
+    return bool(job and k32.TerminateJobObject(job, 1))
+
+
+def wait_exit(proc, seconds):
+    """proc.wait(timeout=seconds). On Windows in short sleeps: there a Ctrl+C does not end a wait for a process, only a
+    sleep, and two of them during one wait would count as one."""
+    if not IS_WINDOWS:
+        return proc.wait(timeout=seconds)
+    import subprocess
+    end = time.monotonic() + seconds
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            return rc
+        left = end - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(proc.args, seconds)
+        time.sleep(min(0.1, left))
+
+
+class HeldCtrlC(object):
+    """A block that a Ctrl+C does not cut short: `pressed` says that one came, and it is passed on after the block (by
+    default: KeyboardInterrupt). Outside the main thread nothing is held: no Ctrl+C arrives there."""
+
+    def __enter__(self):
+        import signal
+        import threading
+        self.pressed = False
+        self.before = signal.getsignal(signal.SIGINT)
+        self.held = callable(self.before) and threading.current_thread() is threading.main_thread()
+        if self.held:
+            signal.signal(signal.SIGINT, self.note)
+        return self
+
+    def note(self, signum, frame):
+        self.pressed = True
+
+    def __exit__(self, *exc):
+        import signal
+        if self.held:
+            signal.signal(signal.SIGINT, self.before)
+            if self.pressed:
+                self.before(signal.SIGINT, None)
+        return False
+
+
 def kill_tree(proc, job=None, grace=STOP_GRACE):
     """Stop the adapter and everything it started (codex, claude, test runs): an orphaned agent keeps spending. First
     the stop signal to its group and up to `grace` seconds for the adapter to clean up: SIGTERM on POSIX, CTRL_BREAK on
-    Windows. Then the group is killed (POSIX: SIGKILL; Windows: the job), whatever the adapter did. Windows sends no
-    break, and does not wait, when the adapter has ended, when it shares no console with orch, or when there is no job:
-    without one only taskkill is left, which finds the adapter's children through the adapter, so it must still run.
-    A Ctrl+C during the grace ends the grace, not the stop: it is raised again once the tree is gone."""
+    Windows (grace 0: neither). Then the group is killed (POSIX: SIGKILL; Windows: the job), whatever the adapter did.
+    Windows sends no break, and does not wait, when the adapter has ended, when it shares no console with orch, or when
+    there is no job: without one only taskkill is left, which finds the adapter's children through the adapter, so it
+    must still run. A Ctrl+C meanwhile ends the grace, never the stop: it is raised once the tree is gone."""
     import signal
     import subprocess
-    again = None
-    try:
-        if IS_WINDOWS:
-            if grace and job and win_break(proc):
-                end = time.monotonic() + grace
-                while proc.poll() is None and time.monotonic() < end:
-                    time.sleep(0.1)             # not proc.wait(grace): on Windows a Ctrl+C does not interrupt it
-        else:
-            os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=grace)
-            except subprocess.TimeoutExpired:
-                pass
-    except KeyboardInterrupt as ex:
-        again = ex
-    except Exception:
-        pass
-    try:
-        if IS_WINDOWS:
-            import ctypes
-            if not (job and ctypes.WinDLL("kernel32").TerminateJobObject(ctypes.c_void_p(job), 1)):
+    with HeldCtrlC() as ctrl_c:
+        try:
+            if IS_WINDOWS:
+                wait = grace and job and win_break(proc)
+            elif grace:
+                os.killpg(proc.pid, signal.SIGTERM)
+                wait = True
+            else:
+                wait = False
+            end = time.monotonic() + grace
+            while wait and proc.poll() is None and time.monotonic() < end and not ctrl_c.pressed:
+                time.sleep(0.05)
+        except Exception:
+            pass
+        try:
+            if not IS_WINDOWS:
+                os.killpg(proc.pid, signal.SIGKILL)
+            elif not win_end_job(job):              # in a group of its own, taskkill does not get a Ctrl+C
                 subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=30)
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
-    except Exception:
-        pass
-    try:
-        proc.kill()
-        proc.wait(timeout=10)
-    except Exception:
-        pass
-    if again is not None:
-        raise again
+                               stderr=subprocess.DEVNULL, timeout=30,
+                               creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        except Exception:
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=10)
+        except Exception:
+            pass
 
 
 # A run whose `orch run` was killed (Claude Code stops background shells when memory runs low) never writes its end:
@@ -1071,7 +1123,29 @@ def cmd_run(a):
     # the session that launched the run waits for it without hooks: keep it an active Claude consumer until it ends
     heartbeat_session(meta["session"])
     t0 = time.time()
-    state = {"interrupted": None}       # SIGTERM/SIGHUP signum, or "keyboard"
+    # what ends the run first decides its status: a signal (its number, in `signal`), or a stop that has begun by itself
+    # (a time or spend limit, the adapter's own end). Later signals change nothing, but one more Ctrl+C ends the grace
+    state = {"signal": None, "ending": False, "waiting": False, "grace": grace}
+
+    def on_signal(signum, frame):
+        if state["signal"] is None and not state["ending"]:
+            state["signal"] = signum
+            if state["waiting"]:                # else the loop below sees it when it starts
+                raise KeyboardInterrupt
+        elif signum == signal.SIGINT:
+            state["grace"] = 0
+
+    def end_run():
+        """Stop the adapter's tree. The first call gives it the signal and the grace, a later one only kills."""
+        state["ending"] = True                  # from here on on_signal raises nothing: the kill is not skipped
+        wait, state["grace"] = state["grace"], 0
+        kill_tree(proc, job, wait)
+
+    ctrl_c = signal.getsignal(signal.SIGINT)
+    for name in ("SIGTERM", "SIGHUP") + (("SIGINT",) if callable(ctrl_c) else ()):      # an ignored Ctrl+C stays so
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), on_signal)
+    rc = None
     with log_file.open("w", encoding="utf-8") as log:
         try:
             proc = subprocess.Popen(command, env=env, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT,
@@ -1088,23 +1162,11 @@ def cmd_run(a):
         except Exception:
             pass
 
-        def end_run():
-            """kill_tree; a further Ctrl+C only cuts the grace short, and the run is still recorded below."""
-            try:
-                kill_tree(proc, job, grace)
-            except KeyboardInterrupt:
-                pass
-
-        def stop(signum, frame):
-            end_run()
-            state["interrupted"] = signum
-        for name in ("SIGTERM", "SIGHUP"):
-            if hasattr(signal, name):
-                signal.signal(getattr(signal, name), stop)
         deadline = (time.time() + timeout) if timeout else None
         spend_killed = None             # why a spend check stopped the run: cap, limit or reserve (run_stop_reason)
         try:
-            while True:
+            state["waiting"] = True
+            while state["signal"] is None:
                 heartbeat_session(meta["session"])     # at most one write a minute; a busy lock skips this beat
                 wait = SPEND_POLL_SECONDS
                 if deadline:
@@ -1116,41 +1178,34 @@ def cmd_run(a):
                         break
                     wait = min(wait, remaining)
                 try:
-                    rc = proc.wait(timeout=wait)
+                    rc = wait_exit(proc, wait)
                     end_run()   # reap what the worker left behind (e.g. codex's Windows sandbox helper)
                     break
                 except subprocess.TimeoutExpired:
-                    try:
-                        if (scope and (spend_kill is not None or credits)) or cap is not None:
-                            try:
-                                live = live_usage(run_dir, provider, cwd, prof)
-                                own = usage_cost(live, provider, model) if live else 0.0
-                                why = run_stop_reason(scope, cwd, run_id, own, spend_kill, cap, credits,
-                                                      parse_iso(meta["started"]))
-                            except Exception:
-                                continue      # a half-written usage_live.json / unreadable rollout skips one poll
-                            if why:
-                                end_run()
-                                rc = EXIT_QUOTA
-                                spend_killed = why
-                                log.write("\n[orch] killed: %s (%s)\n" % (RUN_STOP_WORDS[why], scope or provider))
-                                if why == "reserve":     # its own run first: nothing else would stop the orphans
-                                    quietly(stop_orphan_adapters, scope, cwd)
-                                break
-                    except KeyboardInterrupt:      # a Ctrl-C during the poll must stop the run, not escape the handler
-                        end_run()
-                        state["interrupted"] = "keyboard"
-                        break
-                except KeyboardInterrupt:
-                    end_run()
-                    state["interrupted"] = "keyboard"
-                    break
+                    if (scope and (spend_kill is not None or credits)) or cap is not None:
+                        try:
+                            live = live_usage(run_dir, provider, cwd, prof)
+                            own = usage_cost(live, provider, model) if live else 0.0
+                            why = run_stop_reason(scope, cwd, run_id, own, spend_kill, cap, credits,
+                                                  parse_iso(meta["started"]))
+                        except Exception:
+                            continue      # a half-written usage_live.json / unreadable rollout skips one poll
+                        if why:
+                            end_run()
+                            rc = EXIT_QUOTA
+                            spend_killed = why
+                            log.write("\n[orch] killed: %s (%s)\n" % (RUN_STOP_WORDS[why], scope or provider))
+                            if why == "reserve":     # its own run first: nothing else would stop the orphans
+                                quietly(stop_orphan_adapters, scope, cwd)
+                            break
+        except KeyboardInterrupt:       # on_signal's, for whichever signal: the run is still recorded below
+            pass
         finally:
             end_run()         # an orphaned agent keeps spending; kill it whatever happened
-    if state["interrupted"] == "keyboard":
-        rc = 130
-    elif isinstance(state["interrupted"], int):
-        rc = 128 + state["interrupted"]
+    if state["signal"] is not None:
+        rc = 128 + state["signal"]              # Ctrl+C: 130
+    elif callable(ctrl_c):                      # a run stopped by a signal keeps the handler: a second Ctrl+C that
+        signal.signal(signal.SIGINT, ctrl_c)    # comes late does not cost its record
     elapsed = int(time.time() - t0)
     if consumer:
         try:

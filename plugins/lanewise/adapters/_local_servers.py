@@ -130,7 +130,8 @@ def cut_requests_on_signal(unless):
     """Windows: a signal's handler runs only once the main thread is back in Python, and there a socket read does not
     end for a signal as it does on POSIX, so an answer that takes minutes would outlast the grace of a stop. A thread
     hears of the signal at once (set_wakeup_fd) and ends the request that is waited on, except while `unless()`. A
-    request over https is not known here: it ends by itself."""
+    request over https is not known here: the handler runs once it is answered or its time is up. A signal that finds no
+    request open is not lost: whatever else the main thread waits in is short or polls, and the handler runs then."""
     hear, wake = socket.socketpair()
     wake.setblocking(False)
     signal.set_wakeup_fd(wake.fileno(), warn_on_full_buffer=False)
@@ -147,8 +148,13 @@ def cut_requests_on_signal(unless):
     threading.Thread(target=listen, daemon=True).start()
 
 
+before_request = None               # called before every request: the adapter ends the run here once it was stopped
+
+
 def call(base, path, body=None, timeout=10):
     """GET (no body) or POST JSON → the answer object."""
+    if before_request is not None:
+        before_request()
     data = None if body is None else json.dumps(body).encode("utf-8")
     request = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"})
     try:
@@ -269,13 +275,29 @@ def find_lms():
             or _first_file([Path.home() / ".lmstudio" / "bin" / ("lms.exe" if os.name == "nt" else "lms")]))
 
 
+def wait_polling(proc, timeout):
+    """The exit code of a process waited for in short sleeps: on Windows a signal's handler does not run during
+    proc.wait(). The process is killed when its time is up, or when the wait is cut short."""
+    end = time.time() + timeout
+    try:
+        while proc.poll() is None:
+            if time.time() >= end:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            time.sleep(0.05)
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    return proc.returncode
+
+
 def run_cli(binary, args, timeout=CLI_TIMEOUT, env=None):
     """(exit code or None, stdout, stderr). Through files, not pipes: a daemon the command leaves running would hold a
     pipe open long after the command itself ended."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
-            rc = subprocess.run(argv(binary) + args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
-                                timeout=timeout).returncode
+            rc = wait_polling(subprocess.Popen(argv(binary) + args, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                               env=env), timeout)
         except (OSError, subprocess.TimeoutExpired):
             rc = None
         texts = []

@@ -158,6 +158,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"instance_id": "inst-%d" % count, "load_time_seconds": 1.5, "status": "loaded",
                                "load_config": {"context_length": ctx}})
         if self.path == "/api/v1/models/unload":
+            if read("lm-unload-slow"):
+                put("lm-unload-asked", True)
+                time.sleep(read("lm-unload-slow"))
+                return self.reply({"error": "busy"}, 500)
             with LOCK:
                 loaded = read("lm-loaded", {})
                 for key in loaded:
@@ -537,6 +541,16 @@ out=$($CONSOLE -c "$(native "$LD/ollama-loaded")" $ORCH run local --input app.tx
 lcheck 'len(chats) == 1 and len(unloads) == 1' "…and the model is unloaded"
 lacks "$out" "STRAY-BREAK" "…and the stop signal reaches nothing but the adapter"
 rm -f "$LD/slow"
+# …and while it unloads what an earlier run left: not unloaded, so its note stays for the next run
+lreset; lserve lmstudio "$LPORT"; rm -f "$LD/lm-unload-asked"; printf '100' > "$LD/lm-unload-slow"
+printf '{"vendor/small-7b": [["left-1", 8192]]}' > "$LD/lm-loaded"
+printf '{"loaded": {"lmstudio left-1": {"backend": "lmstudio", "url": "http://127.0.0.1:%s", "model": "vendor/small-7b", "instance": "left-1", "context": 8192, "pid": 1, "at": 1}}}' \
+  "$LPORT" > "$ORCH_HOME/.local-loaded.json"
+t0=$SECONDS
+out=$($CONSOLE -c "$(native "$LD/lm-unload-asked")" $ORCH run local --input app.txt --model medium --task t "x"); expect_rc 130 $? "Ctrl+C while an instance of an earlier run is unloaded → 130"
+grep -q "left-1" "$ORCH_HOME/.local-loaded.json" 2>/dev/null && ok "…its note stays" || bad "…its note stays"
+contains "$(cat "$(rundir "$out")meta.json")" '"exit": 130' "…and the run is recorded"
+rm -f "$LD/lm-unload-slow" "$LD/lm-unload-asked" "$ORCH_HOME/.local-loaded.json"; lstop "$LPORT"
 # a redirect is never followed
 lreset; lserve lmstudio "$LPORT"; printf '"http://127.0.0.1:%s/elsewhere"' "$LPORT" > "$LD/redirect"
 out=$($ORCH run local --input app.txt --model small --task t "x"); expect_rc 1 $? "a redirecting server → failed"
@@ -816,6 +830,68 @@ assert S.number(0) == 0 and S.number(2.5) == 2.5 and S.ctx_number(10 ** 7) == 10
 assert S.size_number(10 * 1024 ** 4) == 10 * 1024 ** 4 and S.size_number(10 * 1024 ** 4 + 1) is None
 assert S.need_gb(-5 * S.GIB, -3, "7B") == 0.0 and S.need_gb(S.GIB, 1024, "7B") > S.need_gb(S.GIB, 0, "7B")
 assert S.params_billions("9" * 400 + "B") is None and S.params_billions("1e400B") is None and S.params_billions("7B") == 7
+PYEOF
+# a stop (its handler, on Windows run only between the main thread's waits) is never lost, wherever it lands
+cat > "$T/fakebin/sleeper.py" <<'PYEOF'
+import time
+time.sleep(60)
+PYEOF
+$PY -B - "$(native "$PLUGIN/adapters")" "$(native "$T/fakebin/sleeper.py")" <<'PYEOF' && ok "a stop: ends the wait for an lms command, is not lost behind an error, and lets only cleanup's requests through" || bad "a stop at an awkward moment"
+import importlib.machinery, importlib.util, signal, sys, threading, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("local_adapter", sys.argv[1] + "/local")
+L = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(L)
+S = L.S
+bad = []
+
+
+def ends(work):
+    """What `work` ends with: the exit code of a SystemExit, else the exception's name."""
+    try:
+        work()
+    except SystemExit as ex:
+        return ex.code
+    except Exception as ex:
+        return type(ex).__name__
+    return "nothing"
+
+
+def failing():                      # a stop during the cleanup after an error
+    with L.Shielded():
+        L.on_signal(15, None)
+        raise S.Failed("the run's own error")
+
+
+def request():
+    S.call("http://127.0.0.1:9", "/x", timeout=5)       # nothing listens there: Down, if it is sent
+
+
+def cleanup():
+    with L.Shielded():
+        request()
+
+
+main_thread = threading.get_ident()
+signal.signal(signal.SIGTERM, L.on_signal)
+if hasattr(signal, "pthread_kill"):
+    stop = lambda: signal.pthread_kill(main_thread, signal.SIGTERM)
+else:
+    stop = lambda: signal.raise_signal(signal.SIGTERM)
+start = time.time()
+threading.Timer(2, stop).start()
+got = ends(lambda: S.run_cli(sys.argv[2], []))
+if got != 143 or time.time() - start > 40:
+    bad.append("run_cli: %s after %.0f s" % (got, time.time() - start))
+S.before_request = getattr(L, "end_if_stopped", None)
+for name, work, want in (("an error in a shielded block", failing, 143), ("a request after a stop", request, 143),
+                         ("a cleanup's request after a stop", cleanup, "Down")):
+    got = ends(work)
+    if got != want:
+        bad.append("%s: %s, want %s" % (name, got, want))
+print("; ".join(bad))
+sys.exit(1 if bad else 0)
 PYEOF
 # a server started by a run stays in the adapter's own process group, so orch's group kill takes it too (POSIX)
 if ! command -v cygpath >/dev/null 2>&1; then

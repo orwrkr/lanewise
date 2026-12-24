@@ -611,13 +611,13 @@ def run_stop_reason(scope, where, run_id, own, kill_at, cap, credits, started=No
     return None
 
 
-def run_stop_text(why, scope, where, cap=None, run_id=None):
+def run_stop_text(why, scope, where, cap=None, run_id=None, own=0.0, started=None):
     """What `orch run` says after a spend check stopped the run, once the run is in the ledger: its own cost counts
-    there, and only there."""
+    there, and only there. `own` (with `started`, as in run_stop_reason): its cost when the ledger did not take it."""
     if why == "cap":
         return "The run's cost reached its cap ($%.2f, --max-usd) and it was stopped." % cap
     if why == "reserve":
-        f = credits_forecast(scope, where, past=False, exclude=run_id)
+        f = credits_forecast(scope, where, past=False, exclude=run_id, own=own, own_started=started)
         return ("The plan credits came down to their reserve (%s: ≈$%.2f left, reserve %s, every run in progress "
                 "counted) and the run was stopped; no run starts on them until %s or a fresh Console figure (orch "
                 "balance %s --set AMOUNT). Claude work goes to the subscription or other providers." % (
@@ -921,7 +921,8 @@ def fallback_event(announce=True):
             elif quietly(scope_credits, label) and scope_credits(label)[0] is not None:
                 # plan credits no run may start on: a fresh Console figure or the next period; a block is cleared
                 way = "a fresh Console figure: orch balance %s --set AMOUNT, or its next credit period%s" % (
-                    label, "" if prof.fallback_cause == "reserve" else "; a block: orch quota clear " + label)
+                    label, "; a block: orch quota clear " + label if prof.fallback_cause in ("blocked", "disabled")
+                    else "")
             else:
                 way = "orch quota clear " + label
             events.append("💡 %s is %s — %s in this project moved to its fallback %s: that profile's key, limits and "

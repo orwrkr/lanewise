@@ -171,10 +171,13 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
 - **Loading**: the launch loads the model with `lead_ctx` unless an instance with enough context is there, and unloads
   what it loaded when the session ends, or when the session cannot start, if it is still as the launch left it (the
   same LM Studio instance, or the Ollama model with the same context; a busy LM Studio gets it noted for the next local
-  run). On POSIX a launcher that gets SIGHUP (its terminal closed) or SIGTERM unloads it too. While the session runs,
-  the LM Studio instance's note (`.local-loaded.json`) names the launcher, so a local run meanwhile leaves it loaded;
-  the note goes once the instance is unloaded, and if the launcher is killed outright (SIGKILL, its window closed on
-  Windows) the first local run after it unloads the instance. Ollama may unload an idle model and load it again on
+  run). On POSIX a launcher that gets SIGHUP (its terminal closed) or SIGTERM unloads it too, once the session has
+  ended: after SIGTERM it ends the session (and waits up to 10 s), after SIGHUP it gives the session 10 s to end by its
+  own hangup, then ends it the same way. While the session runs, the LM Studio instance's entry in
+  `.local-loaded.json` (one entry per instance, so a local run meanwhile notes and forgets only its own) names the
+  launcher, so a local run meanwhile leaves it loaded; the entry goes once the instance is unloaded, and if the
+  launcher is killed outright (SIGKILL, its window closed on Windows) the first local run after it unloads the
+  instance. Ollama may unload an idle model and load it again on
   the next request, with the same context but no new memory check. **Two leads on one model**: the second uses the instance the first loaded, and the first one's
   end unloads it; the second's next request then makes LM Studio load it again, maybe with less context, and Ollama
   load it with the server's default. Run one lead per model, or load the model yourself first (a model the launch did
@@ -192,18 +195,23 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
     `Write(//**)`, `WebFetch(domain:*)`, …) or MCP server (`mcp__server`, `mcp__server__*`); a specific allow rule
     you approved stays. A launch is also refused while the folder holds files in `agents/`, `skills/` or `commands/`,
     or a plugin in `plugins/installed_plugins.json` (an empty record, as a first run leaves, is fine). The refusal
-    names the file and the key;
+    names the file and the key. An allow rule of an edit tool for a filesystem or drive root (`Edit(//c/**)`,
+    `Edit(C:/**)`, `Edit(~/**)`) counts as a whole tool; and those three folders may hold nothing but empty folders:
+    a link (to a file or a folder) or a junction there is refused like a file;
   - its temporary files (`CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP`, `TEMP`) in `tmp/<the launcher's pid>/` of that folder,
-    never the shared temporary folder; a launch removes the folders there of launchers that have ended;
+    never the shared temporary folder; a launch empties its own folder there (an earlier launcher may have had its
+    pid) and removes those of launchers that have ended;
   - its settings file (`--settings`) and the project rules (`--append-system-prompt-file`: the project's `CLAUDE.md` and
     `AGENTS.md`, which user settings alone do not load; orch assembles them in that folder, not in the shared temporary
     one) in `~/.lanewise/lead/launch/<project>/<hash of both>/`, out of the project, written once every check has
     passed, through a rename: a launch on another model, context or profile gets another folder and never rewrites the
-    files a running session uses, and launches that would write the same files share one. The settings deny
+    files a running session uses, and launches that would write the same files share one. Each launch removes the
+    project's other launch folders in which nothing was written for 30 days, and rules files (`.rules-<pid>.md`) older
+    than a day whose launcher has ended. The settings deny
     `WebFetch` and `WebSearch`; the `orch-*` subagents, by their scoped and bare names (`Agent(lanewise:orch-…)`,
     `Agent(orch-…)`: they would run on the local model anyway); in `Bash` and `PowerShell`, `orch run claude:*`,
-    `claude-sdk`, `codex`, `deepseek`, `orch handoff new:*`, `offer`, `take` (not `list`, `show` or `done`; `orch
-    handoff` takes no option before them), `orch launch deepseek:*`, `codex:*`, `claude:*`, and the same
+    `claude-sdk`, `codex`, `deepseek`, `orch handoff new`, `offer` and `take` (each by prefix, as
+    `Bash(<command>:*)`; not `list`, `show` or `done`; `orch handoff` takes no option before them), `orch launch deepseek:*`, `codex:*`, `claude:*`, and the same
     with options before the provider (`orch run * claude *`, `orch run * claude`, …, `orch launch * deepseek*`), which
     may also catch a task's text that names the word and still miss a lane's CLI called by its path or inside `sh -c`;
     `Edit` in `~/.lanewise/lead/` (these files and the config folder, by the path given and the real one; an `Edit`
@@ -331,8 +339,10 @@ What is enforced, and where:
 - Stopped by `orch` (time limit, interrupt): the adapter gets 45 s between SIGTERM and the group kill
   (`# orch-stop-grace`) to unload and stop what it loaded and started. `orch local scan` waits up to 60 s after Ctrl-C
   for the adapter to do the same. Windows ends the adapter at once with its job object; LM Studio's load endpoint takes
-  no time-to-live, so while a run holds an instance it loaded, it notes it in `~/.lanewise/.local-loaded.json`, and the
-  next local run unloads that instance if the model still has one of that id and context (then drops the note).
+  no time-to-live, so while a run holds an instance it loaded, it notes it in `~/.lanewise/.local-loaded.json` (one
+  entry per instance; a run writes, sweeps and forgets only its own, under a short lock of its own,
+  `.local-loaded.lock`), and the next local run unloads that instance if the model still has one of that id and
+  context (then drops the entry). An entry whose holder, a local lead's launcher, still runs is left.
 - Numbers from a server (sizes, contexts, token counts) must be finite, not negative and bounded, else they count as
   missing; a model with no usable size is not loaded.
 - Ollama: a server orch starts gets the desktop app's model folder (its "Model location"), which plain `ollama serve`

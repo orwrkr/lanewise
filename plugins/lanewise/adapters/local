@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import sys
 import threading
 import time
@@ -271,48 +272,144 @@ def unload(server, what):
         except (S.Down, S.TimedOut, S.ServerError) as ex:
             say("could not unload %s (%s)" % (what, type(ex).__name__))
             return
-        forget_loaded(what)
+        if server.name == "lmstudio":       # only LM Studio instances are noted
+            forget_loaded(server.name, what)
 
 
 # ───────── an LM Studio instance a stopped run left loaded ─────────
 # On Windows a stop ends the adapter at once (orch's job object), so the instance a run loaded may stay. LM Studio's load
 # endpoint takes no time-to-live (LM Studio's REST docs, "Load a model"): the run notes the instance in the
 # personal folder while it holds it, and the next local run unloads it if it is still loaded as the run left it.
+# The file holds one entry per instance (key: backend and instance id), so a local run beside a lead's session notes,
+# sweeps and forgets only its own; every read-modify-write holds the notes' short lock, never across a request.
+
+NOTE_LOCK_WAIT = 10                 # seconds to wait for the notes' lock (held for a read and a write, no request)
+
 
 def left_file():
     return orch_home() / ".local-loaded.json"
 
 
-def remember_loaded(url, model_id, instance, ctx, holder=None):
-    """Note the instance this process loaded. `holder` ([pid, start token]): the process that holds it now (a lead
-    session's launcher); while that one runs, no local run unloads the instance."""
+class NoteLock(object):
+    """The lock around the loaded-instance notes: taken with a short wait, held only for a read-modify-write."""
+
+    def __enter__(self):
+        end = time.time() + NOTE_LOCK_WAIT
+        while True:
+            lock = S.RunLock(orch_home() / ".local-loaded.lock")
+            try:
+                lock.__enter__()
+            except S.Unavailable:
+                if time.time() >= end:
+                    raise
+                time.sleep(0.05)
+                continue
+            self.lock = lock
+            return self
+
+    def __exit__(self, *exc):
+        self.lock.__exit__(*exc)
+        return False
+
+
+def note_key(backend, instance):
+    return "%s %s" % (backend, instance)
+
+
+def read_notes():
+    """{key: entry} of the notes file, {} when there is none, None when it cannot be read. A note of the old format
+    (one instance, no backend) is read as one LM Studio entry."""
+    try:
+        doc = json.loads(left_file().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    if isinstance(doc, dict) and isinstance(doc.get("loaded"), dict):
+        return {k: v for k, v in doc["loaded"].items() if isinstance(k, str) and isinstance(v, dict)}
+    if isinstance(doc, dict) and isinstance(doc.get("instance"), str):
+        return {note_key(doc.get("backend") or "lmstudio", doc["instance"]): doc}
+    return None
+
+
+def write_notes(entries):
+    """Write the notes (under the lock); none left: no file."""
     path = left_file()
-    tmp = path.with_name(path.name + ".tmp")
-    note = {"url": url, "model": model_id, "instance": instance, "context": ctx, "pid": os.getpid(),
-            "at": round(time.time())}
+    if not entries:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    tmp = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
+    try:
+        tmp.write_bytes(json.dumps({"loaded": entries}).encode("utf-8"))
+        os.replace(str(tmp), str(path))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def change_notes(change):
+    """Read the notes, apply `change` ({key: entry} → whether to write) and write them, under the lock. → whether done
+    (False: the lock or the file could not be had: said, never raised)."""
+    try:
+        with NoteLock():
+            entries = read_notes()
+            entries = {} if entries is None else entries        # unreadable: replaced by what is written
+            if change(entries):
+                write_notes(entries)
+            return True
+    except (S.Unavailable, OSError):
+        say("could not update the loaded-instance notes in %s" % left_file().name)
+        return False
+
+
+def remember_loaded(url, model_id, instance, ctx, holder=None):
+    """Note the LM Studio instance this process loaded. `holder` ([pid, start token]): the process that holds it now (a
+    lead session's launcher); while that one runs, no local run unloads the instance."""
+    note = {"backend": "lmstudio", "url": url, "model": model_id, "instance": instance, "context": ctx,
+            "pid": os.getpid(), "at": round(time.time())}
     if holder:
         note["holder"] = holder
-    try:
-        tmp.write_text(json.dumps(note), encoding="utf-8")
-        os.replace(str(tmp), str(path))
-    except OSError:
-        say("could not note the loaded instance in %s" % path.name)
+
+    def change(entries):
+        entries[note_key("lmstudio", instance)] = note
+        return True
+    change_notes(change)
 
 
-def forget_loaded(instance):
-    """Drop the note once the instance it names is unloaded."""
-    path = left_file()
+def forget_loaded(backend, instance, entry=None):
+    """Drop the entry of an instance once it is unloaded: this process's own (`entry` None), or the one given, if it is
+    still as it was read (another process may have noted the same id since)."""
+    key = note_key(backend, instance)
+
+    def change(entries):
+        got = entries.get(key)
+        if got is None or (got != entry if entry is not None else got.get("pid") != os.getpid()):
+            return False
+        del entries[key]
+        return True
+    change_notes(change)
+
+
+def noted(backend, instance):
+    """The entry of an instance, or None (also when the notes cannot be read)."""
     try:
-        if json.loads(path.read_text(encoding="utf-8")).get("instance") == instance:
-            path.unlink()
-    except (OSError, ValueError, AttributeError):
-        pass
+        with NoteLock():
+            entries = read_notes()
+    except (S.Unavailable, OSError):
+        return None
+    return (entries or {}).get(note_key(backend, instance))
 
 
 def hold_loaded(url, model_id, instance, ctx):
-    """A lead's launch hands the instance it loaded to the session: the note names the launcher (ORCH_LAUNCH_PID),
-    which unloads it when the session ends (--launch-release, which drops the note once it is unloaded); if the
-    launcher is killed, the first local run after it unloads it. Without a launcher to name, no note: a local run
+    """A lead's launch hands the instance it loaded to the session: the entry names the launcher (ORCH_LAUNCH_PID),
+    which unloads it when the session ends (--launch-release, which drops the entry once it is unloaded); if the
+    launcher is killed, the first local run after it unloads it. Without a launcher to name, no entry: a local run
     meanwhile would unload the session's model."""
     try:
         pid = int(os.environ.get("ORCH_LAUNCH_PID") or 0)
@@ -320,7 +417,7 @@ def hold_loaded(url, model_id, instance, ctx):
         pid = 0
     ident = S.process_identity(pid) if pid > 0 else None
     if ident is None:
-        forget_loaded(instance)
+        forget_loaded("lmstudio", instance)
         return
     try:
         remember_loaded(url, model_id, instance, ctx, [pid, ident.token])
@@ -351,27 +448,31 @@ def holder_alive_pid(pid):
 
 
 def sweep_left_loaded():
-    """Unload the instance an earlier run noted and did not unload, if the model still has an instance of that id and
-    context. Called under the run lock, so that run has ended; a lead session's instance is left while its launcher
-    runs. Nothing answers there: it went with its server."""
-    path = left_file()
+    """Unload each instance an earlier run noted and did not unload, if the model still has an instance of that id and
+    context. Called under the run lock, so those runs have ended; an entry whose holder (a lead session's launcher)
+    runs is left. Each entry is read under the notes' lock, unloaded without it, and dropped under it if unchanged.
+    Nothing answers there: it went with its server."""
     try:
-        mark = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+        with NoteLock():
+            entries = read_notes()
+            if entries is None:                 # unreadable: nothing in it can be unloaded
+                write_notes({})
+                return
+    except (S.Unavailable, OSError):
+        say("could not read the loaded-instance notes in %s" % left_file().name)
         return
-    except (OSError, ValueError):
-        mark = None
-    if isinstance(mark, dict) and holder_alive(mark.get("holder")):
-        return
-    keep = False
-    try:
-        keep = not unload_noted(mark, "an earlier run loaded and could not unload")     # busy: the next run tries again
-    finally:
-        if not keep:
-            try:
-                path.unlink()
-            except OSError:
-                pass
+    for key, mark in sorted(entries.items()):
+        if holder_alive(mark.get("holder")):
+            continue
+        if not unload_noted(mark, "an earlier run loaded and could not unload"):
+            continue                            # busy: the next run tries again
+
+        def change(now, key=key, mark=mark):
+            if now.get(key) != mark:
+                return False
+            del now[key]
+            return True
+        change_notes(change)
 
 
 def unload_noted(mark, why):
@@ -1302,12 +1403,50 @@ def lead_files(settings, write):
         write_atomic(folder / "settings.json", settings)
         if rules is not None:
             write_atomic(folder / "rules.md", rules)
+        prune_launches(folder)
     return folder / "settings.json", (folder / "rules.md" if rules is not None else None)
+
+
+LAUNCH_KEEP_DAYS = 30               # a launch folder no launch has written for this long is removed
+RULES_KEEP_HOURS = 24               # a launcher's rules file (.rules-<pid>.md) whose launcher is gone, after this long
+
+
+def prune_launches(in_use):
+    """Best effort, never failing the launch: remove the project's other launch folders (`in_use` is this launch's) in
+    which nothing was written for LAUNCH_KEEP_DAYS, and the rules files of launchers that ended more than
+    RULES_KEEP_HOURS ago."""
+    project = in_use.parent
+    now = time.time()
+
+    def stale(path, age):
+        for top, dirs, files in os.walk(str(path)):
+            for name in [top] + [os.path.join(top, f) for f in files]:
+                if now - os.lstat(name).st_mtime < age:
+                    return False
+        return True
+
+    try:
+        entries = list(os.scandir(str(project)))
+    except OSError:
+        return
+    for e in entries:
+        try:
+            if e.is_dir(follow_symlinks=False):
+                if e.name != in_use.name and stale(e.path, LAUNCH_KEEP_DAYS * 86400):
+                    shutil.rmtree(e.path, ignore_errors=True)
+            else:
+                m = re.fullmatch(r"\.rules-(\d+)\.md", e.name)
+                if m and now - e.stat(follow_symlinks=False).st_mtime > RULES_KEEP_HOURS * 3600 and \
+                        not holder_alive_pid(int(m.group(1))):
+                    os.unlink(e.path)
+        except OSError:
+            pass
 
 
 def lead_tmp(config_dir, create):
     """The session's temporary folder, in its config folder (`tmp/<the launcher's pid>`), never the shared one. The
-    folders there of launchers that have ended are emptied first. `create`: False for a check that writes nothing."""
+    folders there of launchers that have ended are emptied first, and so is the launcher's own (an earlier launcher may
+    have had its pid). `create`: False for a check that writes nothing."""
     root = config_dir / "tmp"
     holder = os.environ.get("ORCH_LAUNCH_PID") or str(os.getppid())
     if create:
@@ -1316,7 +1455,7 @@ def lead_tmp(config_dir, create):
         except OSError:
             entries = []
         for e in entries:
-            if e.name != holder and not (e.name.isdigit() and holder_alive_pid(int(e.name))):
+            if e.name == holder or not (e.name.isdigit() and holder_alive_pid(int(e.name))):
                 if e.is_dir(follow_symlinks=False):
                     shutil.rmtree(e.path, ignore_errors=True)
                 else:
@@ -1334,13 +1473,16 @@ def lead_tmp(config_dir, create):
 # unasked or outside the project: a mode other than asking, more folders, an allow rule of a whole tool
 LEAD_USER_RISKY = ("availableModels", "enabledPlugins", "extraKnownMarketplaces")
 LEAD_ALLOW_WHOLE = ("Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch")
+LEAD_PATH_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")   # their rules name paths: a root is every path
 # the folders of user-level additions in a config folder: a file there is the operator's, not Claude Code's first run
 LEAD_USER_FOLDERS = ("agents", "skills", "commands")
 
 
 def whole_tool_rule(rule):
     """Does an allow rule cover a whole tool: a bare name or a pattern of wildcards only (`Bash`, `Bash(*)`,
-    `Edit(//**)`, `WebFetch(domain:*)`), or a whole MCP server (`mcp__server`, `mcp__server__*`, `mcp__*`)?"""
+    `Edit(//**)`, `WebFetch(domain:*)`), a path tool's rule of a filesystem or drive root and wildcards (`Edit(~/**)`,
+    `Edit(//c/**)`, `Edit(C:/**)`, `Edit(C:\\**)`), or a whole MCP server (`mcp__server`, `mcp__server__*`,
+    `mcp__*`)?"""
     rule = rule.strip()
     if rule.startswith("mcp__"):
         name = rule[len("mcp__"):]
@@ -1351,7 +1493,9 @@ def whole_tool_rule(rule):
     inner = (m.group(2) or "").strip()
     if inner.lower().startswith("domain:"):
         inner = inner[len("domain:"):]
-    return re.fullmatch(r"[*/~.:\s]*", inner) is not None
+    if m.group(1) in LEAD_PATH_TOOLS:   # a filesystem or drive root (//c/, C:/, C:\) followed by wildcards only
+        inner = re.sub(r"^(?://[A-Za-z](?=[/\\]|$)|[A-Za-z]:(?=[/\\]))", "", inner)
+    return re.fullmatch(r"[*/\\~.:\s]*", inner) is not None
 
 
 def lead_settings_risks(doc):
@@ -1377,15 +1521,29 @@ def lead_settings_risks(doc):
     return keys
 
 
+def linked(st):
+    """Is this (lstat) a link of any kind: a symbolic link, or on Windows any reparse point (a junction is not
+    is_symlink() before Python 3.12)?"""
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) &
+                                            getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
 def folder_files(folder):
-    """Does a folder hold a file anywhere below it? A folder there that cannot be read counts as one that does."""
-    if not os.path.lexists(str(folder)):
+    """Does a folder hold anything but empty real folders: a file, a link to a file or a folder, a junction? The folder
+    itself as a link counts, and so does a folder there that cannot be read. None there: False."""
+    try:
+        st = os.lstat(str(folder))
+    except FileNotFoundError:
         return False
-    errors = []
-    for _, _, files in os.walk(str(folder), onerror=errors.append):
-        if files:
-            return True
-    return bool(errors)
+    except OSError:
+        return True
+    if linked(st) or not stat.S_ISDIR(st.st_mode):
+        return True
+    try:
+        names = os.listdir(str(folder))
+    except OSError:
+        return True
+    return any(folder_files(os.path.join(str(folder), name)) for name in names)
 
 
 def installed_plugins(config_dir):
@@ -1416,7 +1574,7 @@ def check_lead_user_settings(config_dir):
             found.append("%s (%s)" % (config_dir / name, ", ".join(keys)))
     for name in LEAD_USER_FOLDERS:
         if folder_files(config_dir / name):
-            found.append("%s (files)" % (config_dir / name))
+            found.append("%s (files or links)" % (config_dir / name))
     plugins = installed_plugins(config_dir)
     if plugins:
         found.append("%s (plugins: %s)" % (config_dir / "plugins" / "installed_plugins.json", ", ".join(plugins)))
@@ -1443,9 +1601,11 @@ def release_loaded(mark, why):
     same LM Studio instance with the same context, or the Ollama model loaded with the same context. → False when the
     server was busy, else True. Another lead on the same model is not seen (orch guide local)."""
     if mark.get("backend") == "lmstudio":
-        done = unload_noted(mark, why)
-        if done:
-            forget_loaded(mark.get("instance"))
+        instance = mark.get("instance")
+        entry = noted("lmstudio", instance) if isinstance(instance, str) else None     # read under the notes' lock
+        done = unload_noted(mark, why)                  # without it: a request to the server
+        if done and entry is not None:
+            forget_loaded("lmstudio", instance, entry)  # under it again, if no one changed the entry meanwhile
         return done
     server = S.backend("ollama", mark["url"])
     try:
@@ -1555,9 +1715,11 @@ def launch_release():
         return 1
     if release_loaded(mark, "this session's launch loaded"):
         return 0
-    if mark.get("backend") == "lmstudio" and not left_file().exists() and isinstance(mark.get("instance"), str):
+    if mark.get("backend") == "lmstudio" and isinstance(mark.get("instance"), str):
+        # the entry the launch left names the launcher, which ends now: the next local run unloads it; none: one is made
         say("the server is busy: the next local run unloads %s" % mark["instance"])
-        remember_loaded(mark["url"], mark["model"], mark["instance"], mark.get("context"))
+        if noted("lmstudio", mark["instance"]) is None:
+            remember_loaded(mark["url"], mark["model"], mark["instance"], mark.get("context"))
     return 75
 
 

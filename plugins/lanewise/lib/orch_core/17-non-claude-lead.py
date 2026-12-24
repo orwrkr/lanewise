@@ -420,6 +420,7 @@ def start_lead(a):
     release = spec.get("release") if private and isinstance(spec, dict) and isinstance(spec.get("release"), dict) \
         else None
     hung_up = []                                 # a signal ended the launcher: its terminal may be gone
+    running = {}                                 # the session's process, for the release after a signal
     try:
         if not isinstance(spec, dict) or not isinstance(spec.get("set"), dict):
             print(redacted((r.stdout + r.stderr).decode("utf-8", "replace").rstrip(), [env.get(n) for n in handed]))
@@ -512,7 +513,7 @@ def start_lead(a):
                 os.execve(cmd[0], cmd, lead)            # the session replaces orch
             if not IS_WINDOWS and release:
                 release_on_signal(hung_up)
-            proc = subprocess.Popen(cmd, env=lead)
+            proc = running["proc"] = subprocess.Popen(cmd, env=lead)
         except OSError as ex:
             raise SystemExit("orch: cannot start %s: %s" % (cmd[0], ex))
         while True:
@@ -529,6 +530,8 @@ def start_lead(a):
                 import signal
                 for name in ("SIGHUP", "SIGTERM"):              # a second signal does not cut the release short
                     signal.signal(getattr(signal, name), signal.SIG_IGN)
+            if hung_up and running.get("proc") is not None:
+                end_session(running["proc"], hung_up[0])     # the model is not unloaded from under a live session
             try:
                 subprocess.run(adapter_command(adapter, head) + ["--launch-release"], stdin=subprocess.DEVNULL,
                                stdout=quiet, stderr=quiet, timeout=60,
@@ -542,7 +545,9 @@ def start_lead(a):
 
 def release_on_signal(hung_up):
     """POSIX: SIGHUP (its terminal closed) and SIGTERM end the launcher of a session whose model it loaded through
-    SystemExit, as Ctrl+C would not, so its `finally` still unloads the model. `hung_up` (a list) gets a mark."""
+    SystemExit, as Ctrl+C would not, so its `finally` ends the session (end_session) and then unloads the model.
+    `hung_up` (a list) gets the signal. The handler only marks and raises: the wait it interrupted holds the process's
+    wait lock, so the session is waited for in the `finally`."""
     import signal
 
     def on_signal(signum, frame):
@@ -551,6 +556,33 @@ def release_on_signal(hung_up):
 
     for name in ("SIGHUP", "SIGTERM"):
         signal.signal(getattr(signal, name), on_signal)
+
+
+SESSION_END_WAIT = 10               # seconds a signalled launcher gives its session to end, each step
+
+
+def end_session(proc, signum):
+    """POSIX, after a signal ended the launcher, before the release: SIGTERM ends the session (terminate, then up to
+    SESSION_END_WAIT seconds); after SIGHUP the session gets that long to end by its own hangup, then it is ended the
+    same way. A session that still runs after that keeps running; the release goes on."""
+    import signal
+    import subprocess
+
+    def ended(wait):
+        try:
+            proc.wait(timeout=wait)
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+
+    try:
+        if signum == getattr(signal, "SIGHUP", None) and ended(SESSION_END_WAIT):
+            return
+        if proc.poll() is None:
+            proc.terminate()
+        ended(SESSION_END_WAIT)
+    except OSError:
+        pass
 
 
 def launch_spec(stdout):

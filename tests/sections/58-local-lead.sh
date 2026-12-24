@@ -49,19 +49,41 @@ except S.Unavailable:
     held = True
 state = json.loads(text(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".claude.json")) or "{}")
 note_path = os.path.join(os.environ["ORCH_HOME"], ".local-loaded.json")
+notes = lambda: sorted((json.loads(text(note_path) or "{}").get("loaded") or {}))
 rec = {"args": args, "env": dict(os.environ), "settings": json.loads(text(opt("--settings")) or "null"),
        "rules": text(opt("--append-system-prompt-file")), "loaded": loaded, "lock_held": held,
        "onboarded": state.get("hasCompletedOnboarding"), "note": json.loads(text(note_path) or "null"),
        "tmp_there": os.path.isdir(os.environ.get("CLAUDE_CODE_TMPDIR") or ""), "pid": os.getpid()}
-# FAKE_LEAD_SWEEP: a local run starts meanwhile and sweeps what an earlier run left loaded
+# FAKE_LEAD_SWEEP: a local run meanwhile notes the instance it loads, unloads it and forgets it; the next one sweeps what
+# an earlier run left loaded; another run's instance is still noted when the session ends
 if os.environ.get("FAKE_LEAD_SWEEP"):
     import importlib.machinery, importlib.util
     loader = importlib.machinery.SourceFileLoader("fake_local_adapter", os.path.join(os.environ["FAKE_ADAPTERS"], "local"))
     adapter = importlib.util.module_from_spec(importlib.util.spec_from_loader("fake_local_adapter", loader))
     loader.exec_module(adapter)
+    adapter.remember_loaded(base, "vendor/small-7b", "run-inst", 32768)
+    rec["notes_during_run"] = notes()
+    adapter.forget_loaded("lmstudio", "run-inst")
+    rec["notes_after_run"] = notes()
     adapter.sweep_left_loaded()
     rec["after_sweep"] = {i["id"]: i["config"]["context_length"] for m in get("/api/v1/models").get("models", [])
                           for i in m.get("loaded_instances", [])}
+    adapter.remember_loaded(base, "vendor/small-7b", "other-inst", 4096)
+# FAKE_LEAD_EXIT=<file>: a stop signal (SIGTERM, SIGHUP) ends the session after FAKE_LEAD_EXIT_DELAY seconds, recording
+# what the server held then
+if os.environ.get("FAKE_LEAD_EXIT"):
+    import signal, time
+
+    def on_stop(signum, frame):
+        time.sleep(float(os.environ.get("FAKE_LEAD_EXIT_DELAY") or 0))
+        held_now = {i["id"]: i["config"]["context_length"] for m in get("/api/v1/models").get("models", [])
+                    for i in m.get("loaded_instances", [])}
+        with open(os.environ["FAKE_LEAD_EXIT"], "w", encoding="utf-8") as f:
+            json.dump({"signal": signum, "loaded": held_now}, f)
+        os._exit(0)
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), on_stop)
 with open(os.environ["FAKE_LEAD_LOG"], "w", encoding="utf-8") as f:
     json.dump(rec, f)
 # FAKE_LEAD_HOLD=<file>: the session runs until that file is there (a minute at most)
@@ -154,21 +176,28 @@ printf '{"availableModels": ["far:cloud"]}\n' > "$LCFG/settings.json"
 out=$(launch); expect_rc 75 $? "…and with an availableModels list that would add a model"
 not_led "…no session"
 lcheck '[r for r in l if r["path"] == "/api/v1/models/load"] == []' "…refused before any model is loaded"
-printf '{"permissions": {"defaultMode": "acceptEdits", "additionalDirectories": ["/path/to/x"], "allow": ["Bash(*)", "Bash(git status:*)", "Edit", "Write(//**)", "WebFetch(domain:*)", "mcp__srv", "mcp__srv__tool", "Read(src/**)"]}, "enabledPlugins": {"x@y": true}, "extraKnownMarketplaces": {"y": {}}}\n' > "$LCFG/settings.local.json"
+printf '{"permissions": {"defaultMode": "acceptEdits", "additionalDirectories": ["/path/to/x"], "allow": ["Bash(*)", "Bash(git status:*)", "Edit", "Write(//**)", "WebFetch(domain:*)", "mcp__srv", "mcp__srv__tool", "Read(src/**)", "Edit(//c/**)", "Write(C:/**)", "Edit(~/**)", "Edit(//c/src/**)"]}, "enabledPlugins": {"x@y": true}, "extraKnownMarketplaces": {"y": {}}}\n' > "$LCFG/settings.local.json"
 rm -f "$LCFG/settings.json"
 out=$(launch); expect_rc 75 $? "the lead's user settings that let the model act unasked or outside the project → exit 75"
-contains "$out" "settings.local.json (enabledPlugins, extraKnownMarketplaces, permissions.defaultMode, permissions.additionalDirectories, permissions.allow: Bash(\*), permissions.allow: Edit, permissions.allow: Write(//\*\*), permissions.allow: WebFetch(domain:\*), permissions.allow: mcp__srv)" "…naming the file and each key: the mode, the folders, the plugins, every allow rule of a whole tool or server"
+contains "$out" "settings.local.json (enabledPlugins, extraKnownMarketplaces, permissions.defaultMode, permissions.additionalDirectories, permissions.allow: Bash(\*), permissions.allow: Edit, permissions.allow: Write(//\*\*), permissions.allow: WebFetch(domain:\*), permissions.allow: mcp__srv, permissions.allow: Edit(//c/\*\*), permissions.allow: Write(C:/\*\*), permissions.allow: Edit(~/\*\*))" "…naming the file and each key: the mode, the folders, the plugins, every allow rule of a whole tool or server, a path rule of a drive root (//c/, C:/) or the home folder"
 lacks "$out" "git status" "…and not a specific allow rule (a command)"
 lacks "$out" "mcp__srv__tool" "…(one MCP tool)"
-lacks "$out" "src/**" "…(a path)"
+lacks "$out" "src/**" "…(a path, also one under a drive root)"
 rm -f "$LCFG/settings.local.json"
-mkdir -p "$LCFG/agents" "$LCFG/skills/s" "$LCFG/plugins"
+mkdir -p "$LCFG/agents" "$LCFG/skills/s" "$LCFG/plugins" "$LCFG/commands" "$T/linked-skill"
 printf 'x\n' > "$LCFG/skills/s/SKILL.md"
 printf '{"version": 2, "plugins": {"x@y": [{"scope": "user"}]}}\n' > "$LCFG/plugins/installed_plugins.json"
+printf 'x\n' > "$T/linked-skill/SKILL.md"
+ln -s "$T/linked-skill" "$LCFG/commands/x" 2>/dev/null
 out=$(launch); expect_rc 75 $? "a config folder with a user skill and an installed plugin → exit 75"
-contains "$out" "skills (files)" "…naming the folder of user additions"
+contains "$out" "skills (files or links)" "…naming the folder of user additions"
 contains "$out" "installed_plugins.json (plugins: x@y)" "…and the installed plugin"
-lacks "$out" "agents (files)" "…an empty agents folder is no addition"
+if [[ -L "$LCFG/commands/x" ]]; then
+  contains "$out" "commands (files or links)" "…and a folder that holds only a link to a folder elsewhere (a linked skill folder)"
+else
+  ok "a linked folder among the user additions: skipped, no symbolic links here"
+fi
+lacks "$out" "agents (files" "…an empty agents folder is no addition"
 not_led "…no session"
 rm -rf "$ORCH_HOME/lead"
 # what the operator approved, and what Claude Code's first run leaves, is accepted (checked by the launch below)
@@ -213,6 +242,23 @@ lchk 's["availableModels"] == ["inst-1"] and s["availableModelsMatch"] == "exact
 lchk 'same(os.path.dirname(opt("--settings")), os.path.dirname(opt("--append-system-prompt-file"))) and same(os.path.dirname(os.path.dirname(os.path.dirname(opt("--settings")))), os.path.join(os.environ["ORCH_HOME"], "lead", "launch")) and not os.path.exists(os.path.join(".lanewise", "lead"))' "settings and rules in the lead's folder in ~/.lanewise (launch/<project>/<their hash>), not in the project"
 lchk 'all(same(e[k], os.path.join(os.environ["ORCH_HOME"], "lead", "local-" + sys.platform, "tmp", os.path.basename(e["CLAUDE_CODE_TMPDIR"]))) for k in ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")) and r["tmp_there"]' "the session's temporary folder is in the lead's config folder, made for it"
 [[ ! -e "$LCFG/tmp/999999999" ]] && ok "…and the folder an ended launcher left there is emptied" || bad "the temporary folder of an ended launcher was kept"
+$PY - "$(native "$PLUGIN/adapters")" "$(native "$T/tmp-own")" <<'EOF' && ok "…and so is the launcher's own, which an earlier launcher with its pid may have left" \
+  || bad "the launcher's own temporary folder kept an earlier launcher's files"
+import importlib.machinery, importlib.util, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("lead_tmp_own", os.path.join(sys.argv[1], "local"))
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("lead_tmp_own", loader))
+loader.exec_module(m)
+cfg = Path(sys.argv[2])
+own = cfg / "tmp" / str(os.getpid())
+(own / "sub").mkdir(parents=True)
+(own / "sub" / "left.txt").write_text("x")
+os.environ["ORCH_LAUNCH_PID"] = str(os.getpid())
+got = m.lead_tmp(cfg, True)
+assert got == own and got.is_dir() and not list(got.iterdir()), list(got.iterdir())
+EOF
+rm -rf "$T/tmp-own"
 lchk 'not [n for n in os.listdir(os.path.dirname(os.path.dirname(opt("--settings")))) if n.startswith(".rules-")]' "…and the rules orch built for the launch beside them are gone"
 lchk 's["statusLine"]["command"].endswith("statusline") and "bin/orch" in s["statusLine"]["command"]' "settings: orch's status line"
 lchk '{k for k in e if k.startswith("ANTHROPIC_")} == {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"} and e["ANTHROPIC_AUTH_TOKEN"] == "local"' "no ANTHROPIC_* of yours: no key, token or endpoint"
@@ -226,8 +272,11 @@ lchk 'all(e.get(k) == "1" for k in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", 
 lchk 'e["ORCH_LEAD"] == "local@lead" and e["ORCH_LEAD_PRIVATE"] == "1" and e["ORCH_LEAD_MODEL"] == "lmstudio:vendor/small-7b" and "ORCH_WORKER" not in e and "ANTHROPIC_BASE_URL" in e["ORCH_LEAD_ENV"].split(",")' "the session is marked a private lead, not a worker"
 lchk 'same(e["CLAUDE_CONFIG_DIR"], os.path.join(os.environ["ORCH_HOME"], "lead", "local-" + sys.platform)) and r["onboarded"] is True and e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536"' "its own config folder, set up; the window is lead_ctx"
 lchk 'r["loaded"] == {"inst-1": 65536} and not r["lock_held"]' "loaded with lead_ctx before the session; no run lock held while it runs"
-lchk 'r["note"]["instance"] == "inst-1" and r["note"]["holder"][0] > 0 and r["after_sweep"] == {"inst-1": 65536}' "…the loaded-instance note names the launcher that holds it, and a local run's sweep meanwhile leaves it loaded"
-[[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…the note is dropped once the instance is unloaded" || bad "the loaded-instance note was left after the release"
+lchk 'list(r["note"]["loaded"]) == ["lmstudio inst-1"] and r["note"]["loaded"]["lmstudio inst-1"]["holder"][0] > 0 and r["after_sweep"] == {"inst-1": 65536}' "…the loaded-instance note names the launcher that holds it, and a local run's sweep meanwhile leaves it loaded"
+lchk 'r["notes_during_run"] == ["lmstudio inst-1", "lmstudio run-inst"] and r["notes_after_run"] == ["lmstudio inst-1"]' "…a local run meanwhile notes its own instance beside the lead's, and forgets only its own"
+$PY -c 'import json, sys; sys.exit(0 if list(json.load(open(sys.argv[1], encoding="utf-8"))["loaded"]) == ["lmstudio other-inst"] else 1)' "$(native "$ORCH_HOME/.local-loaded.json")" 2>/dev/null \
+  && ok "…the release drops the lead's entry once the instance is unloaded, and only that one" || { bad "the notes after the release"; cat "$ORCH_HOME/.local-loaded.json" 2>&1; echo; }
+rm -f "$ORCH_HOME/.local-loaded.json"
 lcheck '[r["body"] for r in l if r["path"] == "/api/v1/models/load"] == [{"model": "vendor/small-7b", "context_length": 65536, "echo_load_config": True}]' "load: lead_ctx"
 lstate 's.get("vendor/small-7b") == []' "the instance the launch loaded is unloaded when the session ends"
 lget "$LPORT" __up && ok "the server, up before, is left up" || bad "the LM Studio server was stopped"
@@ -246,12 +295,52 @@ assert json.load(open(first, encoding="utf-8"))["availableModels"] == ["inst-1"]
 assert json.load(open(now, encoding="utf-8"))["availableModels"] == ["vendor/small-7b"]
 EOF
 # what a launch loaded is released only as it left it, also when the session never starts or the spec follows other output
+# (the project's launch folders hold, besides: a folder written 40 days ago, one with a file written now, the rules files
+# of an ended launcher two days ago and now, and of a running process two days ago)
+ALIVE=$$; [[ -r "/proc/$$/winpid" ]] && ALIVE="$(cat "/proc/$$/winpid")"
+$PY - "$LEAD_SETTINGS_1" "$ALIVE" <<'EOF'
+import os, sys, time
+d, alive = os.path.dirname(os.path.dirname(sys.argv[1])), sys.argv[2]
+now = time.time()
+old, day2 = now - 40 * 86400, now - 2 * 86400
+
+
+def put(path, when):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write("x")
+    os.utime(path, (when, when))
+
+
+put(os.path.join(d, "old0old0old0old0", "settings.json"), old)
+put(os.path.join(d, "old0old0old0old0", "rules.md"), old)
+put(os.path.join(d, "mix0mix0mix0mix0", "settings.json"), old)
+put(os.path.join(d, "mix0mix0mix0mix0", "rules.md"), now)
+for sub in ("old0old0old0old0", "mix0mix0mix0mix0"):
+    os.utime(os.path.join(d, sub), (old, old))
+put(os.path.join(d, ".rules-999999999.md"), day2)
+put(os.path.join(d, ".rules-999999998.md"), now)
+put(os.path.join(d, ".rules-%s.md" % alive), day2)
+EOF
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
 out=$(FAKE_LEAD_WRITE='lm-loaded={"vendor/small-7b": [["inst-1", 4096]]}' launch)
 expect_rc 0 $? "a session in which the launched LM Studio instance was reloaded with another context"
 lstate 's.get("vendor/small-7b") == [["inst-1", 4096]]' "…leaves it loaded: it is no longer as the launch left it"
 [[ "$(lsettings)" == "$LEAD_SETTINGS_1" ]] && ok "a launch on the same model and context shares the settings folder of the first" \
   || bad "the same launch got another settings folder: $(lsettings) vs $LEAD_SETTINGS_1"
+$PY - "$LEAD_SETTINGS_1" "$ALIVE" <<'EOF' && ok "a launch removes the project's launch folders written more than 30 days ago and the old rules files of ended launchers, and keeps the rest" \
+  || bad "the launch folders a launch pruned"
+import os, shutil, sys
+d, alive = os.path.dirname(os.path.dirname(sys.argv[1])), sys.argv[2]
+there = sorted(os.listdir(d))
+gone = ["old0old0old0old0", ".rules-999999999.md"]
+kept = ["mix0mix0mix0mix0", ".rules-999999998.md", ".rules-%s.md" % alive, os.path.basename(os.path.dirname(sys.argv[1]))]
+ok = not set(gone) & set(there) and set(kept) <= set(there) and os.path.isfile(sys.argv[1])
+shutil.rmtree(os.path.join(d, "mix0mix0mix0mix0"), ignore_errors=True)
+for n in kept[1:3]:
+    if os.path.exists(os.path.join(d, n)):
+        os.unlink(os.path.join(d, n))
+sys.exit(0 if ok else print(there) or 1)
+EOF
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
 out=$(ORCH_CLAUDE_BIN="$(native "$T/no-such-dir/claude")" launch); rc=$?
 [[ $rc -ne 0 ]] && ok "a session that cannot start → an error (rc=$rc)" || bad "a launch whose claude cannot start returned 0"
@@ -349,19 +438,43 @@ lcheck 'unloads == []' "…and leaves it loaded"
 
 # POSIX: a launcher ended by SIGTERM (or SIGHUP: its terminal closed) still unloads the model it loaded
 if [[ "$($PY -c 'import os; print(os.name)')" == posix ]]; then
-  lreset_lead; printf '131072' > "$LD/lm-max-ctx"; rm -f "$T/lead-go"
-  FAKE_LEAD_HOLD="$(native "$T/lead-go")" env -u CLAUDECODE $ORCH launch local </dev/null >"$T/launch-term.out" 2>&1 &
-  LPID=$!
-  for _i in $(seq 1 300); do [[ -s "$T/lead.json" ]] && break; sleep 0.1; done
+  # held_launch [delay]: a launch whose session runs until a stop signal, which it takes `delay` seconds to obey; sets
+  # LPID (the launcher) and LEADPID (the session)
+  held_launch() {
+    lreset_lead; printf '131072' > "$LD/lm-max-ctx"; rm -f "$T/lead-go" "$T/lead-exit.json"
+    FAKE_LEAD_HOLD="$(native "$T/lead-go")" FAKE_LEAD_EXIT="$(native "$T/lead-exit.json")" FAKE_LEAD_EXIT_DELAY="${1:-0}" \
+      env -u CLAUDECODE $ORCH launch local </dev/null >"$T/launch-term.out" 2>&1 &
+    LPID=$!
+    for _i in $(seq 1 300); do [[ -s "$T/lead.json" ]] && break; sleep 0.1; done
+    LEADPID=$($PY -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["pid"])' "$FAKE_LEAD_LOG")
+  }
+  # lead_exit '<python expr over x (what the session recorded as it ended)>' 'name'
+  lead_exit() {
+    $PY -c 'import json, sys; x = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if eval(sys.argv[2]) else 1)' \
+      "$(native "$T/lead-exit.json")" "$1" 2>/dev/null && ok "$2" || { bad "$2"; cat "$T/lead-exit.json" 2>&1; echo; }
+  }
+  end_lead() {
+    touch "$T/lead-go"
+    for _i in $(seq 1 100); do kill -0 "$LEADPID" 2>/dev/null || break; sleep 0.1; done
+    kill "$LEADPID" 2>/dev/null
+  }
+  held_launch
   lstate 's.get("vendor/small-7b") == [["inst-1", 65536]]' "a session held open: the instance its launch loaded is loaded"
   kill -TERM "$LPID"; wait "$LPID"; rc=$?
   [[ $rc -eq 143 ]] && ok "SIGTERM ends the launcher (rc=$rc)" || { bad "the launcher after SIGTERM: rc=$rc"; cat "$T/launch-term.out"; }
-  lstate 's.get("vendor/small-7b") == []' "…which unloads the instance first"
-  [[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and drops its note once it is unloaded" || bad "the loaded-instance note was left after a SIGTERM"
-  touch "$T/lead-go"
-  LEADPID=$($PY -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["pid"])' "$FAKE_LEAD_LOG")
-  for _i in $(seq 1 100); do kill -0 "$LEADPID" 2>/dev/null || break; sleep 0.1; done
-  kill "$LEADPID" 2>/dev/null
+  lead_exit 'x["signal"] == 15 and x["loaded"] == {"inst-1": 65536}' "…which ends the session first (SIGTERM), while its model is still loaded"
+  kill -0 "$LEADPID" 2>/dev/null && bad "the session still runs after its launcher's SIGTERM" || ok "…the session is gone"
+  lstate 's.get("vendor/small-7b") == []' "…then the instance is unloaded"
+  [[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and its note dropped once it is unloaded" || bad "the loaded-instance note was left after a SIGTERM"
+  end_lead
+  # a closed terminal: the launcher and the session both get SIGHUP; the session takes 3 s to end
+  held_launch 3
+  kill -HUP "$LPID" "$LEADPID"; wait "$LPID"; rc=$?
+  [[ $rc -eq 129 ]] && ok "SIGHUP ends the launcher (rc=$rc)" || { bad "the launcher after SIGHUP: rc=$rc"; cat "$T/launch-term.out"; }
+  lead_exit 'x["signal"] == 1 and x["loaded"] == {"inst-1": 65536}' "…which waits for the session to end by its own hangup before it unloads the model"
+  lstate 's.get("vendor/small-7b") == []' "…then unloads it"
+  end_lead
+  unset -f held_launch lead_exit end_lead
 else
   ok "a launcher ended by SIGTERM: skipped, POSIX only"
 fi

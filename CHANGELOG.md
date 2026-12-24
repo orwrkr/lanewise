@@ -15,10 +15,14 @@
   folder `~/.lanewise/lead/local-<platform>/`, its temporary files in `tmp/` there (no login, plugin or setting of
   yours; a launch is refused while its own user settings hold a key the managed settings check refuses,
   `availableModels`, plugins or marketplaces, a permission mode other than `default` or `plan`, more folders, an allow
-  rule of a whole tool or MCP server, or while the folder holds user agents, skills, commands or installed plugins),
+  rule of a whole tool or MCP server (an edit tool's rule for a filesystem or drive root, `Edit(//c/**)`,
+  `Edit(C:/**)`, `Edit(~/**)`, counts as one), or while the folder holds user agents, skills, commands (anything in
+  `agents/`, `skills/`, `commands/` but empty folders: a file, a link, a junction) or installed plugins; the launch
+  empties its own temporary folder and removes those of launchers that have ended),
   the plugin loaded with `--plugin-dir`, and a settings file and the project rules (`CLAUDE.md`, `AGENTS.md`) in
   `~/.lanewise/lead/launch/<project>/<hash>/` (one folder per content: launches on other models never rewrite each
-  other's), out of the project and of the shared temporary folder, written only once every check has passed. The
+  other's; a launch removes the project's other folders in which nothing was written for 30 days), out of the project
+  and of the shared temporary folder, written only once every check has passed. The
   settings deny
   `WebFetch`, `WebSearch`, the `orch-*` subagents by their scoped and bare names (they would run on the local model
   anyway), the commands that start another lane, a manual task or another lead (`orch run claude|claude-sdk|codex
@@ -44,8 +48,11 @@
 - The server must already run (a lead's server is not started for it). The launch loads the model with `lead_ctx`
   unless an instance with enough context is there, and unloads what it loaded when the session ends, or when it cannot
   start, if it is still as the launch left it, also when the launcher gets SIGHUP (its terminal closed) or SIGTERM on
-  POSIX. While the session runs, the LM Studio instance's note names its launcher, so no local run unloads it, and a
-  local run after a killed launcher does. Two leads on one model share its instance, and the first one's end unloads
+  POSIX, once the session has ended (SIGTERM ends it; after SIGHUP it gets 10 s to end by its own hangup first). While
+  the session runs, the LM Studio instance's entry names its launcher, so no local run unloads it, and a local run
+  after a killed launcher does. `~/.lanewise/.local-loaded.json` now holds one entry per instance: a local run beside a
+  lead's session notes, sweeps and forgets only its own, and the release removes only the lead's (a note of the old
+  format is read as one entry). Two leads on one model share its instance, and the first one's end unloads
   it: `orch guide local` says what to do.
 - **Inside the session** `orch run` refuses every lane but `local`, and `orch handoff new|offer|take` and `orch launch`
   of another provider refuse too (exit 75, `PRIVATE_LEAD`); every `orch run local` there gets all the checks of a

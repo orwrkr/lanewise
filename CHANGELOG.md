@@ -75,15 +75,21 @@
     harmless (they show names or open nothing) and takes every other for one that reads, copies, moves, deletes or
     changes what it is given. Every folder among a command's words counts for such a program, the destination
     included (`mv pub/a.txt .` is denied in a folder that holds a private path: write `mv pub/a.txt ./a.txt`), and so
-    do the folders a wildcard expands to. `eslint .`, `pip install -e .` and `docker build .` are therefore denied
-    beside a private path: name the folders that hold none. A program with no folder among its words is not judged
-    and reads what it likes where it runs: `npm test`, `python -m pytest`, `make`, `git commit`, `git status` work as
-    before. A lister counts whenever its names go on to a program that takes them (`ls | xargs cat`, `wc -l $(ls)`,
-    `Get-ChildItem -Recurse | Remove-Item`), not into one that only reads text (`ls | wc -l`). `if`, `then`, `do`,
+    do the folders a wildcard expands to. `docker build .`, `rsync -a . host:x` and `python tool.py .` are therefore
+    denied beside a private path: name the folders that hold none. A program with no folder among its words is not
+    judged and reads what it likes where it runs: `npm test`, `python -m pytest`, `make`, `git commit`, `git status`
+    work as before. So do the tools that work on a project and do not show its files (linters, formatters, type
+    checkers, test runners, builders, package managers, script runners) when a folder is named to them: `eslint .`,
+    `pip install -e .`, `cmake ..`, `npm run build`; a private file named to one is denied, and so are the names a
+    lister feeds it. A lister counts whenever its names go on to a program that takes them (`ls | xargs cat`, `wc -l $(ls)`,
+    `Get-ChildItem -Recurse | Remove-Item`), not into one that only reads text (`ls | wc -l`, `ls | cat` in a POSIX
+    shell). `if`, `then`, `do`,
     `while`, `!` and more programs that only start another (`watch`, `doas`, `strace`, …) are looked through. A
     quoted string is a command only to a program that may run it (`bash -c "…"`); to one that takes text (`echo`,
     `grep`, `git commit -m`) it is words, so a message or a pattern that mentions `rg` or a folder is not judged as
-    a command. The denial says how to rephrase.
+    a command. The lines of a here-document are words as well (a commit message, a file's content), unless a shell
+    or `ssh` reads them; a `$(…)` in a string or a here-document runs, and is judged. The denial says how to
+    rephrase.
   - *Read more exactly:* a shell `rg --glob` as the Grep tool's `glob` (`rg -g '!secret/**' x` works); `rg --files`
     as a lister; git by what it does not ignore (`git grep x` beside an ignored `.env` works); the words after
     `git -C DIR`, `tar -C DIR`, `make -C DIR` in DIR; a redirection's target for every program (`ls > secret.txt` is

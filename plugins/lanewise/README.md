@@ -288,18 +288,25 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
   and takes any other for one that reads, copies, moves, deletes or changes what it is given: a program it has never
   heard of is denied, not let through. That holds for every folder among the command's words, the destination of a
   copy or a move included (write `mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`), and the folders a wildcard expands
-  to. So `eslint .`, `pip install -e .` and `docker build .` are denied in a folder that holds a private path, like
-  `cp -r . /tmp/x`: name the folders that hold none (`eslint src tests`). A word that names a folder counts whatever
-  the program means by it (`npm run build` beside a `build` folder that holds a private path).
+  to. So `docker build .`, `rsync -a . host:x`, `tar czf x.tgz .` and `python tool.py .` are denied in a folder that
+  holds a private path, like `cp -r . /tmp/x`: name the folders that hold none.
   **A program with no folder among its words is not judged, and reads what it likes in the folder it runs in:**
-  `npm test`, `python -m pytest`, `make`, `git commit`, `git status` go on working beside private files.
+  `npm test`, `python -m pytest`, `make`, `git commit`, `git status` go on working beside private files. The same
+  holds for the **tools that work on a project** and do not show its files, when a folder is named to them: linters,
+  formatters, type checkers, test runners, builders, package managers and script runners (`eslint`, `prettier`,
+  `black`, `ruff`, `mypy`, `pytest`, `make`, `cmake`, `cargo`, `go`, `npm`, `pip`, `uv`, `claude`, …, also as
+  `python -m pytest`). `eslint .`, `pip install -e .`, `cmake ..` and `npm run build` work; a private file named to
+  one of them is denied, and so are the names a lister feeds it (`eslint $(ls)`).
   A search that names no path is judged over the folder it runs in (`rg x`, `grep -r x`, `git grep x`,
   `find -exec`, `Select-String`), also after `if`, `then`, `do`, `while` or `!` and behind a program that only starts
   another (`sudo`, `env`, `time`, `xargs`, `watch`, …). A quoted string is read as a command for a program that may
   run it (`bash -c "…"`, `ssh host "…"`); to one that takes text (`echo`, `grep`, `git commit -m`) it is words, read
-  by the first rule only. A program that lists names counts like a reader when its output goes on to a program
+  by the first rule only. So are the lines of a here-document (a commit message, a file's content, code for an
+  interpreter), unless a shell or `ssh` reads them (`bash <<EOF`): then they are commands. A `$(…)` in a string or
+  in a here-document runs, and is judged. A program that lists names counts like a reader when its output goes on to a program
   that takes the names: as the words of a command (`cat $(ls)`, `for f in $(ls)`), or through a pipe unless the next
-  program only reads text (`grep`, `head`, `sort`, `wc`, `Select-Object`, `Where-Object`, …); so
+  program only reads text (`grep`, `head`, `sort`, `wc`, `Select-Object`, `Where-Object`, …, and `cat` in a POSIX
+  shell; in PowerShell `cat` is `Get-Content` and takes the names); so
   `ls | xargs cat`, `Get-ChildItem -Recurse | Remove-Item` and `git ls-files | xargs cat` are denied where
   `ls | wc -l` is not.
   `rg` and `git` count only files git does not ignore: `rg` unless it has `--no-ignore`, `-u`, `--hidden` or a
@@ -313,8 +320,8 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
   path, and a path on another machine (`\\server\share\…`) is judged by its text alone: the guard never connects to
   a host a command names. **Left open besides:** `git diff` / `git log -p` of a tracked private file, a bare name
   for a file that does not exist yet (`echo x > secret.key`: writing, not reading), the output of a loop or a group
-  piped on (`for …; done | xargs cat`), a `cd` in the background, the lines of a here-document (read as commands,
-  whatever takes them), a file that becomes private between the check and
+  piped on (`for …; done | xargs cat`), a `cd` in the background, text piped into a shell (`cat <<EOF | bash`), a
+  file that becomes private between the check and
   the read, a file name with a backslash in it on Linux and macOS, a Windows volume path (`\\?\Volume{…}\…`), and
   other MCP servers' tools.
 - **The list and its surroundings are guarded.** `Edit`/`Write` of `private_paths.json`, of the hook's interpreter

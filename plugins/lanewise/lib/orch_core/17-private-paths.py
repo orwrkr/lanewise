@@ -882,6 +882,16 @@ PRIVATE_CD_BACK = {"popd", "pop-location"}
 PRIVATE_HARMLESS = PRIVATE_NAME_ONLY | PRIVATE_CD | PRIVATE_CD_BACK | {
     "echo", "printf", "true", "false", ":", "pwd", "export", "unset", "set", "local", "declare", "mkdir", "sleep",
     "exit", "return", "write-output", "write-host", "orch"}
+# programs that work on a project and do not show its files (linters, formatters, type checkers, test runners,
+# builders, package managers, script runners): a folder named to one does not count, as if it ran there without
+# naming it; a private file named to one does, and so do the names a lister feeds it. None copies or sends a folder
+# elsewhere, none prints files.
+PRIVATE_PROJECT_TOOLS = set(("npm npx pnpm yarn bun pip pip3 pipx uv poetry pdm hatch tox nox pytest jest vitest mocha "
+                             "eslint prettier tsc biome stylelint black ruff flake8 pylint mypy pyright isort shellcheck "
+                             "shfmt clang-format clang-tidy gofmt go cargo rustfmt make cmake ninja meson gradle gradlew "
+                             "mvn dotnet msbuild bundle composer just task pre-commit vermin claude").split())
+# programs that run the text they are given: to one of these the lines of a here-document are commands
+PRIVATE_RUNNERS = {"sh", "bash", "dash", "zsh", "ksh", "ssh", "su", "pwsh", "powershell", "cmd", "wsl"}
 # programs that, at the end of a pipe, read the text that comes in and not the files it names
 PRIVATE_FILTERS = {"grep", "egrep", "fgrep", "rg", "head", "tail", "sort", "uniq", "wc", "cut", "tr", "sed", "awk",
                    "less", "more", "tee", "column", "nl", "jq", "findstr", "where-object", "where", "?", "select-object",
@@ -947,9 +957,9 @@ def private_shell_tokens(text, depth=0, ps=False):
     a `#` that starts a word ending the line, and the inside of every quoted string or `-c` argument read again. A
     token's flag is False inside a command, True when it starts one, and "|" when it starts one that is fed by a pipe;
     the target of a redirection has (">" or "<", that flag). `(None, "[")` and `(None, "]")` enclose a `( … )` group.
-    `(None, "(")` opens a command substitution (`$(…)`, a `(…)` inside a command, backticks in bash, `@(…)` in
-    PowerShell), whose output the enclosing command takes, `(None, '"')` a string read again, and `(None, ")")` closes
-    either. Bash
+    `(None, "$")` opens a command substitution (`$(…)`, backticks in bash, `@(…)` in PowerShell) and `(None, "(")` a
+    `(…)` inside a command, whose output the enclosing command takes; `(None, '"')` opens a string read again and
+    `(None, "<")` the lines of a here-document; `(None, ")")` closes any of them. Bash
     rules by default (`\\ ` is an escaped space); with `ps`, PowerShell's: a backslash is a plain character, the
     backtick escapes, `''` and `""` inside quotes are the quote itself, `<# … #>` is a comment. Nothing is expanded
     or run."""
@@ -972,10 +982,10 @@ def private_shell_tokens(text, depth=0, ps=False):
         elif next_start:
             st["start"], st["redir"] = True, None
 
-    def open_sub(kind):
+    def open_sub(kind, mark="("):
         flush(True)
         stack.append(kind)
-        tokens.append((None, "("))
+        tokens.append((None, mark))
         st["start"], st["open"], st["redir"] = True, False, None
 
     def close_sub():
@@ -1026,7 +1036,7 @@ def private_shell_tokens(text, depth=0, ps=False):
                 i += 1
         elif c in "$@" and i < n and text[i] == "(" and (c == "$" or ps):
             i += 1
-            open_sub("s")
+            open_sub("s", "$")
         elif c == "(":
             if st["in"] or st["open"]:                      # inside a command: its output is an argument
                 open_sub("s")
@@ -1048,7 +1058,7 @@ def private_shell_tokens(text, depth=0, ps=False):
                 stack.pop()
                 close_sub()
             else:
-                open_sub("b")
+                open_sub("b", "$")
         elif c == "&" and not ps and i < n and text[i] == ">":     # &> both outputs to a file
             flush(False)
         elif c in "<>":
@@ -1056,8 +1066,20 @@ def private_shell_tokens(text, depth=0, ps=False):
                 del cur[:]                                  # 2> the number of the stream, not a word
                 st["in"] = False
             flush(False)
+            here = None if ps or c != "<" else re.match(
+                r"<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s'\"<>|&;()]+))", text[i:])
+            end = text.find("\n", i)
+            if here and end >= 0:           # a here-document: its lines leave the text and are read on their own
+                rest, tabs = text[end + 1:], "\t*" if here.group(1) else ""
+                word = here.group(2) or here.group(3) or here.group(4)
+                stop = re.search(r"(?m)^%s%s[ \t\r]*$" % (tabs, re.escape(word)), rest)
+                body, rest = (rest[:stop.start()], rest[stop.end():]) if stop else (rest, "")
+                text, i = text[:end] + rest, i + here.end()
+                n = len(text)
+                tokens += [(None, "<")] + private_shell_tokens(body, depth + 1, ps) + [(None, ")")]
+                continue
             st["redir"] = c
-            while i < n and text[i] in "<>&|":              # >> >& >| << <<<
+            while i < n and text[i] in "<>&|":              # >> >& >| <<<
                 i += 1
         elif c in ";|&\n\r":
             pipe = c == "|" and not (i < n and text[i] == "|")
@@ -1088,22 +1110,23 @@ def private_shell_tokens(text, depth=0, ps=False):
 def private_commands(tokens, ps=False):
     """The simple commands of a tokenized line: [{"words", "redirs", "prev", "parent", "text", "scope"}], `redirs` its
     redirections as (target, ">" or "<"), `prev` the index of the command that pipes into it, `parent` the index of the
-    command whose substitution or string it is in (or None), `text` whether it was read from a string, `scope` the
+    command whose substitution, string or here-document it is in (or None), `text` what it was read from as text (`"` a
+    string, `<` a here-document, else ""), `scope` the
     subshells it runs in, outermost first: a `cd` counts to the end of its own (PowerShell has none: there it is
     always ())."""
-    cmds, stack, cur, last, text = [], [], None, None, 0
+    cmds, stack, cur, last, text = [], [], None, None, ""
     scopes, made = [()], 0
     for tok, flag in tokens:
         if tok is None:
-            if flag in '(["':
+            if flag in '(["$<':
                 made += 1
                 here = ps or (flag == '"' and cur is not None and cmds[cur]["words"][:1] == ["eval"])
                 scopes.append(scopes[-1] if here else scopes[-1] + (made,))
             elif len(scopes) > 1:
                 scopes.pop()
-            if flag in '("':
+            if flag in '("$<':
                 stack.append((cur, last, text))
-                cur, last, text = None, None, text or flag == '"'
+                cur, last, text = None, None, "" if flag == "$" else flag if flag in '"<' else text
             elif flag == ")" and stack:
                 cur, last, text = stack.pop()
             continue
@@ -1112,7 +1135,7 @@ def private_commands(tokens, ps=False):
         begun = cur is not None and not cmds[cur]["words"] and cmds[cur]["scope"] == scopes[-1] and flag != "|"
         if cur is None or (flag and not begun):
             cmds.append({"words": [], "redirs": [], "prev": last if flag == "|" else None,
-                         "parent": stack[-1][0] if stack else None, "text": bool(text), "scope": scopes[-1]})
+                         "parent": stack[-1][0] if stack else None, "text": text, "scope": scopes[-1]})
             cur = last = len(cmds) - 1
         if redir:
             cmds[cur]["redirs"].append((tok, redir))
@@ -1214,6 +1237,9 @@ def private_programs(words, chain):
         programs = programs - {"rg"} | {actual}
     elif actual == "orch":
         programs -= PRIVATE_SHELLS
+    module = words[words.index("-m") + 1:][:1] if actual in ("python", "python3", "py") and "-m" in words else []
+    if module and module[0] in PRIVATE_PROJECT_TOOLS:       # python -m pytest is pytest
+        programs, actual = programs - {actual} | {module[0]}, module[0]
     return programs, actual
 
 
@@ -1385,22 +1411,29 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
         c["programs"], c["actual"] = private_programs(c["words"], c["chain"])
         c["acts"] = private_file_programs(c["words"], c["programs"])
         # a string is a command only to a program that may run it; to one that takes text (PRIVATE_TEXT: a pattern, a
-        # message) it is words, which the first rule alone reads
+        # message) it is words, which the first rule alone reads. The lines of a here-document are words unless a
+        # shell reads them (PRIVATE_RUNNERS). A `$(…)` in either runs, and is a command.
         owner = cmds[c["parent"]] if c["parent"] is not None else None
-        c["quiet"] = bool(c["text"] and owner and (owner["quiet"] or owner["actual"] in PRIVATE_TEXT or
-                                                  owner["actual"].startswith("git ")))
+        c["quiet"] = bool(owner) and (
+            c["text"] == '"' and (owner["quiet"] or owner["actual"] in PRIVATE_TEXT or owner["actual"].startswith("git "))
+            or c["text"] == "<" and (owner["quiet"] or
+                                     not {private_prog_name(w) for w in owner["words"]} & PRIVATE_RUNNERS))
     # does what a command prints reach a program that takes it as the names of files: the command it is substituted
-    # into, or the next of its pipeline unless that only reads text (PRIVATE_FILTERS), or through either of them?
-    fed, more = [False] * len(cmds), True
+    # into (for the last of a pipeline there), or the next of its pipeline unless that only reads text
+    # (PRIVATE_FILTERS), or through either of them?
+    fed, more, piped = [False] * len(cmds), True, {c["prev"] for c in cmds}
     while more:
         more = False
         for k, c in enumerate(cmds):
             parent, prev = c["parent"], c["prev"]
             if c["quiet"]:
                 continue
-            if not fed[k] and parent is not None and (cmds[parent]["acts"] or fed[parent]):
+            if not fed[k] and k not in piped and parent is not None and not cmds[parent]["quiet"] and (
+                    cmds[parent]["acts"] or fed[parent]):
                 fed[k] = more = True
-            if prev is not None and not fed[prev] and (fed[k] or c["acts"] - PRIVATE_FILTERS):
+            # `cat` passes text on in a POSIX shell (in PowerShell it is Get-Content); a count is no name
+            if prev is not None and not fed[prev] and (fed[k] and c["actual"] not in ("wc", "measure-object", "measure")
+                                                       or c["acts"] - PRIVATE_FILTERS - (set() if ps else {"cat"})):
                 fed[prev] = more = True
     protected = private_protected()
     wheres = {(): str(cwd)}     # scope → where its next command runs: cd moves it, for the commands after it there
@@ -1476,11 +1509,11 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
         lister = fed[k] and actual in PRIVATE_LISTERS
         if not (acts or lister):
             continue
-        roots, ignored, links, globs = dirs, False, True, ()
+        roots, ignored, links, globs = [] if acts and acts <= PRIVATE_PROJECT_TOOLS else dirs, False, True, ()
         if (lister or acts & PRIVATE_IMPLICIT_ROOT or (actual in PRIVATE_GREPS and any(
                 re.match(r"^-[a-z]*r|^--(dereference-)?recursive$", w, re.I) for w in words[at + 1:]))) \
                 and not private_search_paths(words, at, actual, existing, ps):
-            roots = dirs + [home] if home not in dirs else dirs     # no path of its own: it looks where it runs
+            roots = roots + [home] if home not in roots else roots  # no path of its own: it looks where it runs
         if sub:                                     # git reads what it does not ignore, and follows no links
             reach = private_git_reach(words, sub)
             ignored, links = not reach[0], False

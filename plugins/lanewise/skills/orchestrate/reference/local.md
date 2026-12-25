@@ -79,14 +79,16 @@ What is enforced, and where:
   path (after `~`, `..`, quotes, `=`, `$(…)`, a `cd`), or a wildcard that expands to one, is denied, a redirection's
   target included. A folder that holds a private path is denied to **every program that is not known to be
   harmless** (those that show names or open nothing: `ls`, `find`, `stat`, `echo`, `cd`, `mkdir`, …): every folder
-  among the words, a destination too (`mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`). So `eslint .`,
-  `pip install -e .`, `docker build .`, `python tool.py .` are denied beside a private path: name the files, or
-  folders that hold none (`eslint src tests`). A command with no folder among its words runs as before (`npm test`,
-  `python -m pytest`, `make`, `git commit`, `git status`). A search that names no path counts the folder it runs in
+  among the words, a destination too (`mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`). So `docker build .`,
+  `tar czf x.tgz .`, `python tool.py .` are denied beside a private path: name the files, or folders that hold none.
+  A command with no folder among its words runs as before (`npm test`, `python -m pytest`, `make`, `git commit`,
+  `git status`), and so does a project tool that is given one (a linter, formatter, type checker, test runner,
+  builder, package manager: `eslint .`, `pip install -e .`, `cmake ..`); a private file named to it is denied. A
+  here-document's lines are text (a commit message), unless a shell reads them. A search that names no path counts the folder it runs in
   (`rg x`, `grep -r x`, `git grep x`; give it a path after its pattern, or `cd` there first), also inside `if`,
   loops and after `!`. A lister counts when its names go on to a program that takes them (`cat $(ls)`,
   `for f in $(ls)`, `ls | xargs cat`, `Get-ChildItem -Recurse | Remove-Item`), not into one that only reads text
-  (`ls | wc -l`, `find . | grep x | head`, `gci | Select-Object Name`). `rg` and git count only what git does not
+  (`ls | wc -l`, `find . | grep x | head`, `gci | Select-Object Name`; `ls | cat` in a POSIX shell only). `rg` and git count only what git does not
   ignore, `rg` not with `-u`, `--hidden`, `--no-ignore`, a `--glob` that includes files or an ignored folder as its
   path. Naming a private file is denied (even in `echo`), except to a program that shows names
   only (`ls`, `dir`, `stat`, `du`, `find` without `-exec`, …); the `--input` values of `orch run local --private` are

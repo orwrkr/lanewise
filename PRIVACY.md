@@ -98,7 +98,8 @@ directories and globs, never content), and Lanewise enforces it on your machine:
   built to get around it: code handed to an interpreter, a script file, a name that is encoded or computed (a
   variable, a file of names), an alias. Only something outside Lanewise does: a separate operating-system account or
   a sandbox for the agent, or keeping the file where that account cannot read it. A program with no folder among its
-  words (`npm test`, `make`, `git commit`) is not judged and reads what it likes in the folder it runs in. Also not
+  words (`npm test`, `make`, `git commit`) is not judged and reads what it likes in the folder it runs in; so does a
+  tool that works on a project when a folder is named to it (a linter, a builder, a package manager: `eslint .`). Also not
   seen: `git diff` or `git log -p` of a tracked private file, a bare name for a file that does not exist yet, a file
   that becomes private between the check and the read. Tools of other MCP servers are not checked. The answer of a private run (`output.md` in its run folder)
   is not denied: the session is told not to read it. A private file that git ignores does not count for a search that

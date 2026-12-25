@@ -136,6 +136,13 @@ def canon_path(p):
     return s
 
 
+def shown_path(p):
+    """A directory as messages name it: in its own case, with forward slashes. canon_path's key is lower-cased on
+    Windows; a model copies it into its tool calls, and Claude Code, which compares the case, then takes a project file
+    for one outside the project and asks before reading it."""
+    return str(p).replace("\\", "/")
+
+
 _ROOTS = {}
 
 

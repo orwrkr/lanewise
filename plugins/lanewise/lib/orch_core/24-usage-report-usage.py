@@ -1174,7 +1174,7 @@ def cmd_usage(a):
             print(json.dumps([usage_json_item(i, e) for i, e in lines], ensure_ascii=False, indent=2))
             return 0
         if not lines:
-            print("No sessions with usage data for %s." % canon_path(proj))
+            print("No sessions with usage data for %s." % shown_path(proj))
         for info, ext in lines:
             tok = sum(int((r["usage"] or {}).get(k) or 0) for r in usage_rows(info, ext)
                       for k in ("input_tokens", "output_tokens"))
@@ -1189,7 +1189,7 @@ def cmd_usage(a):
     sid = a.session or session_id()
     if (sid or "").lower() == "none":
         if not outside:
-            print("No usage records outside a session for %s." % canon_path(proj))
+            print("No usage records outside a session for %s." % shown_path(proj))
             return 0
         info, ext = outside_info(outside), outside
     else:

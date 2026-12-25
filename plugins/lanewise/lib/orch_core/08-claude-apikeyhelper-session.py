@@ -184,7 +184,7 @@ def cmd_profile(a):
         return 0
     if a.action == "show":
         where = Path(a.path).resolve() if a.path else project_dir()
-        print("Executor profiles for %s:" % canon_path(project_root(where)))
+        print("Executor profiles for %s:" % shown_path(project_root(where)))
         print("\n".join(profile_lines(where, None if err else data)))
         print("File: %s%s · switch: orch profile use <provider> <profile|off|inherit> [--default]"
               % (PROFILES_FILE, "" if PROFILES_FILE.exists() else " (not created yet)"))

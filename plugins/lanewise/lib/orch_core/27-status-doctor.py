@@ -17,7 +17,7 @@ def profiles_block(where):
     profile's limits one per line. None without a profiles file."""
     if not PROFILES_FILE.exists():
         return None
-    title = "Executor profiles for %s (orch profile show)" % canon_path(project_root(where))
+    title = "Executor profiles for %s (orch profile show)" % shown_path(project_root(where))
     block = status_block(title, heading=title)          # a path: never wrapped
     data, err = load_profiles()
     if err:

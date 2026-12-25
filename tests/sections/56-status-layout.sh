@@ -84,6 +84,17 @@ def wrapped():
     assert m.status_text([b], width=None).split("\n")[1].endswith("word39"), "unwrapped: one line per row"
     path = m.status_block("Executor profiles for /" + "x" * 120, heading="Executor profiles for /" + "x" * 120)
     assert m.status_text([path]).count("\n") == 0, "a heading given whole is never wrapped"
+    kept = m.project_root, m.PROFILES_FILE
+    try:                        # a model copies the path into its tool calls: a lower-cased one is asked about
+        m.project_root, m.PROFILES_FILE = (lambda w: "C:\\Users\\Me\\Proj"), m.Path(m.__file__)
+        m_err, m.load_profiles = m.load_profiles, lambda *a, **k: (None, "unreadable")
+        try:
+            title = m.status_text([m.profiles_block("x")]).split("\n")[0]
+        finally:
+            m.load_profiles = m_err
+    finally:
+        m.project_root, m.PROFILES_FILE = kept
+    assert title.startswith("Executor profiles for C:/Users/Me/Proj ("), title
 
 
 def markers():

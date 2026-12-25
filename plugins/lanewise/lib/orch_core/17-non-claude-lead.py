@@ -310,7 +310,7 @@ def open_window(found, where, label):
         raise SystemExit("orch: cannot open a terminal window: %s" % ex)
     if rc:
         raise SystemExit("orch: the terminal exited with code %s: %s" % (rc, cmd[0]))
-    print("Opened a terminal window in %s: %s leads there." % (canon_path(where), scope_name(label)))
+    print("Opened a terminal window in %s: %s leads there." % (shown_path(where), scope_name(label)))
     return 0
 
 
@@ -371,7 +371,7 @@ def start_lead(a):
         prof = resolve_profile(provider, cwd, a.profile, choices=selected)
         if prof.name == "off":
             raise SystemExit("orch: PROFILE_OFF %s — off for %s (%s); choose one: orch launch %s --profile <name>"
-                             % (provider, canon_path(project_root(cwd)), prof.source, provider))
+                             % (provider, shown_path(project_root(cwd)), prof.source, provider))
         allow = prof.data.get("models") or None
         model, _, notes, denied = profile_limits(prof, resolve_cached(provider, prof.label, a.model, allow, prof=prof),
                                                  None, "write")

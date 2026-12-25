@@ -13,6 +13,9 @@ The first live checks of `orch launch local` (LM Studio on Windows), and what th
   Code took the conversation for double its size and compacted it before nearly every request. A launch now finds out
   how the server counts (a short fixed prompt, sent twice to the loaded model) and sets the point accordingly.
 - **No settings question at every start**: a key Claude Code reads only from managed settings is gone from the file.
+- **No question before reading a project file on Windows.** `orch` told the session the project's path in lower case;
+  a model copied it into its tool calls, and Claude Code took the file for one outside the project. Messages now name
+  paths in their own case, in every session.
 - The status line of a private session names the launched model, whatever Claude Code calls it.
 
 ## 0.62.1

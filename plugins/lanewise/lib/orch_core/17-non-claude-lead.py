@@ -34,6 +34,14 @@ def private_lead():
     return bool(os.environ.get("ORCH_LEAD")) and os.environ.get("ORCH_LEAD_PRIVATE") == "1"
 
 
+def lead_home():
+    """What is kept as privately as a private session: the local lead's own Claude Code folder (its conversations) and
+    launch files, and the folder of every run that is private (`--private`) or was started from a private session
+    (`runs/<id>`). The private-path guard has it as a rule of its own (private_builtin_rules), list or not, for every
+    session but a private one."""
+    return ORCH_HOME / "lead"
+
+
 PRIVATE_LEAD_WHY = "this session is private (orch launch local): what it holds may not leave this machine"
 # What a private session's records outside ~/.lanewise/lead say in place of a title, a task or a description: they keep
 # numbers, times and classes only
@@ -401,25 +409,19 @@ def start_lead(a):
     env.update(secret_env)
     env.update({"ORCH_MODEL": model or "", "ORCH_PROFILE": prof.name if prof.explicit else "",
                 "ORCH_HOME": str(ORCH_HOME)})
-    built = None                                 # a private lead's rules, built in its folder for the adapter
+    stdin = {"stdin": subprocess.DEVNULL}
+    if private:                                  # a dry run, or the check before a window, loads and writes nothing
+        more, rules = private_launch(cwd, prof.label, a.dry_run or a.window)
+        env.update(more)
+        stdin = {"input": rules}
     try:
-        if private:
-            files, built = private_lead_files(cwd)
-            env.update(files)
-            env["ORCH_LEAD_LABEL"] = prof.label          # the adapter pins it in the session's settings
-            env["ORCH_LAUNCH_PID"] = str(os.getpid())   # the process that holds the session (and the model it loads)
-            # a dry run, or the check before a window, loads and writes nothing: the window's own launch does
-            env.update({"ORCH_LAUNCH_CHECK_ONLY": "1" if a.dry_run or a.window else "", "ORCH_TIMEOUT": "600"})
-        r = subprocess.run(adapter_command(adapter, head) + ["--launch-env"], env=env, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=660 if private else 60)
+        r = subprocess.run(adapter_command(adapter, head) + ["--launch-env"], env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=660 if private else 60, **stdin)
     except (OSError, subprocess.TimeoutExpired) as ex:
         raise SystemExit("orch: %s --launch-env failed: %s" % (adapter, ex))
-    finally:
-        if built:
-            private_lead_files_done(*built)
     spec = launch_spec(r.stdout) if r.returncode == 0 else None
     # the model a launch loaded for the session: released after the session, and also when the session never starts
-    # (read before anything else can fail: the adapter has handed it over and no longer notes it)
+    # (read before anything else can fail: the adapter has handed it over, to be released by this process)
     release = spec.get("release") if private and isinstance(spec, dict) and isinstance(spec.get("release"), dict) \
         else None
     hung_up = []                                 # a signal ended the launcher: its terminal may be gone
@@ -602,34 +604,22 @@ def launch_spec(stdout):
     return None
 
 
-def private_lead_files(cwd):
-    """A private lead's files, as the adapter's environment, and what private_lead_files_done removes: the project's
-    folder of launches in the local lead's folder (`lead/launch/<project>`), out of the project and of the session's
-    file-writing tools, never in the shared temporary folder; the project rules (CLAUDE.md and AGENTS.md, which the
-    session's user settings do not load), assembled there in a file of this launch's own. The adapter keeps its copy
-    of them and the settings file in a folder below, once every check has passed (a dry run or a refused launch keeps
-    nothing there)."""
+def private_launch(cwd, label, check_only):
+    """(what the adapter's environment gets, what its stdin gets) for the launch of a private lead. Its environment:
+    the project's folder of launches in the local lead's folder (`lead/launch/<project>`), out of the project and of
+    the shared temporary folder; the lead's label, which the adapter pins in the session's settings; this process, which
+    holds the session and the model loaded for it; whether to check only. Its stdin: the project rules (CLAUDE.md and
+    AGENTS.md, which the session's user settings do not load), as bytes. orch writes no file of the launch: the
+    adapter writes them all, once every check has passed."""
     import hashlib
     key = hashlib.sha256(canon_path(cwd).encode("utf-8", "replace")).hexdigest()[:16]
-    folder = ORCH_HOME / "lead" / "launch" / key
-    created = [p for p in (folder, folder.parent, folder.parent.parent) if not p.exists()]
-    folder.mkdir(parents=True, exist_ok=True)
-    rules = folder / (".rules-%d.md" % os.getpid())
-    built = build_context(cwd, [], rules)
-    return ({"ORCH_LEAD_DIR": str(folder), "ORCH_CWD": str(cwd), "ORCH_PLUGIN_ROOT": str(PLUGIN_ROOT),
-             "ORCH_CONTEXT_FILE": str(rules) if built else ""}, (rules, created))
-
-
-def private_lead_files_done(rules, created):
-    """Remove the launch's own rules file, and the folders private_lead_files created that are left empty."""
     try:
-        rules.unlink()
-    except OSError:
-        pass
-    for folder in created:                      # the deepest first
-        try:
-            folder.rmdir()
-        except OSError:
-            pass
+        rules = context_text(cwd, []) or ""
+    except OSError as ex:
+        raise SystemExit("orch: cannot put the project's rules together for the session: %s" % ex)
+    return ({"ORCH_LEAD_DIR": str(lead_home() / "launch" / key), "ORCH_CWD": str(cwd),
+             "ORCH_PLUGIN_ROOT": str(PLUGIN_ROOT), "ORCH_CONTEXT_FILE": "", "ORCH_LEAD_LABEL": label,
+             "ORCH_LAUNCH_PID": str(os.getpid()), "ORCH_LAUNCH_CHECK_ONLY": "1" if check_only else "",
+             "ORCH_TIMEOUT": "600"}, rules.encode("utf-8"))
 
 

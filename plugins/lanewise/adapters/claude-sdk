@@ -12,7 +12,8 @@
 #   - only ANTHROPIC_API_KEY of the Anthropic variables: the credits pay on the Claude API itself, not via a gateway;
 #   - --permission-mode dontAsk with the analysis / write tool rules of the other headless executors.
 # Plan credits: profile fields credits (USD a month) and cycle_day (the day of the month they arrive). When they run
-# out, the run ends with exit 75 and orch blocks the profile until the next period starts.
+# out, the run ends with exit 75 and says so (quota_kind "credits"): orch, which counts their period, blocks the
+# profile until the next one starts.
 # Models: aliases haiku | sonnet | opus | fable or full model ids; registry slot claude-sdk/<alias>-<effort>.
 #
 # orch-secrets: ANTHROPIC_API_KEY
@@ -21,8 +22,6 @@
 # orch-profile-env: credits=ORCH_CREDITS_USD cycle_day=ORCH_CREDITS_CYCLE_DAY
 # Contract: adapters/_template.example. Exit 75 = limit (reset time → $ORCH_RUN_DIR/quota_until).
 # Overrides: ORCH_AGENT_SDK_PYTHON (the interpreter that has claude-agent-sdk), ORCH_AGENT_SDK_RUNNER (the runner).
-import calendar
-import datetime as dt
 import json
 import os
 import re
@@ -70,44 +69,19 @@ def plugin_version():
         return ""
 
 
-def cycle_date(year, month, day):
-    """00:00 UTC on `day` of a month, or on its last day when the month is shorter."""
-    return dt.datetime(year, month, min(day, calendar.monthrange(year, month)[1]), tzinfo=dt.timezone.utc)
-
-
-def next_cycle(day, t=None):
-    """When the next period of plan credits starts: 00:00 UTC on the cycle day after `t` (default: now), in local time."""
-    t = (t or dt.datetime.now().astimezone()).astimezone(dt.timezone.utc)
-    cand = cycle_date(t.year, t.month, day)
-    if cand <= t:
-        y, m = (t.year + 1, 1) if t.month == 12 else (t.year, t.month + 1)
-        cand = cycle_date(y, m, day)
-    return cand.astimezone()
-
-
-def cycle_day():
-    try:
-        day = int(float(os.environ.get("ORCH_CREDITS_CYCLE_DAY") or 0))
-    except ValueError:
-        return None
-    return day if 1 <= day <= 31 else None
-
-
 def label():
     return "claude-sdk" + ("@" + os.environ["ORCH_PROFILE"] if os.environ.get("ORCH_PROFILE") else "")
 
 
 def out_of_credits(run_dir):
-    """The key's organization has no credits left that pay for this: block the profile until the next period of
-    plan credits (the cycle day, else the 1st: orch counts such credits by calendar month), or until a top-up
-    (manual) when the profile holds no plan credits."""
-    day = cycle_day() or (1 if os.environ.get("ORCH_CREDITS_USD") else None)
-    until = next_cycle(day) if day else None
-    (run_dir / "quota_until").write_text((until.isoformat(timespec="minutes") if until else "manual") + "\n",
-                                         encoding="utf-8")
-    if until:
-        say("the plan credits of %s are used up until %s (the next period)" % (label(), until.strftime("%b %d %H:%M")))
+    """The key's organization has no credits left that pay for this. With plan credits on the profile, say so
+    (quota_kind "credits"): orch blocks the profile until their period ends, as it counts that period. Without them,
+    until a top-up (manual)."""
+    if os.environ.get("ORCH_CREDITS_USD"):
+        (run_dir / "quota_kind").write_text("credits\n", encoding="utf-8")
+        say("the plan credits of %s are used up until their next period (orch quota show)" % label())
     else:
+        (run_dir / "quota_until").write_text("manual\n", encoding="utf-8")
         say("the key of %s has no credits left: top up in the Console, then orch quota clear %s" % (label(), label()))
     return H.EXIT_QUOTA
 

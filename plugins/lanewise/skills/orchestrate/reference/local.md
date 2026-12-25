@@ -82,9 +82,10 @@ server's Anthropic-compatible `/v1/messages` (LM Studio 0.4.1 or newer, Ollama 0
   `com.anthropic.claudecode` on macOS (on WSL, a Windows policy it inherits is not read). If one sets `env` (beyond switching Claude Code's
   traffic off), a credential or header helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
   `gcpAuthRefresh`, `customHeadersHelper`, `otelHeadersHelper`), `policyHelper`, `processWrapper`, `hooks`, login or
-  provider keys (`forceLoginMethod`, `forceLoginGatewayUrl`, `inferenceIdpOidc`, `modelOverrides`) or MCP servers, or
-  cannot be read, a private run is refused (exit 75, naming the file or key, never its values) and any other run gets a
-  warning in its log. Server-managed settings need a Claude login or key, which the run does not have.
+  provider keys (`forceLoginMethod`, `forceLoginGatewayUrl`, `inferenceIdpOidc`, `modelOverrides`), MCP servers, or
+  `permissions` that add to the run's own (`allow`, `additionalDirectories`, a `defaultMode` that does), or cannot be
+  read, a private run is refused (exit 75, naming the file or key, never its values) and any other run gets a warning in
+  its log. Server-managed settings need a Claude login or key, which the run does not have.
 
 **The context** is made sure of before Claude Code starts, else the run is refused (exit 75):
 
@@ -99,7 +100,9 @@ server's Anthropic-compatible `/v1/messages` (LM Studio 0.4.1 or newer, Ollama 0
   it only if it fits). A model someone else loaded is never
   reloaded: it is used when its context is at least `agent_ctx`, else the run is refused.
 - During the run, a request whose input tokens plus `max_output` reach the loaded context may have been cut by the
-  server: the run's note and its answer say so, and a report of `DONE` becomes `PARTIAL`.
+  server: the run's note and its answer say so, and a report of `DONE` becomes `PARTIAL`. The same when Ollama has loaded
+  the model again with less than `agent_ctx` by the end of the run (one that someone else loaded with its own context gets
+  the server's default then).
 
 **Choosing a model and settings** (what worked and failed in trials; yours may differ, so test with a toy task):
 
@@ -122,8 +125,9 @@ logged at $0 with the token counts the server reports (some report 0 output toke
 `DISABLE_FEEDBACK_COMMAND`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`),
 and `HTTP_PROXY`/`HTTPS_PROXY` point to a closed local port with `NO_PROXY` for loopback, so anything left, and any
 command the model runs that honours a proxy, fails instead of leaving the machine. That is not a sandbox: a command you
-`--allow` that opens its own connection still can (an analysis run refuses a bare `--allow Bash` or `Bash(*)`: name the
-commands), and managed settings are only checked as above. To check a run: while it runs, list the connections of its processes (`netstat -ano` or `Get-NetTCPConnection` on
+`--allow` that opens its own connection still can (an analysis run refuses a rule that names no command, such as `Bash`,
+`Bash(*)` or `Bash(./*)`: name the commands), and managed settings are only checked as above. To check a run: while it
+runs, list the connections of its processes (`netstat -ano` or `Get-NetTCPConnection` on
 Windows, `ss -tnp` or `lsof -nP -i` elsewhere) and expect loopback only, or block outgoing traffic for the `claude` and
 server programs at your firewall and look at its log.
 
@@ -134,11 +138,17 @@ name the files with `--input` and add `--private`. Private work that needs tools
 `orch run local --mode write --cd <worktree> --private`. In an agent run `--private` also keeps what the model read and
 wrote out of the run's log (tool calls show the tool's name only); the raw stream (`stream.jsonl`) and Claude Code's
 errors (`stderr.txt`) stay in the run folder, and so do its config folder and temporary files (`CLAUDE_CODE_TMPDIR`,
-`TMPDIR`, `TMP`, `TEMP`), removed after the run. Managed settings that could send requests away refuse it (above). What a write run puts into files is in those files: do not read a diff
-that may hold private content.
+`TMPDIR`, `TMP`, `TEMP`), removed after the run (a run stopped on Windows, or killed, leaves these two there: delete
+`claude-config` and `tmp` in its folder). Managed settings that could send requests away refuse it (above). What a write
+run puts into files is in those files: do not read a diff that may hold private content.
 
 - `orch` prints only the outcome line, the STATUS word the answer starts with, the token counts and the path of
   `output.md`. Do not read that file: it is for the operator. The answer goes into no log, message or summary.
+- The run's folder (prompt, answer, log) is not in the project: `orch` keeps it in `~/.lanewise/lead/runs/<id>/`,
+  wherever the run is started, and says so. That folder is a private path for every session but a private one, with
+  or without a private path list ([A local lead](#a-local-lead-orch-launch-local), Its conversations), so the guard
+  denies your `Read` of the answer and a command that names it, as it does for a file of the list. The run's title in
+  the usage log is `--task`, else `private run`: never the prompt's first line.
 - No other lane and no fallback: if the run cannot happen, wait or ask the operator.
 - A cloud model is refused. On LM Studio a private run goes on only when the address it uses is the server `lms`
   manages (the port `lms server status` reports while it runs, or the one this run started) and `lms link status`
@@ -170,8 +180,11 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   check says it is left to the launch, which refuses before the session starts if it is below `lead_ctx`.
 - **Loading**: the launch loads the model with `lead_ctx` unless an instance with enough context is there, and unloads
   what it loaded when the session ends, or when the session cannot start, if it is still as the launch left it (the
-  same LM Studio instance, or the Ollama model with the same context; a busy LM Studio gets it noted for the next local
-  run). On POSIX a launcher that gets SIGHUP (its terminal closed) or SIGTERM unloads it too, once the session has
+  same LM Studio instance, or the Ollama model with the same context). That release is an unload like a run's, under
+  the run lock: beside a local run in progress, or on a busy server, it unloads nothing and says so; the LM Studio
+  instance is then unloaded by the next local run after the launcher has ended (a window that stays open after a
+  failed session: once it is closed), the Ollama model by Ollama's own idle time.
+  On POSIX a launcher that gets SIGHUP (its terminal closed) or SIGTERM unloads it too, once the session has
   ended: after SIGTERM it ends the session (and waits up to 10 s), after SIGHUP it gives the session 10 s to end by its
   own hangup, then ends it the same way. While the session runs, the LM Studio instance's entry in
   `.local-loaded.json` (one entry per instance, so a local run meanwhile notes and forgets only its own) names the
@@ -189,25 +202,28 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   included) and `--setting-sources user` (no project settings, so the project's hooks do not run). Besides:
   - its own config folder `~/.lanewise/lead/local-<platform>/`: its conversations and trust answers, no login, plugin or
     setting of yours; the plugin comes from `--plugin-dir`. Its user settings there (`settings.json`,
-    `settings.local.json`) are checked like managed settings, and also for `availableModels`, `enabledPlugins`,
-    `extraKnownMarketplaces`, a `permissions.defaultMode` other than `default` or `plan`,
-    `permissions.additionalDirectories`, and an allow rule of a whole tool (`Bash`, `Bash(*)`, `PowerShell`, `Edit`,
-    `Write(//**)`, `WebFetch(domain:*)`, …) or MCP server (`mcp__server`, `mcp__server__*`); a specific allow rule
+    `settings.local.json`) are judged by the check of managed settings (the same keys, a `permissions.defaultMode`
+    other than `default`, `plan` or `dontAsk`, `permissions.additionalDirectories`), with two differences:
+    `availableModels`, `enabledPlugins` and `extraKnownMarketplaces` count too, and of the allow rules only one of a
+    whole tool (`Bash`, `Bash(*)`, `Monitor`, `Read`, `Edit`, `Write(//**)`, `WebFetch(domain:*)`, …) or MCP server
+    (`mcp__server`, `mcp__server__*`): a specific allow rule
     you approved stays. A launch is also refused while the folder holds files in `agents/`, `skills/` or `commands/`,
     or a plugin in `plugins/installed_plugins.json` (an empty record, as a first run leaves, is fine). The refusal
-    names the file and the key. An allow rule of an edit tool for a filesystem or drive root (`Edit(//c/**)`,
+    names the file and the key. An allow rule of a file tool for a filesystem or drive root (`Edit(//c/**)`,
     `Edit(C:/**)`, `Edit(~/**)`) counts as a whole tool; and those three folders may hold nothing but empty folders:
     a link (to a file or a folder) or a junction there is refused like a file;
   - its temporary files (`CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP`, `TEMP`) in `tmp/<the launcher's pid>/` of that folder,
     never the shared temporary folder; a launch empties its own folder there (an earlier launcher may have had its
-    pid) and removes those of launchers that have ended;
+    pid) and removes everything else there but the folders of launchers that still run. A link or junction in the
+    place of one of these folders is removed itself, never what it leads to, and a launch whose temporary folder
+    cannot be made a folder of its own is refused;
   - its settings file (`--settings`) and the project rules (`--append-system-prompt-file`: the project's `CLAUDE.md` and
-    `AGENTS.md`, which user settings alone do not load; orch assembles them in that folder, not in the shared temporary
-    one) in `~/.lanewise/lead/launch/<project>/<hash of both>/`, out of the project, written once every check has
+    `AGENTS.md`, which user settings alone do not load; orch hands them to the adapter as text, so no file of them
+    exists before that) in `~/.lanewise/lead/launch/<project>/<hash of both>/`, out of the project, written by the
+    one step of a launch that writes, once every check has
     passed, through a rename: a launch on another model, context or profile gets another folder and never rewrites the
     files a running session uses, and launches that would write the same files share one. Each launch removes the
-    project's other launch folders in which nothing was written for 30 days, and rules files (`.rules-<pid>.md`) older
-    than a day whose launcher has ended. The settings deny
+    project's other launch folders in which nothing was written for 30 days (not through a link). The settings deny
     `WebFetch` and `WebSearch`; the `orch-*` subagents, by their scoped and bare names (`Agent(lanewise:orch-…)`,
     `Agent(orch-…)`: they would run on the local model anyway); in `Bash` and `PowerShell`, `orch run claude:*`,
     `claude-sdk`, `codex`, `deepseek`, `orch handoff new`, `offer` and `take` (each by prefix, as
@@ -243,7 +259,8 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   local, at $0 (frozen in its own counter file, so a fold of other sessions' counters from inside it keeps theirs). The
   private-path guard holds for this session as for any other: work on those files with `orch run local --private`.
 - **Its conversations** (transcripts, `history.jsonl`, file history) are plain files under `~/.lanewise/lead/`, and so
-  are the folders of its `orch run local` runs, `--private` or not (`runs/<id>/`, an agent run's Claude Code folder
+  are the folders of its `orch run local` runs, `--private` or not, and of every `--private` run of any session
+  (`runs/<id>/`, an agent run's Claude Code folder
   inside; the sweep of runs killed with their `orch` looks there too). Every other Claude Code session that loads this
   plugin's hooks treats that folder as a private path, list or not, by its real path too; the private sessions
   themselves (both `ORCH_LEAD` and `ORCH_LEAD_PRIVATE=1`) are not kept from it. For the reading tools (`Read`,
@@ -287,32 +304,46 @@ it; `*` stays inside one folder, `**` crosses folders). `--path DIR` names anoth
 [--all]`, `remove`, `check <path>…` (exit 1 when one is private). A glob that would cover the whole directory needs
 `--force`. Only `orch run local --private` takes these files: named with `--input` (without `--private` such an input is
 refused), or read by an agent run. An agent run in a folder that holds private paths is always treated as `--private`,
-with or without the flag, since the model can read them there.
+with or without the flag, since the model can read them there; so is one whose prompt names a private path.
 
 What is enforced, and where:
 
 - **You and your subagents** (a PreToolUse hook, which also runs for subagents' calls): `Read`, `Edit`, `Write`,
   `MultiEdit`, `NotebookEdit`, `NotebookRead`, `LSP` of a private path are denied; so is `Grep` over a private path or
-  a tree that holds one that git does not ignore (narrow `path`, or `glob` so that none can match; `type` never
-  narrows). `Glob` and `LS` give file names only and are allowed: names are not protected. The denial names the rule,
-  never the content. Do not look for another route to the file.
-- **Bash, PowerShell and Monitor** are checked best effort, on the text of the command: a word that is a private path
-  (after `~`, `..`, quotes, `=`, `$(…)`, a `cd`), a wildcard that expands to one, or a program that reads trees or
-  folders (`grep -r`, `rg`, `git grep`, `find -exec`, `tar`, `zip`, `cp -r`, `Copy-Item`, `robocopy`, `rsync`,
-  `diff -r`, `cat`, `Get-Content`, `xargs`, `git add -A`, `git stash -u`, `git archive`, …) over a folder that holds
-  one, also fed by a pipe or a substitution from a tree lister (`Get-ChildItem -Recurse | Get-Content`,
-  `cat $(git ls-files)`). `rg` and the git forms count only what git does not ignore. Moving, renaming or deleting a
-  folder that holds private paths, or a rule's directory (`mv`, `Move-Item`, `rm -r`, `Remove-Item -Recurse`,
-  `git clean`, …), is denied. Naming a private file is denied (even in `echo`), except to a program that shows names
+  a tree that holds one (narrow `path`, or `glob` so that none can match; `type` never narrows). A private file that
+  git ignores does not count for a `Grep` with no `glob` or with exclusions only (`!*.md`); with a `glob` that
+  includes files (`*.key`, `*`) it does, and so it does when the folder searched is itself ignored. `Glob` and `LS`
+  give file names only and are allowed: names are not protected. The denial names the rule, never the content. Do not
+  look for another route to the file.
+- **Bash, PowerShell and Monitor** are checked on the text of the command, by two rules. A word that is a private
+  path (after `~`, `..`, quotes, `=`, `$(…)`, a `cd`), or a wildcard that expands to one, is denied, a redirection's
+  target included. A folder that holds a private path is denied to **every program that is not known to be
+  harmless** (those that show names or open nothing: `ls`, `find`, `stat`, `echo`, `cd`, `mkdir`, …): every folder
+  among the words, a destination too (`mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`). So `docker build .`,
+  `tar czf x.tgz .`, `python tool.py .` are denied beside a private path: name the files, or folders that hold none.
+  A command with no folder among its words runs as before (`npm test`, `python -m pytest`, `make`, `git commit`,
+  `git status`), and so does a project tool that is given one (a linter, formatter, type checker, test runner,
+  builder, package manager: `eslint .`, `pip install -e .`, `cmake ..`); a private file named to it is denied. A
+  here-document's lines are text (a commit message), unless a shell reads them. A search that names no path counts the folder it runs in
+  (`rg x`, `grep -r x`, `git grep x`; give it a path after its pattern, or `cd` there first), also inside `if`,
+  loops and after `!`. A lister counts when its names go on to a program that takes them (`cat $(ls)`,
+  `for f in $(ls)`, `ls | xargs cat`, `Get-ChildItem -Recurse | Remove-Item`), not into one that only reads text
+  (`ls | wc -l`, `find . | grep x | head`, `gci | Select-Object Name`; `ls | cat` in a POSIX shell only). `rg` and git count only what git does not
+  ignore, `rg` not with `-u`, `--hidden`, `--no-ignore`, a `--glob` that includes files or an ignored folder as its
+  path. Naming a private file is denied (even in `echo`), except to a program that shows names
   only (`ls`, `dir`, `stat`, `du`, `find` without `-exec`, …); the `--input` values of `orch run local --private` are
   not read as paths. For a rule that starts with `**`, a search skips `node_modules`, `.venv`, `build`, `dist`,
   `target` and the like unless the rule names them. Left open: a script, a variable, `git diff` / `git log -p` of a
   tracked private file, a bare name for a file that does not exist yet, other MCP tools, `LSP`'s `workspaceSymbol`.
+  The folder of a private run, with its `output.md`, is in `~/.lanewise/lead/runs/`, private by the built-in rule
+  (above): do not read it. The guard is for ordinary commands, not a wall: do not route around a denial with a
+  script, an interpreter or a computed name.
   The list, its folder and the hook's caches are not changed from a shell (denied), and only the operator runs
   `orch private remove`; you may `orch private add` at their word.
 - **Cloud executors** (`codex`, `deepseek`, `claude`, `claude-sdk`) and **manual agents** read their working folder
-  themselves: `orch run` and `orch handoff new|offer|take` refuse (exit 2) where it holds private paths (scanned up to
-  the project's root; a rule above the project does not count), and `orch run` refuses a prompt that names one that
+  themselves: `orch run` and `orch handoff new|offer|take` refuse (exit 2) when the project holds private paths (the
+  whole of it, its git top level, wherever in it the executor would start; what a rule covers outside the project
+  does not count), and `orch run` refuses a prompt that names one that
   exists. Run them in a worktree (`orch worktree add`): untracked and ignored files are not copied, but a private path
   that git tracks is, and then only the local lane can work on it. That keeps private files out of where they are sent,
   not out of reach: Codex reads outside `--cd`. The `claude`, `claude-sdk` and `deepseek` executors load no plugin
@@ -320,7 +351,8 @@ What is enforced, and where:
 - **Project instructions**: a private `@import` in `CLAUDE.md`/`AGENTS.md` is left out of what `orch run` hands a cloud
   executor (a marker line instead), but Claude Code loads it itself for you and the `claude` executor: never import a
   private file (`orch private add` and `orch status` warn).
-- A list that cannot be read, or a guard that fails, denies these tools for every path until fixed.
+- A list that cannot be read, or a guard that fails, denies these tools for every path until fixed, and `orch run`
+  starts no executor, `local` included.
 
 ## Memory and servers
 
@@ -341,9 +373,11 @@ What is enforced, and where:
   local scan` waits up to 60 s after Ctrl-C for the adapter to do the same. An adapter killed outright (`orch` itself
   was killed, a second Ctrl-C, on Windows an `orch` without a console) unloads nothing, and LM Studio's load endpoint
   takes no time-to-live. So while a run holds an instance it loaded, it notes it in `~/.lanewise/.local-loaded.json` (one
-  entry per instance; a run writes, sweeps and forgets only its own, under a short lock of its own,
-  `.local-loaded.lock`), and the next local run unloads that instance if the model still has one of that id and
-  context (then drops the entry). An entry whose holder, a local lead's launcher, still runs is left.
+  entry per instance; a run or a launch changes the file only under the run lock, which it holds to load and unload
+  anyway), and the next local run unloads that instance if the model still has one of that id and
+  context (then drops the entry). An entry whose holder, a local lead's launcher, still runs is left. One rule for a
+  single request, an agent run and a lead: only what the process itself loaded is unloaded, by that process when it is
+  done, else by the next run.
 - Numbers from a server (sizes, contexts, token counts) must be finite, not negative and bounded, else they count as
   missing; a model with no usable size is not loaded.
 - Ollama: a server orch starts gets the desktop app's model folder (its "Model location"), which plain `ollama serve`

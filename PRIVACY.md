@@ -82,7 +82,9 @@ and `orch migrate` moves it to the new name.
 - **What reaches your session.** The prompt, the file names and the label of a run are written by the session, so its
   model provider has them. Without `--private` the answer is printed into the session too, and so reaches that
   provider. With `--private` the session gets only the outcome, the STATUS word, token counts and the path of
-  `output.md`; the answer stays in the run's folder, and is in no usage log, status, digest or Telegram message.
+  `output.md`; the answer stays in the run's folder, and is in no usage log, status, digest or Telegram message. That
+  folder is kept in `~/.lanewise/lead/runs/`, not in the project, and is a private path for Claude Code sessions that
+  load this plugin's hooks (the local lead's folder, below).
 - **Agent runs** (`--mode write`, or analysis without `--input`) run the `claude` CLI on your machine with its API
   address set to the local server, so the prompt, the project rules, the files the model reads and its answer go to
   that server and nowhere else. No Anthropic account, key or setting of yours is passed to it, Claude Code's telemetry,
@@ -91,10 +93,11 @@ and `orch migrate` moves it to the new name.
   sandbox: a command you `--allow` that opens its own connection can still send data. An organization's managed Claude
   Code settings outrank the run's own: before an agent run the plugin reads them on this machine (the managed settings
   files, and on Windows the policy registry values, on macOS the managed preferences), and if one could send requests
-  elsewhere (`env`, credential or header helpers, hooks, login or provider keys, MCP servers) or cannot be read, a
-  `--private` run does not start and any other run gets a warning. With `--private`, tool arguments, file contents,
-  the answer, Claude Code's config and its temporary files are kept in the run's folder (the last two removed after
-  it), out of the session's log. A file the model wrote is in your folder, like any other edit.
+  elsewhere (`env`, credential or header helpers, hooks, login or provider keys, MCP servers, permissions that add to
+  the run's own) or cannot be read, a `--private` run does not start and any other run gets a warning. With
+  `--private`, tool arguments, file contents, the answer, Claude Code's config and its temporary files are kept in the
+  run's folder (the last two removed after it, unless the run was killed or, on Windows, stopped), out of the session's
+  log. A file the model wrote is in your folder, like any other edit.
 - **A local lead** (`orch launch local`) is a whole interactive Claude Code session on the local server, set up as a
   `--private` agent run (the same managed settings check, environment, switches and dead proxy), so what you type, the
   project rules and the files the session reads go to that server and nowhere else. It has its own Claude Code folder
@@ -116,8 +119,9 @@ and `orch migrate` moves it to the new name.
   work there. The plugin's checks of this were made with stand-ins for Claude Code and the servers; `orch guide local`
   (A local lead) lists what to verify on your own machine.
 - **The local lead's conversations are plain files** in `~/.lanewise/lead/` (transcripts, prompt history, file
-  history), and so are the folders of every `orch run local` started from such a session (`~/.lanewise/lead/runs/`,
-  with or without `--private`). Every other Claude Code session that loads this plugin's hooks treats that folder as a
+  history), and so are the folders of every `orch run local` started from such a session, with or without
+  `--private`, and of every `--private` run of any session (`~/.lanewise/lead/runs/`: prompt, answer, log). Every
+  other Claude Code session that loads this plugin's hooks treats that folder as a
   private path (its tools are denied it, as for `orch private add`; a reading tool that reaches it through a link or
   alias of it made outside the guard is not caught). Codex, manual agents, Claude Code without the plugin and other programs of your account
   read it freely. Delete a conversation with its files under `~/.lanewise/lead/local-<platform>/projects/`, or all of
@@ -143,15 +147,25 @@ directories and globs, never content), and Lanewise enforces it on your machine:
 - **Enforced.** A hook denies Claude and its subagents `Read`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`,
   `NotebookRead` and `LSP` of a private path and `Grep` over one, naming the rule and never the content. `orch run`
   refuses to start Codex, DeepSeek, `claude` or `claude-sdk`, and `orch handoff` refuses to hand a manual agent a task,
-  in a folder that holds private paths (up to the project's root); `orch run` also refuses a prompt that names one, and
+  in a project that holds private paths (the whole of it, its git top level); `orch run` also refuses a prompt that names one, and
   leaves a private `@import` of the project's instructions out of what it hands a cloud executor. `orch run local
   --private` is the one way to process them, with a model on this machine (named with `--input`, or read by an
   agent run, which is always treated as `--private` there). An unreadable list denies instead of allowing.
-- **Best effort.** Bash, PowerShell and Monitor commands are checked as text: a command can still read a private file
-  in a way that check does not see (a script, a variable, `git diff` or `git log -p` of a tracked private file, a bare
-  name for a file that does not exist yet, another program), and tools of other MCP servers are not checked. A search
+- **The shell guard is not a wall.** Bash, PowerShell and Monitor commands are checked as text. That keeps the
+  ordinary commands of an agent that means no harm away from private files: a word that names one is denied, and so
+  is a folder that holds one when it is given to any program not known to be harmless. It does not stop a command
+  built to get around it: code handed to an interpreter, a script file, a name that is encoded or computed (a
+  variable, a file of names), an alias. Only something outside Lanewise does: a separate operating-system account or
+  a sandbox for the agent, or keeping the file where that account cannot read it. A program with no folder among its
+  words (`npm test`, `make`, `git commit`) is not judged and reads what it likes in the folder it runs in; so does a
+  tool that works on a project when a folder is named to it (a linter, a builder, a package manager: `eslint .`). Also not
+  seen: `git diff` or `git log -p` of a tracked private file, a bare name for a file that does not exist yet, a file
+  that becomes private between the check and the read. Tools of other MCP servers are not checked. The answer of a private run (`output.md`)
+  is in its run folder in `~/.lanewise/lead/runs/`, which the guard denies like a listed path, with the same limits.
+  A private file that git ignores does not count for a search that
+  skips ignored files (`Grep`, `rg`), where it is certain that it does. A search
   for a rule that starts with `**` does not walk dependency and build folders (`node_modules`, `.venv`, `build`, …)
-  unless the rule names them, and a folder found free of private paths is trusted for 60 s. The list, its folder and
+  unless the rule names them. The list, its folder and
   the hook's interpreter and code caches are guarded against edits from a shell, and `orch private remove` is denied
   there, but this is a guard against accidents, not a sandbox against an agent that sets out to get around it. The
   hook does not reach into the headless Claude Code of the `claude`, `claude-sdk` and `deepseek` executors; the refusal

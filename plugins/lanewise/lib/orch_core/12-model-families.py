@@ -80,12 +80,24 @@ def is_family(provider, model):
     return bool(model) and split_variant(model)[0].lower() in MODEL_FAMILIES.get((provider or "").lower(), {})
 
 
-def models_state():
-    """{lists: {label: entry}, resolved: {label/family: record}, news: [change]}; an unreadable file reads as empty."""
+def models_state(strict=False):
+    """{lists: {label: entry}, resolved: {label/family: record}, news: [change]}; a missing or corrupt file reads
+    as empty. An unreadable file raises when `strict` and reads as empty otherwise."""
     try:
-        data = read_json(MODELS_FILE, {})
-    except Exception:
+        text = _read_text_retry(MODELS_FILE)
+    except FileNotFoundError:
         data = {}
+    except UnicodeError:
+        data = {}
+    except OSError:
+        if strict:
+            raise
+        data = {}
+    else:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = {}
     if not isinstance(data, dict):
         data = {}
     for name, kind in (("lists", dict), ("resolved", dict), ("news", list)):
@@ -230,7 +242,8 @@ def deepseek_list_url(prof):
     if url:
         try:
             parts = urlsplit(url)
-            ok = parts.scheme == "https" or (parts.scheme == "http" and loopback_host(parts.hostname))
+            host = parts.hostname
+            ok = bool(host) and (parts.scheme == "https" or (parts.scheme == "http" and loopback_host(host)))
         except ValueError:
             ok = False
         return (url, None) if ok else (None, "ORCH_DEEPSEEK_MODELS_URL must be an https address (http only for a "
@@ -274,15 +287,17 @@ def model_list_withheld(provider, prof):
 def refresh_model_list(provider, prof, where=None, force=False):
     """Read the provider's model list for this profile when it is due (or forced) → (entry, error of this attempt or
     None). Never raises and never blocks longer than the provider's timeout; a failure keeps the cached list. A list
-    that must not be read (model_list_withheld) is dropped, so the families run the versions this plugin knows."""
+    that must not be read (model_list_withheld) is dropped, so the families run the versions this plugin knows, also
+    when the stored one cannot be dropped now (a busy lock): the entry returned never has it."""
     provider = (provider or "").lower()
     label = prof.label
+    withheld = None
     try:
         if provider not in MODEL_FAMILIES or model_lists_off() or os.environ.get("ORCH_WORKER"):
             return model_list_entry(models_state(), label), None
         withheld = model_list_withheld(provider, prof)
         with state_lock(ORCH_HOME / ".state.lock"):
-            state = models_state()
+            state = models_state(strict=True)
             entry = model_list_entry(state, label)
             if withheld:
                 if entry.get("models") is not None or entry.get("error") != withheld:
@@ -296,7 +311,8 @@ def refresh_model_list(provider, prof, where=None, force=False):
             state["lists"][label] = entry
             write_json(MODELS_FILE, state)
     except Exception as ex:
-        return {}, "the model list state is busy or unreadable (%s)" % type(ex).__name__
+        error = "the model list state is busy or unreadable (%s)" % type(ex).__name__
+        return ({"error": withheld} if withheld else model_list_entry(models_state(), label)), withheld or error
     error, got = None, None
     try:
         got = codex_model_list(prof, where) if provider == "codex" else deepseek_model_list(prof, where or project_dir())
@@ -306,7 +322,7 @@ def refresh_model_list(provider, prof, where=None, force=False):
         error = "the model list could not be read (%s)" % type(ex).__name__
     try:
         with state_lock(ORCH_HOME / ".state.lock"):
-            state = models_state()
+            state = models_state(strict=True)
             entry = model_list_entry(state, label)
             if got is not None:
                 entry.update(provider=provider, models=got[0], read_at=iso(now()), source=MODEL_LIST_SOURCES[provider])
@@ -335,16 +351,21 @@ def family_newer(provider, family, model, previous):
     return bool(new and (old is None or new > old))
 
 
-def model_record(provider, label, family, model):
-    """Note what a family's newest version is → (previous, model) when that is news (family_newer), else None. Writes
-    only when it is something else than last time. Called by `orch run` alone."""
+def model_record(provider, label, info):
+    """Note the newest version of a family that a run took (`info`: its resolve_model) → (previous, version) when that
+    is news (family_newer), which `orch status` then shows once, else None. A run held to an older version (the
+    profile's `models`, the effort) or without a list in use took no newest version: it leaves the move to the first
+    run that does. Writes only when it is something else than last time. Called by `orch run` alone."""
+    family, model = info["family"], info["newest"]
+    if info["how"] not in ("list", "provider") or split_variant(info["model"])[0] != model:
+        return None
     key = "%s/%s" % (label, family)
     known = MODEL_FAMILY_KNOWN[provider][family]
-    rec = models_state()["resolved"].get(key)
+    rec = models_state(strict=True)["resolved"].get(key)
     if (rec.get("model") if isinstance(rec, dict) else None) == model or (not isinstance(rec, dict) and model == known):
         return None
     with state_lock(ORCH_HOME / ".state.lock"):
-        state = models_state()
+        state = models_state(strict=True)
         rec = state["resolved"].get(key) if isinstance(state["resolved"].get(key), dict) else {}
         previous = rec.get("model") or known
         if previous == model:
@@ -352,8 +373,8 @@ def model_record(provider, label, family, model):
         t = iso(now())
         state["resolved"][key] = {"model": model, "was": previous, "changed_at": t}
         news = family_newer(provider, family, model, previous)
+        state["news"] = [n for n in state["news"] if not (isinstance(n, dict) and n.get("key") == key)]
         if news:
-            state["news"] = [n for n in state["news"] if not (isinstance(n, dict) and n.get("key") == key)]
             state["news"].append({"key": key, "model": model, "was": previous, "at": t})
         write_json(MODELS_FILE, state)
     return (previous, model) if news else None
@@ -379,23 +400,23 @@ def effort_supported(efforts, model, effort):
     return not isinstance(levels, list) or str(effort).lower() in [str(x).lower() for x in levels]
 
 
-def resolve_model(provider, label, model, record=True, state=None, effort=None, allow=None, entry=None):
-    """What a run of `model` on this profile label runs → {model, requested, family, how, newest, note, read_at,
-    changed}. how: 'pinned' (not a family: passes unchanged), 'list' (a listed version), 'provider' (the provider lists
-    the family's name itself), 'unlisted' (the list has no member of the family) or 'known' (no list): those two run the
-    newest version this plugin knows, unchecked. newest: the family's newest; the run takes the newest that the profile's
-    `models` (allow) allow, else the newest version they name, and of those the newest that supports `effort` when the
-    list gives efforts; note says why it is not the newest. changed: (previous, newest) when the family's newest moved
-    up since the last run (recorded only with record=True: `orch run`). A [variant] suffix is kept."""
+def resolve_model(provider, label, model, effort=None, allow=None, entry=None):
+    """What a run of `model` on this profile label runs → {model, requested, family, how, newest, note, read_at}, from
+    the list entry given, else the stored one; nothing is recorded (model_record). how: 'pinned' (not a family: passes
+    unchanged), 'list' (a listed version), 'provider' (the provider lists the family's name itself), 'unlisted' (the
+    list has no member of the family) or 'known' (no list): those two run the newest version this plugin knows,
+    unchecked. newest: the family's newest; the run takes the newest that the profile's `models` (allow) allow, else the
+    newest version they name, and of those the newest that supports `effort` when the list gives efforts; note says why
+    it is not the newest. A [variant] suffix is kept."""
     provider = (provider or "").lower()
-    out = {"model": model, "requested": model, "family": None, "how": "pinned", "read_at": None, "changed": None,
-           "newest": None, "note": None}
+    out = {"model": model, "requested": model, "family": None, "how": "pinned", "read_at": None, "newest": None,
+           "note": None}
     if not is_family(provider, model):
         return out
     base, variant = split_variant(model)
     family = base.lower()
     if entry is None:
-        entry = model_list_entry(state or models_state(), label)
+        entry = model_list_entry(models_state(), label)
     listed = None if model_lists_off() or not isinstance(entry.get("models"), list) else entry["models"]
     members = family_members(provider, family, listed) if listed is not None else []
     if members:
@@ -427,29 +448,21 @@ def resolve_model(provider, label, model, record=True, state=None, effort=None, 
     got = cands[0]
     out.update(model=got + variant, family=family, how=how, newest=head, note="; ".join(why) or None,
                read_at=entry.get("read_at") if how in ("list", "provider") else None, error=entry.get("error"))
-    if record and not model_lists_off():      # lists off: the built-in version is no move to note (nor is it, the
-        try:                                  # caller says, for a list withheld from this profile)
-            out["changed"] = model_record(provider, label, family, head)
-        except Exception:
-            pass
     return out
 
 
-def model_run_notes(provider, label, info):
-    """The lines `orch run` prints about a family it resolved: a move to a newer version, a version other than the
-    newest, a family the list does not name, an unchecked resolution."""
+def model_run_notes(label, info, moved=None):
+    """The lines `orch run` prints about a family it resolved: a move to a newer version (`moved`, from model_record), a
+    version other than the newest, a family the list does not name, an unchecked resolution."""
     if not info or not info.get("family"):
         return []
     out = []
     who = "%s %s" % (scope_name(label), info["family"])
     ran = split_variant(info["model"])[0]
-    if info.get("changed"):
-        was, new = info["changed"]
+    if moved:
+        was, new = moved
         why = "the provider's own name for it" if new.lower() == info["family"] else "the newest version the provider lists"
-        if ran == new:
-            out.append("orch: %s now runs %s (was %s): %s (orch registry models)" % (who, new, was, why))
-        else:
-            out.append("orch: %s: its newest is now %s (was %s): %s (orch registry models)" % (who, new, was, why))
+        out.append("orch: %s now runs %s (was %s): %s (orch registry models)" % (who, new, was, why))
     if info.get("note"):
         out.append("orch: %s → %s%s: %s" % (who, info["model"], ", not the newest " + info["newest"]
                                             if info.get("newest") and ran != info["newest"] else "", info["note"]))
@@ -463,16 +476,15 @@ def model_run_notes(provider, label, info):
     return out
 
 
-def resolve_cached(provider, label, model, allow=None, effort=None, prof=None):
+def resolve_cached(provider, label, model, allow=None, effort=None, prof=None, entry=None):
     """A family resolved from what is stored, recording nothing (availability checks, launches); else `model`. A list
     withheld from the profile (`prof`, else the built-in one: model_list_withheld) is not used: the version this plugin
     knows, as with lists off."""
     try:
-        entry = None
-        if is_family(provider, model) and model_list_withheld(
+        if entry is None and is_family(provider, model) and model_list_withheld(
                 (provider or "").lower(), prof or Profile((provider or "").lower(), "default", {}, "built-in", False)):
             entry = {}
-        return resolve_model(provider, label, model, record=False, allow=allow, effort=effort, entry=entry)["model"]
+        return resolve_model(provider, label, model, allow=allow, effort=effort, entry=entry)["model"]
     except Exception:
         return model
 
@@ -482,7 +494,7 @@ def model_news_take():
     if not models_state()["news"]:
         return []
     with state_lock(ORCH_HOME / ".state.lock"):
-        state = models_state()
+        state = models_state(strict=True)
         news = [n for n in state["news"] if isinstance(n, dict) and n.get("key") and n.get("model")]
         if state["news"]:
             state["news"] = []
@@ -534,12 +546,12 @@ def model_families_view(providers=None, refresh=True, force=False, where=None):
         entry, error = refresh_model_list(provider, prof, where, force) if refresh else (
             model_list_entry(models_state(), prof.label), None)
         allow = prof.data.get("models") or None
-        fams = {f: resolve_model(provider, prof.label, f, record=False, entry=entry, allow=allow)
+        fams = {f: resolve_model(provider, prof.label, f, entry=entry, allow=allow)
                 for f in MODEL_FAMILIES[provider]}
-        rec = models_state()["resolved"]          # what the last runs recorded
+        rec = models_state()["resolved"]          # what the last runs that took the newest version recorded
         for f, info in fams.items():
             r = rec.get("%s/%s" % (prof.label, f))
-            if isinstance(r, dict) and r.get("model") == info["newest"] and r.get("was"):
+            if isinstance(r, dict) and r.get("model") == split_variant(info["model"])[0] and r.get("was"):
                 info["was"], info["changed_at"] = r["was"], r.get("changed_at")
         out[provider] = {"provider": provider, "label": prof.label, "entry": entry, "error": error, "allow": allow,
                          "families": fams, "profile": prof}

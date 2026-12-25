@@ -242,24 +242,6 @@ lchk 's["availableModels"] == ["inst-1"] and s["availableModelsMatch"] == "exact
 lchk 'same(os.path.dirname(opt("--settings")), os.path.dirname(opt("--append-system-prompt-file"))) and same(os.path.dirname(os.path.dirname(os.path.dirname(opt("--settings")))), os.path.join(os.environ["ORCH_HOME"], "lead", "launch")) and not os.path.exists(os.path.join(".lanewise", "lead"))' "settings and rules in the lead's folder in ~/.lanewise (launch/<project>/<their hash>), not in the project"
 lchk 'all(same(e[k], os.path.join(os.environ["ORCH_HOME"], "lead", "local-" + sys.platform, "tmp", os.path.basename(e["CLAUDE_CODE_TMPDIR"]))) for k in ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")) and r["tmp_there"]' "the session's temporary folder is in the lead's config folder, made for it"
 [[ ! -e "$LCFG/tmp/999999999" ]] && ok "…and the folder an ended launcher left there is emptied" || bad "the temporary folder of an ended launcher was kept"
-$PY - "$(native "$PLUGIN/adapters")" "$(native "$T/tmp-own")" <<'EOF' && ok "…and so is the launcher's own, which an earlier launcher with its pid may have left" \
-  || bad "the launcher's own temporary folder kept an earlier launcher's files"
-import importlib.machinery, importlib.util, os, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-loader = importlib.machinery.SourceFileLoader("lead_tmp_own", os.path.join(sys.argv[1], "local"))
-m = importlib.util.module_from_spec(importlib.util.spec_from_loader("lead_tmp_own", loader))
-loader.exec_module(m)
-cfg = Path(sys.argv[2])
-own = cfg / "tmp" / str(os.getpid())
-(own / "sub").mkdir(parents=True)
-(own / "sub" / "left.txt").write_text("x")
-os.environ["ORCH_LAUNCH_PID"] = str(os.getpid())
-got = m.lead_tmp(cfg, True)
-assert got == own and got.is_dir() and not list(got.iterdir()), list(got.iterdir())
-EOF
-rm -rf "$T/tmp-own"
-lchk 'not [n for n in os.listdir(os.path.dirname(os.path.dirname(opt("--settings")))) if n.startswith(".rules-")]' "…and the rules orch built for the launch beside them are gone"
 lchk 's["statusLine"]["command"].endswith("statusline") and "bin/orch" in s["statusLine"]["command"]' "settings: orch's status line"
 lchk '{k for k in e if k.startswith("ANTHROPIC_")} == {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"} and e["ANTHROPIC_AUTH_TOKEN"] == "local"' "no ANTHROPIC_* of yours: no key, token or endpoint"
 lchk 'e["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:%s" % os.environ["FAKE_LMS_PORT"] and {e[k] for k in e if k.endswith("_MODEL") and k.startswith(("ANTHROPIC_", "CLAUDE_"))} == {"inst-1"}' "every model (main, background, subagents) is the local one"
@@ -295,31 +277,18 @@ assert json.load(open(first, encoding="utf-8"))["availableModels"] == ["inst-1"]
 assert json.load(open(now, encoding="utf-8"))["availableModels"] == ["vendor/small-7b"]
 EOF
 # what a launch loaded is released only as it left it, also when the session never starts or the spec follows other output
-# (the project's launch folders hold, besides: a folder written 40 days ago, one with a file written now, the rules files
-# of an ended launcher two days ago and now, and of a running process two days ago)
-ALIVE=$$; [[ -r "/proc/$$/winpid" ]] && ALIVE="$(cat "/proc/$$/winpid")"
-$PY - "$LEAD_SETTINGS_1" "$ALIVE" <<'EOF'
+# (the project's launch folders hold, besides: a folder written 40 days ago and one with a file written now)
+$PY - "$LEAD_SETTINGS_1" <<'EOF'
 import os, sys, time
-d, alive = os.path.dirname(os.path.dirname(sys.argv[1])), sys.argv[2]
-now = time.time()
-old, day2 = now - 40 * 86400, now - 2 * 86400
-
-
-def put(path, when):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "w").write("x")
-    os.utime(path, (when, when))
-
-
-put(os.path.join(d, "old0old0old0old0", "settings.json"), old)
-put(os.path.join(d, "old0old0old0old0", "rules.md"), old)
-put(os.path.join(d, "mix0mix0mix0mix0", "settings.json"), old)
-put(os.path.join(d, "mix0mix0mix0mix0", "rules.md"), now)
-for sub in ("old0old0old0old0", "mix0mix0mix0mix0"):
-    os.utime(os.path.join(d, sub), (old, old))
-put(os.path.join(d, ".rules-999999999.md"), day2)
-put(os.path.join(d, ".rules-999999998.md"), now)
-put(os.path.join(d, ".rules-%s.md" % alive), day2)
+d = os.path.dirname(os.path.dirname(sys.argv[1]))
+old = time.time() - 40 * 86400
+for sub, name, when in (("old0old0old0old0", "settings.json", old), ("old0old0old0old0", "rules.md", old),
+                        ("mix0mix0mix0mix0", "settings.json", old), ("mix0mix0mix0mix0", "rules.md", None)):
+    os.makedirs(os.path.join(d, sub), exist_ok=True)
+    open(os.path.join(d, sub, name), "w").write("x")
+    if when:
+        os.utime(os.path.join(d, sub, name), (when, when))
+os.utime(os.path.join(d, "old0old0old0old0"), (old, old))
 EOF
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
 out=$(FAKE_LEAD_WRITE='lm-loaded={"vendor/small-7b": [["inst-1", 4096]]}' launch)
@@ -327,18 +296,14 @@ expect_rc 0 $? "a session in which the launched LM Studio instance was reloaded 
 lstate 's.get("vendor/small-7b") == [["inst-1", 4096]]' "…leaves it loaded: it is no longer as the launch left it"
 [[ "$(lsettings)" == "$LEAD_SETTINGS_1" ]] && ok "a launch on the same model and context shares the settings folder of the first" \
   || bad "the same launch got another settings folder: $(lsettings) vs $LEAD_SETTINGS_1"
-$PY - "$LEAD_SETTINGS_1" "$ALIVE" <<'EOF' && ok "a launch removes the project's launch folders written more than 30 days ago and the old rules files of ended launchers, and keeps the rest" \
+$PY - "$LEAD_SETTINGS_1" <<'EOF' && ok "a launch removes the project's launch folders written more than 30 days ago, and keeps the rest" \
   || bad "the launch folders a launch pruned"
 import os, shutil, sys
-d, alive = os.path.dirname(os.path.dirname(sys.argv[1])), sys.argv[2]
+d = os.path.dirname(os.path.dirname(sys.argv[1]))
 there = sorted(os.listdir(d))
-gone = ["old0old0old0old0", ".rules-999999999.md"]
-kept = ["mix0mix0mix0mix0", ".rules-999999998.md", ".rules-%s.md" % alive, os.path.basename(os.path.dirname(sys.argv[1]))]
-ok = not set(gone) & set(there) and set(kept) <= set(there) and os.path.isfile(sys.argv[1])
+ok = "old0old0old0old0" not in there and {"mix0mix0mix0mix0", os.path.basename(os.path.dirname(sys.argv[1]))} <= set(there) \
+    and os.path.isfile(sys.argv[1])
 shutil.rmtree(os.path.join(d, "mix0mix0mix0mix0"), ignore_errors=True)
-for n in kept[1:3]:
-    if os.path.exists(os.path.join(d, n)):
-        os.unlink(os.path.join(d, n))
 sys.exit(0 if ok else print(there) or 1)
 EOF
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
@@ -346,14 +311,16 @@ out=$(ORCH_CLAUDE_BIN="$(native "$T/no-such-dir/claude")" launch); rc=$?
 [[ $rc -ne 0 ]] && ok "a session that cannot start → an error (rc=$rc)" || bad "a launch whose claude cannot start returned 0"
 contains "$out" "orch: cannot start .*no-such-dir" "…saying what could not start"
 lstate 's.get("vendor/small-7b") == []' "…and the instance the launch loaded is unloaded"
+lreset_lead; printf '131072' > "$LD/lm-max-ctx"
+mkdir "$ORCH_HOME/.local-loaded.json"
+out=$(launch); expect_rc 75 $? "a launch whose loaded instance cannot be noted (the notes cannot be written) → exit 75"
+contains "$out" "could not be noted as this session's, so the next local run would unload it" "…saying why"
+lstate 's.get("vendor/small-7b") == []' "…with the instance unloaded again"
+not_led "…and no session"
+rmdir "$ORCH_HOME/.local-loaded.json"
 mkdir -p "$ORCH_HOME/adapters"
 { head -n 18 "$PLUGIN/adapters/local"; cat <<'EOF'
-import json, os, subprocess, sys, tempfile
-if "--launch-env" in sys.argv and os.environ.get("FAKE_CTX_LOG"):    # where orch built the rules; the shared temp
-    ctx = os.environ.get("ORCH_CONTEXT_FILE") or ""
-    json.dump({"context": ctx, "there": os.path.isfile(ctx),
-               "shared": [n for n in os.listdir(tempfile.gettempdir()) if n.startswith("orch-lead-")]},
-              open(os.environ["FAKE_CTX_LOG"], "w", encoding="utf-8"))
+import os, subprocess, sys
 r = subprocess.run([sys.executable, os.path.join(os.environ["FAKE_ADAPTERS"], "local")] + sys.argv[1:],
                    stdout=subprocess.PIPE)
 out = r.stdout.decode("utf-8")
@@ -366,17 +333,10 @@ EOF
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
 mkdir -p "$T/shared-tmp"
 out=$(TMPDIR="$T/shared-tmp" TMP="$(native "$T/shared-tmp")" TEMP="$(native "$T/shared-tmp")" \
-  FAKE_CTX_LOG="$(native "$T/ctx-rec.json")" FAKE_NOISE=$'a line before the spec\n' launch)
+  FAKE_NOISE=$'a line before the spec\n' launch)
 expect_rc 0 $? "a launch spec printed after another line still starts the session"
-$PY - "$(native "$T/ctx-rec.json")" "$(native "$ORCH_HOME/lead/launch")" <<'EOF' && ok "orch builds the launch's rules in the lead's folder, not in the shared temporary folder (no orch-lead-* there)" \
-  || { bad "where the launch's rules were built"; cat "$T/ctx-rec.json"; echo; }
-import json, os, sys
-r = json.load(open(sys.argv[1], encoding="utf-8"))
-real = lambda p: os.path.normcase(os.path.realpath(p))
-assert r["there"] and real(r["context"]).startswith(real(sys.argv[2]) + os.sep) and r["shared"] == [], r
-assert not os.path.exists(r["context"]), "the rules file was left"
-EOF
-[[ -z "$(ls -A "$T/shared-tmp")" ]] && ok "…and nothing of it is left in the shared temporary folder" || bad "the shared temporary folder holds: $(ls -A "$T/shared-tmp")"
+lchk '"LEAD-RULES-MARKER" in r["rules"]' "…with the project rules, which orch hands the adapter as text: no file of them is built"
+[[ -z "$(ls -A "$T/shared-tmp")" ]] && ok "…and a launch leaves nothing in the shared temporary folder" || bad "the shared temporary folder holds: $(ls -A "$T/shared-tmp")"
 lstate 's.get("vendor/small-7b") == []' "…and what the launch loaded is released after it"
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
 out=$(FAKE_NOISE='not a spec' FAKE_NOISE_ONLY=1 launch); rc=$?
@@ -505,6 +465,37 @@ runs = [json.loads(l) for l in text.splitlines() if '"kind": "run"' in l or '"ki
 assert "priv-run-marker" not in text and "priv-prompt-marker" not in text
 assert runs and runs[-1]["provider"] == "local" and runs[-1]["task"] == "private session", runs[-1:]
 EOF
+# one rule for every run: private (--private) or from a private session → its folder in the lead's folder, which the
+# guard keeps from other sessions; its title never from the prompt; a private session's task not in the usage log
+guarded_run() {   # guarded_run <1 from a private session|0> <orch run options…>: sets out and GRD (its run folder)
+  local from="$1"; shift
+  if [[ "$from" == 1 ]]; then out=$(pl $ORCH run local --model small --input app.txt "$@" "guarded-prompt-marker" 2>&1)
+  else out=$($ORCH run local --model small --input app.txt "$@" "guarded-prompt-marker" 2>&1); fi
+  GRD="$(rundir "$out")"
+}
+guarded_is() {    # guarded_is <kept in the lead's folder: 1|0> <the usage log's task> <name>
+  $PY - "${GRD}output.md" "$(native "$ORCH_HOME")" "$LLN" "$1" "$2" <<'EOF' && ok "$3" || { bad "$3"; echo "$out" | tail -3; }
+import json, os, sys
+out, home, proj, kept, task = sys.argv[1:]
+real = lambda p: os.path.normcase(os.path.realpath(p))
+where = os.path.join(home, "lead", "runs") if kept == "1" else os.path.join(proj, ".lanewise", "runs")
+assert os.path.isfile(out) and real(out).startswith(real(where) + os.sep), (out, where)
+runs = [json.loads(l) for l in open(os.path.join(home, "usage.jsonl"), encoding="utf-8") if '"kind": "run"' in l or '"kind":"run"' in l]
+assert runs[-1]["task"] == task, runs[-1]
+EOF
+}
+lreset_lead
+guarded_run 0 --task t;          guarded_is 0 "t" "a run that is not private, from an ordinary session: its folder in the project, its task in the usage log"
+guarded_run 0;                   guarded_is 0 "guarded-prompt-marker" "…its title, with none given, from its prompt"
+guarded_run 0 --private;         guarded_is 1 "private run" "a --private run from an ordinary session: its folder in the local lead's folder, its title never from its prompt"
+contains "$out" "Its folder is in orch's personal folder (lead/runs)" "…and orch says where it is"
+PRIV_OUT="${GRD}output.md"
+guarded_run 0 --private --task t; guarded_is 1 "t" "…with a task given, that one"
+guarded_run 1;                   guarded_is 1 "private session" "a run from a private session, without --private: in the lead's folder, a neutral task"
+guarded_run 1 --private --task t; guarded_is 1 "private session" "…and with --private"
+[[ "$(grep -c "guarded-prompt-marker" "$ORCH_HOME/usage.jsonl")" == 1 ]] && ok "…the prompt's words are in the usage log for the one run that is not private and has no task" \
+  || bad "the usage log holds a private run's prompt"
+unset -f guarded_run guarded_is
 # every local run from a private session gets the private checks, --private or not
 lreset_lead
 out=$(FAKE_LINK=on $ORCH run local --model medium --input app.txt --task t "x" 2>&1); expect_rc 0 $? "outside a private session LM Link on only warns a run that is not --private"
@@ -763,6 +754,339 @@ if [[ -L "$T/home-link" ]]; then
 else
   ok "with ORCH_HOME a link: skipped, no symbolic links here"
 fi
+# the answer of a --private run is in that folder: as private as the lead's conversations
+out=$(guard_in Read file_path "$PRIV_OUT" | $ORCH hook private-guard)
+contains "$out" '"permissionDecision": "deny"' "the guard denies another session a Read of a --private run's answer (output.md), with no private path list"
+out=$(guard_in Bash command "cat $PRIV_OUT" | $ORCH hook private-guard)
+contains "$out" '"permissionDecision": "deny"' "…and a command that reads it"
+out=$(FAKE_CODEX=ok $ORCH run codex --prompt-file "$PRIV_OUT" 2>&1); expect_rc 2 $? "…and orch run codex --prompt-file of it → refused"
+out=$(guard_in Read file_path "$PRIV_OUT" | pl $ORCH hook private-guard)
+[[ -z "$out" ]] && ok "…but not a private session" || bad "the guard denied a private session a private run's answer: $out"
+# with no list, orch run, the manual lane and orch private check keep the lead's folder private too
+$ORCH private check "$LCONV" >/dev/null; expect_rc 1 $? "orch private check: a conversation of the lead is private with no list"
+out=$($ORCH run local --model small --input "$LCONV" "x" 2>&1); expect_rc 2 $? "orch run local --input of one without --private → refused"
+contains "$out" "private input needs --private" "…and says so"
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$ORCH_HOME" "x" 2>&1); expect_rc 2 $? "orch run codex in a folder that holds the lead's → refused"
+contains "$out" "the working directory holds private paths" "…and says so"
+out=$(FAKE_CODEX=ok $ORCH run codex --prompt-file "$LCONV" 2>&1); expect_rc 2 $? "orch run codex --prompt-file of one → refused"
+mkdir -p "$T/lead-rev"
+$PY - "$(native "$PLUGIN")" "$(native "$T/lead-rev")" "$LCONV" "$LLN" <<'EOF' >"$T/lead-rev.out" 2>&1
+import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, time
+from pathlib import Path
+plugin, top, conv, proj = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+sys.dont_write_bytecode = True
+sys.stdout.reconfigure(encoding="utf-8")
+sys.path.insert(0, str(plugin / "adapters"))
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def check(name, passed):
+    print("%s\t%s" % ("PASS" if passed else "FAIL", name))
+
+
+def table(name, rows):
+    """One rule, checked by a table: rows of (case, got, expected)."""
+    wrong = ["%s: got %r, expected %r" % row for row in rows if row[1] != row[2]]
+    print("%s\t%s (%d cases)%s" % ("FAIL" if wrong else "PASS", name, len(rows), "".join(" | " + w for w in wrong)))
+
+
+m = load("orch_lead_rev", plugin / "bin/orch")
+check("a cloud executor's prompt that names a conversation of the lead is refused", m.private_prompt_text_refusal("read %s" % conv, proj))
+check("…one that names a file of the project is not", not m.private_prompt_text_refusal("read app.txt", proj))
+cwd = top / "importer"
+cwd.mkdir()
+(cwd / "CLAUDE.md").write_text("RULES\n@%s\n" % conv.replace("\\", "/"), encoding="utf-8")
+left = []
+m.build_context(cwd, [], top / "context.md", m.private_context_filter(cwd, left))
+check("an @import of one is left out of a cloud executor's instructions", left and "RULES" in (top / "context.md").read_text(encoding="utf-8"))
+os.environ["ORCH_PROJECT_DIR"] = str(m.ORCH_HOME)
+check("the manual lane is refused in a folder that holds the lead's", m.private_manual_refusal())
+os.environ["ORCH_PROJECT_DIR"] = proj
+os.environ.update(ORCH_LEAD="local", ORCH_LEAD_PRIVATE="1")
+check("…a private session itself is kept from none of it", not m.private_input_refusal([conv], proj))
+del os.environ["ORCH_LEAD"], os.environ["ORCH_LEAD_PRIVATE"]
+
+# orch writes no file of a launch: the adapter gets the project rules as text, on its stdin
+os.environ["ORCH_HOME"] = str(top / "home")             # the adapter's: a personal folder of its own
+(top / "home").mkdir()
+real_text, home = m.context_text, m.ORCH_HOME
+
+
+def broken(*args):
+    raise PermissionError(13, "no access", "CLAUDE.md")
+
+
+m.context_text, m.ORCH_HOME = broken, top / "home"
+try:
+    m.private_launch(Path(proj), "local@lead", False)
+    said = ""
+except SystemExit as ex:
+    said = str(ex)
+except OSError:
+    said = "OSError"
+m.context_text = real_text
+env, rules = m.private_launch(Path(proj), "local@lead", True)
+m.ORCH_HOME = home
+check("project rules that cannot be read are said as such", "project's rules" in said)
+check("orch hands a launch its project rules as text and writes no file of it",
+      b"LEAD-RULES-MARKER" in rules and env["ORCH_CONTEXT_FILE"] == "" and env["ORCH_LAUNCH_CHECK_ONLY"] == "1"
+      and Path(env["ORCH_LEAD_DIR"]).parent == top / "home/lead/launch" and not (top / "home/lead").exists())
+
+a = load("local_lead_rev", plugin / "adapters/local")
+S = a.S
+said = []
+a.say = said.append
+
+# settings a run does not write itself: one judge for managed settings and a lead's own
+whole = ["Bash", "Bash(*)", "Bash(:*)", " Bash(*) ", "PowerShell(**)", "Monitor", "Agent", "Task(*)", "Edit", "Read",
+         "LS", "Grep(*)", "Glob(/**)", "Write(//**)", "Edit(~/**)", "Edit(//c/**)", "Read(//c/**)", "Write(C:/**)",
+         "Edit(C:\\**)", "WebFetch(domain:*)", "WebSearch", "mcp__srv", "mcp__srv__*", "mcp__*"]
+specific = ["Bash(git status:*)", "Bash(npm test)", "Monitor(tail -f x.log:*)", "Read(src/**)", "Read(~/notes/**)",
+            "Edit(//c/src/**)", "WebFetch(domain:example.com)", "mcp__srv__tool"]
+table("an allow rule of a whole tool, MCP server, filesystem or drive root or the home folder, and no specific rule",
+      [(r, a.whole_tool_rule(r), True) for r in whole] + [(r, a.whole_tool_rule(r), False) for r in specific])
+both = (False, True)
+modes = {"permissions": {"defaultMode": "acceptEdits", "additionalDirectories": ["/path/to/x"]}}
+models = {"availableModels": ["far:cloud"], "enabledPlugins": {"x@y": True}, "extraKnownMarketplaces": {"y": {}}}
+cases = [({}, own, []) for own in both]
+cases += [(doc, own, ["unreadable"]) for own in both for doc in (a.UNREADABLE, [1], "x")]
+cases += [({"env": {"DISABLE_TELEMETRY": "1"}, "hooks": {}, "apiKeyHelper": ""}, own, []) for own in both]
+cases += [({"env": {"HTTPS_PROXY": "http://proxy.example.invalid"}, "hooks": {"Stop": []}}, own, ["env", "hooks"]) for own in both]
+cases += [(models, False, []), (models, True, ["availableModels", "enabledPlugins", "extraKnownMarketplaces"])]
+cases += [({"permissions": {"defaultMode": mode, "deny": ["Bash"]}}, own, []) for own in both for mode in a.MANAGED_MODES]
+cases += [(modes, own, ["permissions.defaultMode", "permissions.additionalDirectories"]) for own in both]
+cases += [({"permissions": "all"}, own, ["permissions"]) for own in both]
+cases += [({"permissions": {"allow": "Bash"}}, own, ["permissions.allow"]) for own in both]
+cases += [({"permissions": {"allow": ["Bash(git status:*)"]}}, False, ["permissions.allow"]),
+          ({"permissions": {"allow": ["Bash(git status:*)", "mcp__srv__tool"]}}, True, []),
+          ({"permissions": {"allow": ["Read(src/**)", "Bash", 7]}}, True, ["permissions.allow: Bash", "permissions.allow: 7"])]
+table("the keys of a settings document that could send a request away or add to what the run may do",
+      [("%r as %s" % (doc if doc is not a.UNREADABLE else "unreadable", "a lead's own" if own else "managed"),
+        a.risky_keys(doc, own), expected) for doc, own, expected in cases])
+
+# the model a process loaded: released only as it was left
+MARK = {"backend": "lmstudio", "url": "http://127.0.0.1:9", "model": "v/m", "instance": "inst-1", "context": 65536}
+
+
+def released(mark, there, fail=None):
+    """(what release() answers, what it asked the server to unload) with these instances or models loaded there;
+    `fail`: (the request that fails, the error)."""
+    asked = []
+
+    def call(base, path, body=None, timeout=10):
+        asked.append(path)
+        if fail and fail[0] == path:
+            raise fail[1]
+        return {"models": [{"key": "v/m", "loaded_instances": [{"id": i, "config": {"context_length": c}}
+                                                                for i, c in (there or {}).items()]}]}
+
+    class Ollama(object):
+        def loaded(self):
+            asked.append("loaded")
+            if fail and fail[0] == "loaded":
+                raise fail[1]
+            return there
+
+        def unload(self, what, timeout):
+            asked.append("unload " + what)
+            if fail and fail[0] == "unload":
+                raise fail[1]
+
+    real = S.call, S.backend
+    S.call, S.backend = call, lambda name, url=None: Ollama()
+    try:
+        return a.release(mark, "a test loaded"), [x for x in asked if "unload" in x]
+    finally:
+        S.call, S.backend = real
+
+
+UNLOAD = ["/api/v1/models/unload"]
+down, late, busy = S.Down("x"), S.TimedOut("x"), S.ServerError(500, "/x", "x")
+OMARK = dict(MARK, backend="ollama", instance="m:1", model="m:1")
+table("what was loaded is unloaded only if it is still as it was left; a busy server is worth another try", [
+    ("the instance with its context", released(MARK, {"inst-1": 65536}), (True, UNLOAD)),
+    ("…beside another instance", released(MARK, {"inst-1": 65536, "inst-2": 4096}), (True, UNLOAD)),
+    ("the instance with another context", released(MARK, {"inst-1": 4096}), (True, [])),
+    ("…with a context the server does not report", released(MARK, {"inst-1": None}), (True, [])),
+    ("another instance of the model", released(MARK, {"inst-2": 65536}), (True, [])),
+    ("nothing loaded", released(MARK, {}), (True, [])),
+    ("a note without a context: the id decides", released(dict(MARK, context=None), {"inst-1": 4096}), (True, UNLOAD)),
+    ("a note of 0.54.0, with no backend", released({k: v for k, v in MARK.items() if k != "backend"}, {"inst-1": 65536}), (True, UNLOAD)),
+    ("no server", released(MARK, {"inst-1": 65536}, ("/api/v1/models", down)), (True, [])),
+    ("a server that does not answer", released(MARK, {"inst-1": 65536}, ("/api/v1/models", late)), (False, [])),
+    ("an unload the server refuses", released(MARK, {"inst-1": 65536}, ("/api/v1/models/unload", busy)), (False, UNLOAD)),
+    ("an address that is not this machine's", released(dict(MARK, url="http://203.0.113.7:1234"), {"inst-1": 65536}), (True, [])),
+    ("a note that names no instance", released(dict(MARK, instance=None), {"inst-1": 65536}), (True, [])),
+    ("Ollama: the model with its context", released(OMARK, {"m:1": 65536}), (True, ["unload m:1"])),
+    ("Ollama: with another context", released(OMARK, {"m:1": 4096}), (True, [])),
+    ("Ollama: no longer loaded", released(OMARK, {}), (True, [])),
+    ("Ollama: not reported as loaded or not", released(OMARK, None), (True, [])),
+    ("Ollama: no server", released(OMARK, {"m:1": 65536}, ("loaded", down)), (True, [])),
+    ("Ollama: an unload that does not answer", released(OMARK, {"m:1": 65536}, ("unload", late)), (False, ["unload m:1"]))])
+check("…and it says which context it found instead", any("is loaded with a context of 4096 now" in x for x in said))
+
+# the notes: an entry is dropped once its instance is released, and kept while its holder runs
+notes = top / "home/.local-loaded.json"
+os.environ["ORCH_LAUNCH_PID"] = str(os.getpid())
+me = a.launcher()
+real_release = a.release
+
+
+def swept(content, free=True):
+    """(the instances a sweep released, the keys still noted) from this notes file; `free`: what release() answers."""
+    notes.write_text(content if isinstance(content, str) else json.dumps({"loaded": content}), encoding="utf-8")
+    asked = []
+    a.release = lambda mark, why: asked.append(mark.get("instance")) or free
+    try:
+        a.sweep_left_loaded()
+    finally:
+        a.release = real_release
+    return asked, sorted(a.read_notes())
+
+
+entry = lambda holder=None: {"lmstudio inst-1": dict(MARK, **({"holder": holder} if holder is not None else {}))}
+table("a sweep releases each noted instance whose holder is gone, and drops its note", [
+    ("a run's entry (no holder)", swept(entry()), (["inst-1"], [])),
+    ("a holder that runs", swept(entry(me)), ([], ["lmstudio inst-1"])),
+    ("a holder that has ended", swept(entry([999999999, "x"])), (["inst-1"], [])),
+    ("a holder's id that another process has now", swept(entry([me[0], "another start"])), (["inst-1"], [])),
+    ("a holder that is no [pid, start]", swept(entry("me")), (["inst-1"], [])),
+    ("a busy server", swept(entry(), free=False), (["inst-1"], ["lmstudio inst-1"])),
+    ("two entries, one held", swept(dict(entry(me), **{"lmstudio inst-2": dict(MARK, instance="inst-2")})), (["inst-2"], ["lmstudio inst-1"])),
+    ("a note of 0.54.0 (one instance)", swept(json.dumps({"url": MARK["url"], "model": "v/m", "instance": "inst-9", "context": 4096, "pid": 1})), (["inst-9"], [])),
+    ("a file that is no notes file", swept("{half"), ([], []))])
+check("…with nothing left to note, the file is gone", swept(entry())[1] == [] and not notes.exists())
+notes.write_text("{half", encoding="utf-8")
+check("a file that is no notes file is replaced by the next note",
+      a.remember_loaded(MARK["url"], "v/m", "inst-1", 65536, me) and a.read_notes()["lmstudio inst-1"]["holder"] == me)
+notes.unlink()
+notes.mkdir()
+a.sweep_left_loaded()
+check("notes that cannot be read are kept, and an instance that cannot be noted is told to its caller",
+      a.remember_loaded(MARK["url"], "v/m", "inst-1", 65536) is False and notes.is_dir())
+notes.rmdir()
+
+# after a session: the release is an unload like any other, under the run lock
+HOLD = ("import pathlib, sys; sys.path.insert(0, sys.argv[1]); import _local_servers as S\n"
+        "with S.RunLock(pathlib.Path(sys.argv[2])):\n    print('held', flush=True); sys.stdin.read()\n")
+
+
+def after_session(mark, free=True, beside=False):
+    """(--launch-release's exit code, what it released, the keys still noted) for a launch that loaded `mark`;
+    `beside`: another local run holds the run lock."""
+    a.write_notes(dict(entry(me), **{"lmstudio other": dict(MARK, instance="other")}))
+    os.environ["ORCH_LAUNCH_RELEASE"] = mark if isinstance(mark, str) else json.dumps(mark)
+    asked = []
+    a.release = lambda mark, why: asked.append(mark.get("instance") or mark.get("model")) or free
+    other = None
+    if beside:
+        other = subprocess.Popen([sys.executable, "-c", HOLD, str(plugin / "adapters"), str(top / "home/.local-run.lock")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        other.stdout.readline()
+    try:
+        return a.launch_release(), asked, sorted(a.read_notes())
+    finally:
+        a.release = real_release
+        if other:
+            other.stdin.close()
+            other.wait()
+
+
+BOTH, OTHER = ["lmstudio inst-1", "lmstudio other"], ["lmstudio other"]
+OLLAMA = {k: v for k, v in OMARK.items() if k != "instance"}
+table("a launch's release unloads under the run lock, drops only its own note, and says when the model may stay", [
+    ("an LM Studio instance", after_session(MARK), (0, ["inst-1"], OTHER)),
+    ("…on a busy server", after_session(MARK, free=False), (75, ["inst-1"], BOTH)),
+    ("…beside another local run", after_session(MARK, beside=True), (75, [], BOTH)),
+    ("an Ollama model", after_session(OLLAMA), (0, ["m:1"], BOTH)),
+    ("…beside another local run", after_session(OLLAMA, beside=True), (75, [], BOTH)),
+    ("no note of a launch", after_session("{}"), (1, [], BOTH)),
+    ("…nor JSON", after_session("x"), (1, [], BOTH))])
+check("…naming who unloads what stays: the next local run, or Ollama's own idle time",
+      any("another local run is in progress: the next local run" in x and "unloads inst-1" in x for x in said)
+      and any("m:1 is left to Ollama's own idle time" in x for x in said))
+notes.unlink()
+
+
+# what a launch writes and cleans: its own folders only, never through a link
+def link(target, at):
+    at.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(at), str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        os.symlink(str(target), str(at))
+
+
+def aged(path, text="x"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    old = time.time() - 40 * 86400
+    for p in (path, path.parent):
+        os.utime(str(p), (old, old))
+
+
+kept = top / "elsewhere"
+aged(kept / "docs/a.txt")
+safe = lambda: (kept / "docs/a.txt").is_file() and sorted(os.listdir(str(kept))) == ["docs"]
+config, launches = top / "home/lead/local-x", top / "home/lead/launch/p"
+tmp, own = config / "tmp", config / "tmp/999999999"
+write = lambda: a.lead_write(config, own, launches / "0000000000000000", b"{}", b"rules")
+rows = []
+link(kept, tmp)
+write()
+rows.append(("a link in the place of the tmp folder", (safe(), a.real_dir(tmp), a.real_dir(own)), (True, True, True)))
+link(kept, tmp / "999999998")
+link(kept, tmp / "not-a-pid")
+aged(own / "sub/left.txt")
+aged(tmp / str(os.getpid()) / "theirs.txt")
+aged(tmp / "junk/x.txt")
+write()
+rows.append(("links inside it, a folder that is no launcher's, an ended launcher's, a running one's, its own",
+             (safe(), sorted(os.listdir(str(tmp))), os.listdir(str(own))), (True, sorted(["999999999", str(os.getpid())]), [])))
+os.rmdir(str(own))
+link(kept, own)
+write()
+rows.append(("a link in the place of its own folder", (safe(), a.real_dir(own)), (True, True)))
+real_remove = a.remove
+a.remove = lambda path: None
+shutil.rmtree(str(tmp))
+link(kept, tmp)
+try:
+    write()
+    refused = False
+except S.Unavailable:
+    refused = True
+a.remove = real_remove
+rows.append(("a link that cannot be removed", (safe(), refused), (True, True)))
+write()
+aged(launches / "old0old0old0old0/settings.json")
+aged(launches / "mix0mix0mix0mix0/settings.json")
+(launches / "mix0mix0mix0mix0/rules.md").write_text("x")
+link(kept / "docs", launches / "link0link0link00")
+write()
+rows.append(("the project's launch folders: one written 40 days ago, one with a file of today, a link, its own",
+             (safe(), sorted(os.listdir(str(launches)))), (True, ["0000000000000000", "link0link0link00", "mix0mix0mix0mix0"])))
+link(kept, top / "home/lead/launch/q")
+a.prune_launches(top / "home/lead/launch/q/0000000000000000")
+rows.append(("a link in the place of a project's launch folder", safe(), True))
+rows.append(("the files of a launch", (sorted(os.listdir(str(launches / "0000000000000000"))),
+                                       json.loads((config / ".claude.json").read_text(encoding="utf-8"))),
+             (["rules.md", "settings.json"], {"hasCompletedOnboarding": True})))
+table("a launch writes and cleans its own folders only, and removes a link, never what it leads to", rows)
+print("END")
+EOF
+ended=0
+while IFS= read -r line; do
+  case "$line" in PASS$'\t'*) ok "${line#PASS$'\t'}" ;; END) ended=1 ;; *) bad "${line#FAIL$'\t'}" ;; esac
+done < "$T/lead-rev.out"
+[[ $ended -eq 1 ]] || bad "the in-process checks did not run to their end"
+rm -rf "$T/lead-rev" "$T/lead-rev.out"; unset ended line
 mv "$T/private_paths.lead.bak" "$ORCH_HOME/private_paths.json" 2>/dev/null
 unset -f guard_in
 
@@ -776,4 +1100,4 @@ $ORCH profile rm local lead --force >/dev/null
 export ORCH_CLAUDE_BIN="$LL_CLAUDE"
 unset -f launch lreset_lead not_led lchk pl
 unset ORCH_OLLAMA_BIN ORCH_LMS_BIN OLLAMA_HOST ORCH_TESTING ORCH_LOCAL_FREE_GB FAKE_LOCAL_DIR FAKE_LMS_PORT \
-  FAKE_PY FAKE_LEAD_LOG FAKE_ADAPTERS FAKE_TERM_LOG LL_CLAUDE LL LLN ORCH_TEST_MANAGED_SETTINGS_DIRS
+  FAKE_PY FAKE_LEAD_LOG FAKE_ADAPTERS PRIV_OUT GRD FAKE_TERM_LOG LL_CLAUDE LL LLN ORCH_TEST_MANAGED_SETTINGS_DIRS

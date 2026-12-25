@@ -185,12 +185,13 @@ reports one, record it, with the announcement's own time zone, and show them the
   (`codex` too; a promotion covers all of a subscription's models). `orch promo` lists what is recorded, `orch promo
   remove claude --index N` drops a window. Keep an ended window for a week: the pace still looks back on its days.
 - `orch promo reset claude --by 2026-12-24T23:59-08:00` for each free reset; `--used [--at WHEN]` marks it used,
-  `--remove` drops it. `--plan "2026-12-25 09:30"` records when the operator means to use it (`--unplan` clears it,
-  `--used` too): until then the forecast treats that moment as the week's end (the projection, what would expire, the
+  `--remove` drops it. `--plan "2026-12-25 09:30"` (Claude only) records when the operator means to use it (`--unplan`
+  clears it, `--used` too): until then the forecast treats that moment as the week's end (the projection, what would expire, the
   plan credits' forecast, the reminders, and the week reserve, which shrinks toward it), the block adds `week end  the
   week ends at the planned reset Fri 09:30`, the status line `↺ free reset planned Fri 09:30`. Once the moment has
-  passed, a measurement from before it no longer says where the week stands: until one after it arrives, the forecast
-  assumes the reset was used then and counts the week from 0% at that time at the usual pace (`week  0% from Fri 09:30
+  passed, or the reset is marked used (`--used [--at WHEN]`), a measurement from before that no longer says where the
+  week stands: until one after it arrives, the forecast assumes the reset was used then and counts the week from 0%
+  at that time at the usual pace (`week  0% from Fri 09:30
   (assumed), …`, a row `week reset  assumed, not measured: …`, `↺ reset assumed Fri 09:30` on the status line).
 
 **The factor in the forecast.** A rise measured while usage counted half is twice the work, and the time ahead counts
@@ -296,9 +297,11 @@ types in the Console's figure, and the block then reads `left   $91.02 of $100 �
 above`): each `orch run` lists itself in `~/.lanewise/runs_live.json`, priced from its `usage_live.json`, from every
 session; a dead one counts until the sweep logs it. "Every session" means every session of this `~/.lanewise`: Windows
 and WSL keep separate homes and see only their own runs, and a Codex run reports its cost only through its rollout
-(counted $0 while it runs). With a Console figure, a run already going when it was read counts only the share of its
-cost after that time (its cost spread evenly over its time; a run logged by an older orch counts whole, so less is
-left, never more). Under a project's own spend limit (`orch spend limit <scope> N --project`) the credits' estimate
+(counted $0 while it runs). Every dollar counts once: a run is in that list until its ledger line is written, and one
+found in both is the ledger's. With a Console figure, a run already going when it was read counts only what it has
+spent since: what it had spent by then is kept with the figure (exact for a figure typed in as it is read; for one
+dated back with `--at`, estimated once, the run's cost spread evenly over its time). A figure stored by an older orch
+holds no such amounts and counts those runs whole, so less is left, never more. Under a project's own spend limit (`orch spend limit <scope> N --project`) the credits' estimate
 and the reserve see only that project's runs, while the credits are one balance for the key: keep plan credits on the
 shared counter. The states:
 
@@ -306,13 +309,18 @@ shared counter. The states:
   expire: spend them now, Claude work first (`orch run claude-sdk`, the slots `claude-sdk/*`), ahead of subscriptions
   and other keys — unless the Claude week would expire too and is the bigger loss (The week that would expire). The
   `why` row says `no TIGHT Claude expected before Dec 27`. The week's forecast carries its own pace over the weeks
-  after its reset (a planned free reset included). A `TIGHT` stretch expected before they expire keeps only what it
-  can use: its hours (to its week's end or the credits' end) × the burn of a Claude task (kept within the last day;
-  else the credits' own pace per hour); what is left above that and the reserve is `SURPLUS` now (`pace   $4.00/day:
-  ≈$48.00 would expire beyond what a TIGHT Claude can use`, `why   the TIGHT Claude expected from Thu 03:00 (≈5 h of
-  it before Dec 27) can use ≈$10.00 of them; the rest has no use`). The week's measurement holds until that week's
-  reset, however old: the used share only grows within a week, so it is a lower bound and the forecast starts from it
-  now; the verdict does not change while Claude is idle (the 5-hour window keeps its own 20-minute staleness). Without
+  after its reset (a planned free reset included, in whichever week it lies), by the rule the Claude block itself goes
+  by (TIGHT and the weekly reserve, above): if the pace holds, the block of any later moment says `TIGHT` exactly in
+  the hours the forecast expects. So a week that would run out is expected `TIGHT` from its 24th hour, not from the
+  hour it runs out. `TIGHT` hours expected before the credits expire keep only what they can use: the hours × the burn
+  of a Claude task (kept within the last day; else the credits' own pace per hour), less what the credits' own pace
+  draws in those hours anyway; what would still be left over, when it is $1 or more above the reserve, is `SURPLUS`
+  now (`pace   $4.00/day: ≈$11.33 would expire beyond what a TIGHT Claude can use`, `why   the TIGHT Claude expected
+  from Thu 03:00 (≈20 h of it before Dec 27) can use ≈$40.00 of them; the rest has no use`). The week's measurement
+  holds until that week's reset, however old: the used share only grows within a week, so it is a lower bound and the
+  forecast starts from it now; the verdict does not change while Claude is idle (the 5-hour window keeps its own
+  20-minute staleness). With an old measurement the two can differ until the next one: the Claude block shows the
+  verdict as measured, the forecast counts from that share now. Without
   a week forecast (no status line, a measurement of a week that has reset since, a short history, Claude on a key), or
   without a burn to price the stretch, only the period's last 7 days are `SURPLUS`.
 - `TIGHT` — at this pace they come down to the reserve before the period ends: use them only while Claude is `TIGHT`.
@@ -334,10 +342,15 @@ run that cannot write its entry does not start. The check fails closed: a `runs_
 start (exit 75, with the reason), a corrupt one (not UTF-8 included) is moved aside (`runs_live.json.corrupt`) and that
 start is refused naming it, and a run in progress whose `meta.json` cannot be read (or whose entry names no folder) counts
 at its likely cost; the status line and the hooks stay silent about it. `--force` bypasses none of this: it is money.
-Credits at their reserve, used up or blocked count as exhausted for the profile's `fallback`, which then takes over (a
-refusal names it only then; a run that merely does not fit is no reason to move). A run in progress stops (exit 75
-`SPEND_LIMIT`) when the runs on the key from every session, its own cost included, reach the reserve, or (exit 75
-`RUN_CAP`) at its own `--max-usd`. A run whose `orch` was killed while its executor ran on (POSIX: the executor has a
+Credits with no money for a run count as exhausted for the profile's `fallback`, which then takes over: at their
+reserve or used up by orch's count, or as the provider says (its refusal blocks them until the period ends), and when
+blocked by hand (`orch quota set`). A block that passes by itself before the period ends (a rate limit, a model at
+capacity) moves nothing: the runs are refused until it passes. A refusal names the fallback only for credits with no
+money; a run that merely does not fit is no reason to move. A run in progress stops (exit 75 `SPEND_LIMIT`) when the
+runs on the key from every session, its own cost included, reach the reserve, or (exit 75 `RUN_CAP`) at its own
+`--max-usd`; with several reached at once it names the widest: the reserve, then the spend limit, then its cap. The
+check is made every 15 seconds on what the runs have reported by then; one that cannot be made (a file being replaced)
+is skipped, and the next one checks again. A run whose `orch` was killed while its executor ran on (POSIX: the executor has a
 process group of its own) counts as running while that recorded process does, and the sweep, or a reserve stop of
 another run (after its own), stops those process groups together: SIGTERM to each, one wait of at most 3 seconds in all,
 then SIGKILL to each group, members that ignore SIGTERM included (the adapter's own stop grace is for `orch`'s stop of

@@ -413,7 +413,7 @@ def api_keys_block(where):
     figure for the account with its age, the last failed fetch or that there is no balance API, a session budget, a
     fallback. A Claude plan's API credits have their own block (credits_blocks). Never fails: None."""
     try:
-        active = active_profiles(where)
+        active = [(prof, scope) for prof, scope in active_profiles(where) if scope]
         notes = {prof.label: "fallback for %s (%s)" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
                                                        fallback_cause_words(prof.fallback_cause))
                  for prof, _ in active if prof.fallback_from}
@@ -728,11 +728,14 @@ def parse_balance_at(text):
 
 @locked("home")
 def balance_store_manual(scope, amount, at):
-    """Keep a figure the user read off a provider's Console: the same lock and re-read as balance_store."""
+    """Keep a figure the user read off a provider's Console: the same lock and re-read as balance_store. With it,
+    `held`: what the figure already holds of the runs going when it was read (figure_held), so that each of them
+    counts only what it spends after it."""
     cache = read_json(BALANCE_FILE, {}, recover_corrupt=True)
     if not isinstance(cache, dict):
         cache = {}
-    cache[scope] = {"amount": amount, "currency": "USD", "at": iso_precise(at), "source": "manual"}
+    cache[scope] = {"amount": amount, "currency": "USD", "at": iso_precise(at), "source": "manual",
+                    "held": figure_held(scope, at)}
     write_json(BALANCE_FILE, cache)
 
 

@@ -51,22 +51,14 @@ def codex_live_usage(run_dir, where=None, prof=None):
     return usage if found else None
 
 
-def spend_high_scopes(where, scopes=None):
-    """[(scope, spent, limit, ratio)] of the API-billed scopes of a directory at ≥ 80% of their limit."""
-    config = load_spend_limits()[0]
-    records, _ = spend_cache_update()
-    out = []
-    for scope in (api_scopes(where) if scopes is None else scopes):
-        eff = resolve_spend(config, scope, where)
-        limit = _limit_number(eff)
-        if limit is None or limit <= 0:
-            continue
-        spent = current_spend(scope, where, records)
-        ratio = spent / limit
-        if ratio >= SPEND_WARN_PCT / 100.0:
-            out.append((scope, spent, limit, ratio))
-    out.sort(key=lambda x: -x[3])
-    return out
+def spend_high_share(scope, where, records):
+    """The share of its spend limit (0.85) a scope has used, by orch's own counter as the run checks and the 💡 event
+    count it (scope_spent: runs in progress included), once it is at the warning level (SPEND_WARN_PCT); else None."""
+    limit = _limit_number(resolve_spend(load_spend_limits()[0], scope, where))
+    if limit is None or limit <= 0:
+        return None
+    share = scope_spent(scope, where, records) / limit
+    return share if share >= SPEND_WARN_PCT / 100.0 else None
 
 
 def limit_text(limit):
@@ -77,7 +69,7 @@ def limit_text(limit):
 def shown_api_scopes(where, cache=None, records=None):
     """([(profile, scope, spent, limit or None, account figure or '')], balance cache) of the API-billed scopes a
     directory shows in the status line and in `orch status`, in provider order; `spent` counts the runs in progress
-    of every session (live_spend). The built-in profile of a provider (DeepSeek's) is shown once it has a key, some
+    of every session (scope_spent). The built-in profile of a provider (DeepSeek's) is shown once it has a key, some
     spend or a cached balance: a provider nobody uses stays silent. Reads files only: no network."""
     active = active_profiles(where)
     if not any(sc for _, sc in active):
@@ -91,7 +83,7 @@ def shown_api_scopes(where, cache=None, records=None):
     for prof, scope in active:
         if not scope:
             continue
-        spent = current_spend(scope, where, records) + live_spend(scope, where, config=config)[0]
+        spent = scope_spent(scope, where, records, config=config)
         if not prof.explicit and scope not in account and spent <= 0:
             var = (BALANCE_PROVIDERS.get(prof.provider) or {}).get("key")
             secrets = load_secrets() if secrets is None else secrets
@@ -153,59 +145,63 @@ def _blocked_now(scope):
     return False
 
 
-def credits_forecast(scope, where, records=None, spent=None, past=True, exclude=None, own=0.0, own_started=None,
-                     strict=False):
+def credits_forecast(scope, where, records=None, spent=None, past=True, own=None, strict=False):
     """The period of a plan-credit scope at the current pace: {limit, spent, left, end, pace (USD a day, counted from the
     first use in the period, not from its start), expire (USD left over at the end), reserve, live, runs, running,
-    state, cause, tight_at, blocked, console, ask}. What the runs in progress of every session have spent so far counts
-    as spent (live_spend: `live` USD, `runs` of them, `running` alive). State and cause:
+    progress, state, cause, gone, tight_at, blocked, console, ask}. What the runs in progress of every session have
+    spent so far counts as spent (scope_runs, each run once: `live` USD, `runs` of them, `running` alive, `progress`
+    the runs themselves). State and cause:
       used — blocked (the provider refuses) · exhausted (nothing left) · reserve (only the reserve is left: no run
-             starts, running ones stop);
+             starts, running ones stop); `gone` is the money's own part of it, exhausted or reserve, whatever blocks;
       tight — at this pace they come down to the reserve before the period ends;
       surplus — past (the Claude week is not expected TIGHT before they expire, so after its reset they have no use
-             left) · beyond (TIGHT Claude stretches are expected before they expire, but they can use only `need` USD
-             of them: what is left above that and the reserve has no use) · week (without a Claude forecast, or
-             without a burn to price the stretches: some would expire within the period's last week);
+             left) · beyond (TIGHT Claude stretches are expected before they expire, and can use `need` USD: in their
+             hours the credits go at the burn of a Claude task instead of their own pace, and what would still be left
+             over has no use) · week (without a Claude forecast, or without a burn to price the stretches: some would
+             expire within the period's last week);
       keep — tight_at (a TIGHT Claude week is expected then, and could use what is left) · None.
     A surplus needs $1 beyond the reserve left over; `expire` is then what would be left unused. `tight_h`: the hours
     of TIGHT Claude expected before the end, `need`: what they could use (credits_tight_use). `ask`: why a fresh
     Console figure is wanted, or None.
+    With a Console figure of this period, what is left is that figure less what orch's runs spent after it: each run
+    recorded since, and each in progress, less what the figure already held of it (figure_held, kept with the figure).
     `spent`, when the caller has it, is the ledger's spend of the scope (runs in progress are added here); the records
     are still read, from the cache, for the first use. `past=False` skips the Claude forecast (a check during a run
-    needs only what is left). `exclude` and `own`: a run checking itself passes its id and its own cost so far, which
-    then counts whatever runs_live.json says of it (its entry is best effort); `own_started`, its start: against a
-    Console figure read while it ran, only the share of its cost after that counts, as for the other runs. `strict`:
-    for a check that decides a start, the runs in progress are read failing closed (live_runs: LiveRunsError)."""
+    needs only what is left). `own`: (run id, cost so far) of a run checking itself (scope_runs). `strict`: for a check
+    that decides a start, the runs in progress are read failing closed (LiveRunsError); one whose spend cannot be read
+    is in `progress` as 'unknown', with no cost (the start counts it at its likely cost: live_pending)."""
     config = load_spend_limits()[0]
-    credits, day = scope_credits(scope)
+    credits = scope_credits(scope)[0]
     limit = _limit_number(resolve_spend(config, scope, where))
     limit = credits if limit is None else min(limit, credits)
     t = now()
     counter = counter_start(config, scope, where)
     start = counter or t
-    if day and resolve_reset(config, scope, where) != "month":    # a month override counts by calendar month
-        period = cycle_start(day)
-        end = next_cycle_start(day)
-    else:
-        period = m = month_start(t)
-        end = dt.datetime(m.year + (m.month == 12), m.month % 12 + 1, 1).astimezone()
-    if records is None:                                 # the cache as it is: the status line takes no lock wait here
-        records, _ = spend_cache_update()
+    period, end = credits_period(scope, where, config)
+    reserve = credits_reserve(scope)
+    # every run once: the ledger's records, the runs in progress it does not have yet, the caller's own cost
+    records, progress, mine = scope_runs(scope, where, records, own, strict, config)
     if spent is None:
-        spent = current_spend(scope, where, records)
-    live, runs, running = live_spend(scope, where, exclude=exclude, config=config, strict=strict)
-    live += own
+        spent = _spend_from(config, scope, where, records, counter)
+    live = sum(r[4] for r in progress) + mine
     spent += live
-    console = manual_balance(balance_cache().get(scope))
-    left = None
+    figure = balance_cache().get(scope)
+    console = manual_balance(figure)
     if console and period <= console[1] <= t:           # the Console's figure of this period, less orch's runs since
-        # a run already going when the figure was read had spent part of its cost in it: only its share after counts
-        live_after = live_spend(scope, where, exclude=exclude, config=config, since=console[1], strict=strict)[0] + \
-            own * share_after(own_started, t, console[1])
-        left = min(max(console[0] - spend_since(scope, where, console[1], records) - live_after, 0.0), limit)
+        held = figure.get("held") if isinstance(figure.get("held"), dict) else {}
+
+        def since(rid, cost):       # a run already going when the figure was read: less what the figure held of it
+            had = held.get(rid)
+            return max(cost - (had if isinstance(had, (int, float)) and not isinstance(had, bool) else 0.0), 0.0)
+
+        after = sum(since(r.get("id"), float(r.get("cost") or 0))
+                    for r, _ in _scope_records(config, scope, where, records, console[1]))
+        after += sum(since(r[0], r[4]) for r in progress) + (since(own[0], mine) if mine else 0.0)
+        left = min(max(console[0] - after, 0.0), limit)
         spent = max(credits - left, 0.0)
     else:
         console = None                                  # an entry of an earlier period says nothing about this one
+        left = max(limit - spent, 0.0)
     # the pace counts from the first use in the period: credits are often first used mid-period and in bursts. That is
     # the earlier of the first spend record at or after the period's start and the Console figure's time (what was
     # spent before it is known, when is not); with neither, the period's start
@@ -218,19 +214,13 @@ def credits_forecast(scope, where, records=None, spent=None, past=True, exclude=
     elapsed = max((t - first).total_seconds() / 86400.0, 1.0)     # a day at least: one burst has no pace of its own yet
     remaining = max((end - t).total_seconds() / 86400.0, 0.0)
     pace = spent / elapsed
-    if left is None:
-        left = max(limit - spent, 0.0)
     expire = max(left - pace * remaining, 0.0)
-    reserve = credits_reserve(scope)
     blocked = _blocked_now(scope)
+    gone = "exhausted" if left <= 0 else "reserve" if left <= reserve else None
     tight_at, cause, tight_h, need = None, None, None, None
-    if blocked:
-        state, cause = "used", "blocked"
-    elif left <= 0:
-        state, cause = "used", "exhausted"
-    elif left <= reserve:
-        state, cause = "used", "reserve"
-    elif pace * remaining >= left - reserve:
+    if blocked or gone:
+        state, cause = "used", "blocked" if blocked else gone
+    elif expire <= reserve:
         state = "tight"
     else:
         state = "keep"
@@ -243,18 +233,22 @@ def credits_forecast(scope, where, records=None, spent=None, past=True, exclude=
                 need = tight_h * use if use else None
             if known and not stretches:
                 state, cause = "surplus", "past"
-            elif need is not None and min(expire, left - need) - reserve >= 1:
-                # the TIGHT stretches can use `need` of them; what is left above it and the reserve would expire
-                state, cause, expire = "surplus", "beyond", min(expire, left - need)
             elif need is not None:
-                cause = "tight_at"
+                # in the TIGHT hours the credits go at a task's burn instead of their own pace, where that is more
+                spare = expire - max(need - pace * tight_h / 24.0, 0.0)
+                if spare - reserve >= 1:
+                    state, cause, expire = "surplus", "beyond", spare
+                else:
+                    cause = "tight_at"
             elif remaining <= CREDITS_SURPLUS_DAYS:
                 state, cause = "surplus", "week"
             elif known:
                 cause = "tight_at"
     f = {"limit": limit, "spent": spent, "left": left, "end": end, "pace": pace, "expire": expire, "state": state,
-         "cause": cause, "tight_at": tight_at, "tight_h": tight_h, "need": need, "reserve": reserve, "live": live,
-         "runs": runs, "running": running, "blocked": blocked, "console": console}
+         "cause": cause, "gone": gone, "tight_at": tight_at, "tight_h": tight_h, "need": need, "reserve": reserve,
+         "live": live, "runs": sum(r[2] != "unknown" for r in progress),
+         "running": sum(r[2] == "running" for r in progress),
+         "progress": progress, "blocked": blocked, "console": console}
     f["ask"] = credits_ask(f, t)
     return f
 
@@ -395,7 +389,7 @@ def credits_blocks(where):
             status_row(block, "pace", pace + ": runs out before then", phone=pace + " → run out before then")
             status_advice(block, "only while Claude is TIGHT")
         elif f["state"] == "surplus":
-            # beyond: what is left once the TIGHT stretches have their share, not what the pace leaves over
+            # beyond: what would be left over once the TIGHT stretches have had their share too
             expire = "≈$%.2f would expire%s" % (cents_down(f["expire"]), " beyond what a TIGHT Claude can use"
                                                  if cause == "beyond" else "")
             status_row(block, "pace", "%s: %s" % (pace, expire), phone="%s → %s" % (pace, expire))
@@ -421,11 +415,10 @@ def credits_blocks(where):
                 status_advice(block, "keep them for a TIGHT Claude week%s" % (
                     " (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d") if surplus_from > now() else ""),
                     phone="keep for a TIGHT Claude week")
-        if f["state"] != "used" and f["limit"] > 0 and f["left"] <= f["limit"] * (1 - SPEND_WARN_PCT / 100.0):
-            # the spend limit's 80% warning, as the API keys block gives it for a key; the verdict stays the forecast's
-            share = 100.0 * (f["limit"] - f["left"]) / f["limit"]
-            status_advice(block, "%s is at %.0f%% of its limit: orch spend" % (scope_name(scope), share),
-                          phone="%.0f%% of the limit spent" % share)
+        high = spend_high_share(scope, where, records) if f["state"] != "used" else None
+        if high:    # the spend limit's 80% warning, as the API keys block gives it; the verdict stays the forecast's
+            status_advice(block, "%s is at %.0f%% of its limit: orch spend" % (scope_name(scope), high * 100),
+                          phone="%.0f%% of the limit spent" % (high * 100))
         if f.get("ask"):
             status_advice(block, "read the Console's figure and type it in: orch balance %s --set AMOUNT" % scope,
                           note=f["ask"], phone="Console figure? orch balance … --set")
@@ -439,7 +432,7 @@ def credits_blocks(where):
 def credits_detail_rows(block, scope, where, f, records):
     """The spend against the period's credits (as the status line shows it), the reserve and a session budget, if the
     profile has one."""
-    spent = credits_shown_spent(f, current_spend(scope, where, records) + (f.get("live") or 0.0))
+    spent = credits_shown_spent(f, f["spent"])
     status_row(block, "spent", "$%.2f of %s (%s)%s" % (
         spent, limit_text(f["limit"]), counter_cover(load_spend_limits()[0], scope, where),
         ", from the Console's figure" if f.get("console") else ""), detail=True, phone=False)
@@ -476,7 +469,8 @@ def credits_plain_block(scope, where, records, error):
     spent = current_spend(scope, where, records) if records is not None else current_spend(scope, where)
     status_row(block, "spent", "$%.2f of %s (%s)" % (spent, limit_text(limit), counter_cover(config, scope, where)),
                phone="$%.2f of %s spent" % (spent, limit_text(limit)))
-    status_row(block, "forecast", "unavailable (%s)" % (str(error) or type(error).__name__), phone=False)
+    status_row(block, "forecast", "unavailable (%s)" % (str(error) or type(error).__name__),
+               phone="forecast unavailable")
     quietly(credits_fallback_rows, block, scope, where)
     return block
 
@@ -534,40 +528,36 @@ def run_likely(scope, model, cap, reserve):
             "no recent run%s to go by: %d× the reserve" % (" on %s" % model if model else "", RUN_UNKNOWN_RESERVES))
 
 
-def live_pending(scope, where, reserve, exclude=None, strict=False):
-    """(USD, runs) the runs in progress on `scope` (every session) likely still spend: for each running one, what it
-    likely costs (its cap, else run_likely) less what it has spent so far, never below 0. `strict` (a start's check,
-    live_runs): a run whose meta.json cannot be read counts at its whole likely cost."""
+def live_pending(scope, progress, reserve):
+    """(USD, runs) the runs in progress on `scope` (credits_forecast's `progress`) likely still spend: for each one
+    running, or unknown (a start's check: its meta.json cannot be read), what it likely costs (run_likely: its cap,
+    else its model's average) less what it has spent so far, never below 0."""
     memo, total, n = {}, 0.0, 0
-    for _, entry, state, _, cost in live_scope_runs(scope, where, exclude=exclude, strict=strict):
-        if state not in ("running", "unknown"):
-            continue
-        cap = entry.get("cap")
-        if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0:
-            likely = float(cap)
-        else:
-            model = entry.get("model") or None
-            if model not in memo:
-                memo[model] = run_likely(scope, model, None, reserve)[0]
-            likely = memo[model]
-        total += max(likely - cost, 0.0)
-        n += 1
+    for _, entry, state, _, cost in progress:
+        if state in ("running", "unknown"):
+            cap = entry.get("cap")
+            cap = float(cap) if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0 else None
+            key = (entry.get("model") or None, cap)
+            if key not in memo:
+                memo[key] = run_likely(scope, key[0], cap, reserve)[0]
+            total += max(memo[key] - cost, 0.0)
+            n += 1
     return total, n
 
 
-def credits_start(scope, where, likely=None, exclude=None):
+def credits_start(scope, where, likely=None):
     """The refusal of a new run on plan credits, or None: they are used (exhausted, blocked or down to the reserve:
     exit 75, as for an exhausted balance), or the run's likely cost ((USD, basis): run_likely) does not fit above the
-    reserve beside what the runs in progress of every session likely still spend (live_pending). `exclude`: the run's
-    own id once it is listed in runs_live.json. The runs in progress are read failing closed: runs_live.json that
-    cannot be read, or is corrupt (moved aside then), refuses the start. Only a refusal for credits that are used names
-    the profile's fallback: resolution moves to it then (_profile_exhaustion), not for a run that does not fit."""
+    reserve beside what the runs in progress of every session likely still spend (live_pending). The runs in progress
+    are read failing closed: runs_live.json that cannot be read, or is corrupt (moved aside then), refuses the start.
+    Only a refusal for credits with no money left for a run (`gone`) names the profile's fallback: resolution moves
+    to it then (_profile_exhaustion), not for a run that does not fit, nor for every block."""
     try:
-        f = credits_forecast(scope, where, past=False, exclude=exclude, strict=True)
-        pending, n = live_pending(scope, where, f["reserve"], exclude, strict=True)
+        f = credits_forecast(scope, where, past=False, strict=True)
     except LiveRunsError as ex:
         return ("CREDITS_RESERVE %s — %s: the runs in progress cannot be counted, so no run starts on the plan credits. "
                 "Retry; if it stays so, fix or remove that file." % (scope_name(scope), ex))
+    pending, n = live_pending(scope, f["progress"], f["reserve"])
     running = " (%s)" % credits_runs_text(f).replace(", counted above", "") if f.get("runs") else ""
     left = "≈$%.2f of %s left by orch's estimate%s" % (cents_down(f["left"]), limit_text(f["limit"]), running)
     way = "until %s, or after a fresh Console figure (orch balance %s --set AMOUNT)" % (
@@ -577,7 +567,7 @@ def credits_start(scope, where, likely=None, exclude=None):
             why = "blocked by the provider (orch quota show)"
         else:
             why = "%s, the reserve is %s: no run starts on them %s" % (left, limit_text(f["reserve"]), way)
-        return "CREDITS_RESERVE %s — %s.%s" % (scope_name(scope), why, scope_fallback_note(scope))
+        return "CREDITS_RESERVE %s — %s.%s" % (scope_name(scope), why, scope_fallback_note(scope) if f["gone"] else "")
     if likely and f["left"] - pending - likely[0] < f["reserve"]:
         others = ("; the %d run%s in progress likely spend%s ≈$%.2f more" % (n, "" if n == 1 else "s",
                                                                           "s" if n == 1 else "", pending)) if n else ""
@@ -593,31 +583,32 @@ RUN_STOP_WORDS = {"cap": "its cost reached --max-usd", "limit": "spend limit rea
 
 
 def run_stop_reason(scope, where, run_id, own, kill_at, cap, credits, started=None):
-    """Why a run must stop now, or None: `cap` (its own cost reached --max-usd), `limit` (the scope's spend with every
-    run in progress of every session counted reached the stop threshold), `reserve` (what is left of the plan
-    credits, every run in progress counted, came down to their reserve). `own` is the run's own cost so far, counted
-    here whatever runs_live.json says of the run; `started`, the run's start (credits_forecast). At the reserve, the
-    caller stops its own run first and then the adapters of runs whose `orch` is gone (stop_orphan_adapters): nothing
-    else would stop them."""
-    if cap is not None and own >= cap:
-        return "cap"
-    if scope and kill_at is not None:
-        if current_spend(scope, where) + live_spend(scope, where, exclude=run_id)[0] + own >= kill_at:
-            return "limit"
+    """Why a run must stop now, or None, the widest reason first: `reserve` (what is left of the plan credits, every
+    run in progress counted, came down to their reserve: no run may start on them, so a rerun would be refused),
+    `limit` (the scope's spend with every run in progress of every session counted reached the stop threshold), `cap`
+    (its own cost reached --max-usd: the key still has money). `own` is the run's own cost so far, counted here
+    whatever runs_live.json says of the run (scope_runs). `started` is not used (the caller still passes it). At the
+    reserve, the caller stops its own run first and then the adapters of runs whose `orch` is gone
+    (stop_orphan_adapters): nothing else would stop them."""
+    mine = (run_id, own)
     if scope and credits:
-        f = credits_forecast(scope, where, past=False, exclude=run_id, own=own, own_started=started)
+        f = credits_forecast(scope, where, past=False, own=mine)
         if f["left"] <= f["reserve"]:
             return "reserve"
+    if scope and kill_at is not None and scope_spent(scope, where, own=mine) >= kill_at:
+        return "limit"
+    if cap is not None and own >= cap:
+        return "cap"
     return None
 
 
-def run_stop_text(why, scope, where, cap=None, run_id=None, own=0.0, started=None):
-    """What `orch run` says after a spend check stopped the run, once the run is in the ledger: its own cost counts
-    there, and only there. `own` (with `started`, as in run_stop_reason): its cost when the ledger did not take it."""
+def run_stop_text(why, scope, where, cap=None, run_id=None, own=0.0):
+    """What `orch run` says after a spend check stopped the run, at its end. `own`, its cost: counted as its own unless
+    the ledger has the run by now (scope_runs), so once either way."""
     if why == "cap":
         return "The run's cost reached its cap ($%.2f, --max-usd) and it was stopped." % cap
     if why == "reserve":
-        f = credits_forecast(scope, where, past=False, exclude=run_id, own=own, own_started=started)
+        f = credits_forecast(scope, where, past=False, own=(run_id, own))
         return ("The plan credits came down to their reserve (%s: ≈$%.2f left, reserve %s, every run in progress "
                 "counted) and the run was stopped; no run starts on them until %s or a fresh Console figure (orch "
                 "balance %s --set AMOUNT). Claude work goes to the subscription or other providers." % (
@@ -641,7 +632,7 @@ def both_pace(snap, cfg, sides, where):
         return None
     used, reset = week
     end, _ = week_end(snap, reset)
-    used, measured, _ = week_assumed(used, reset, measured)     # a planned free reset that has passed: from 0% then
+    used, measured, assumed = week_assumed(used, reset, measured)   # a planned free reset that has passed: from 0%
     hours = promo_seconds(measured, end, "claude") / 3600.0
     if hours <= 0:
         return None
@@ -655,11 +646,11 @@ def both_pace(snap, cfg, sides, where):
         need = max(f["left"] - (f.get("reserve") or 0.0), 0.0) / left_h                          # USD/h
         need_credits += need
         tasks_credits += need / usd_task
-        since = t - dt.timedelta(hours=PACE_RECENT_H)     # a run's cost spread over its time: only its last hours
-        recent_credits += (spend_since(scope, where, since) + live_spend(scope, where, since=since)[0]) / PACE_RECENT_H
+        recent_credits += recent_spend(scope, where, t - dt.timedelta(hours=PACE_RECENT_H)) / PACE_RECENT_H
         ends.append(f["end"])
     behind, ratios = [], []
-    recent_week = week_short_pace(snap, PACE_RECENT_H)
+    # every sample is from before an assumed reset: what the week did since is not known
+    recent_week = week_short_pace(snap, PACE_RECENT_H) if assumed is None else None
     if recent_week is not None and need_week > 0:
         ratios.append(recent_week / need_week)
         if recent_week < need_week:
@@ -761,9 +752,10 @@ def spend_status_items(where):
     text)] where the text is our own estimate and limit and, where one is cached, the provider's figure for the account —
     'est. $1.47/$10, account $15.09, 3h ago' (the age once the figure is older than 30 minutes; 'est. $1.47' alone when
     the limit is off, and no account part before a balance was ever fetched). A provider whose active profile is a
-    fallback also says so: 'fallback: DeepSeek@client at its limit; est. $0.99/$12'. The estimate counts the runs in
-    progress of every session and says how many are running ('est. $3.10/$10 (2 running)'). The session part puts each
-    text in parentheses after the counter of the same account. Reads files only: no network."""
+    fallback also says so: 'fallback: DeepSeek@client at its limit; est. $0.99/$12', a login's (Codex@backup, not
+    API-billed) that alone: 'fallback: Codex@work disabled'. The estimate counts the runs in progress of every session
+    and says how many are running ('est. $3.10/$10 (2 running)'). The session part puts each text in parentheses after
+    the counter of the same account. Reads files only: no network."""
     active = active_profiles(where)
     notes = {prof.label: "fallback: %s %s" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
                                               fallback_cause_words(prof.fallback_cause))
@@ -777,10 +769,9 @@ def spend_status_items(where):
         text = []
         if label in rows:
             spent, limit, acct = rows[label]
-            live, _, running = quietly(live_spend, label, where) or (0.0, 0, 0)
-            forecast = None
-            if scope_credits(label)[0] is not None:     # the ledger's part: the forecast adds the runs in progress
-                forecast = quietly(credits_forecast, label, where, None, spent - live)
+            forecast = quietly(credits_forecast, label, where) if scope_credits(label)[0] is not None else None
+            running = forecast.get("running") if forecast else sum(
+                r[2] == "running" for r in (quietly(scope_runs, label, where) or ((), ()))[1])
             est = "est. $%.2f" % credits_shown_spent(forecast, spent)     # plan credits: as the Console reads them
             if limit is not None:
                 est += "/" + limit_text(limit)
@@ -799,8 +790,8 @@ def spend_status_items(where):
 
 @locked("home")
 def spend_event(announce=True):
-    """💡 events when a scope crosses 80% / 100% of its limit — once per month for a month counter, once per
-    baseline for a manual one. announce=False only records the threshold (SessionStart already shows the status)."""
+    """💡 events when a scope crosses 80% / 100% of its limit, its runs in progress counted as the status counts
+    them — once per month for a month counter, once per baseline for a manual one. announce=False only records the threshold (SessionStart already shows the status)."""
     state = read_json(SPEND_EVENTS_FILE, {}, recover_corrupt=True)
     if not isinstance(state, dict):
         state = {}
@@ -813,7 +804,7 @@ def spend_event(announce=True):
         limit = _limit_number(eff)
         if limit is None or limit <= 0:
             continue
-        spent = current_spend(scope, where)
+        spent = scope_spent(scope, where, config=config)
         kind = resolve_reset(config, scope, where)
         era = ((get_baseline(config, scope, where) or "none") if kind == "manual" else
                iso(counter_start(config, scope, where)) if kind == "cycle" else month_key())
@@ -1011,7 +1002,7 @@ def _cmd_spend(a):
         for scope in sorted(labels):
             eff = resolve_spend(data, scope, where)
             limit = _limit_number(eff)
-            spent = current_spend(scope, where, records) + live_spend(scope, where, config=data)[0]
+            spent = scope_spent(scope, where, records, config=data)
             shown_limit = "off" if limit is None else "%.2f" % limit
             ratio = ("%.0f%%" % (spent / limit * 100)) if limit and limit > 0 else "—"
             print("%-18s $%-10.2f $%-10s %-18s %-10s %-10s %-24s %s" % (

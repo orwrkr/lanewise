@@ -822,8 +822,9 @@ out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W1N" --prompt-file "$PPN/secret/a.txt
 contains "$out" "the prompt file" "…names the prompt file"
 out=$(cd "$OTHER" && FAKE_CODEX=ok $ORCH run deepseek --prompt-file "$PPN/secret/a.txt" 2>&1); expect_rc 2 $? "run deepseek --prompt-file of a private file from an unrelated folder → refused"
 out=$(cd "$OTHER" && FAKE_CODEX=ok $ORCH run codex --prompt-file "$OTHER/secret.txt" 2>&1); [[ $out != *"prompt file"* ]] && ok "a prompt file that is not private is not refused" || bad "public prompt file: $out"
-out=$($ORCH run local "no input" 2>&1)
-[[ $out != *"holds private paths"* ]] && ok "run local is not refused by its working directory" || bad "local refused by its directory: $out"
+out=$($ORCH run local "no input" 2>&1); rc=$?
+[[ $rc -ne 2 && $out == *"the run is treated as --private"* ]] \
+  && ok "run local without --input is not refused by its working directory: an agent run, treated as --private" || bad "local agent in a private folder: rc=$rc $out"
 
 # the manual lane
 out=$(printf 'task' | $ORCH handoff new --title "read-only in a folder with private paths" 2>&1); expect_rc 2 $? "handoff new (read-only) in a folder that holds private paths → refused"

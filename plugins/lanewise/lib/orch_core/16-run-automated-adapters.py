@@ -584,9 +584,13 @@ def cmd_run(a):
         raise SystemExit("orch: no prompt (pass text, --prompt-file or stdin)")
     if not prompt.strip():
         raise SystemExit("orch: empty prompt")
-    if provider != "local":                 # a cloud executor would read what its prompt points to
+    if provider != "local" or (agent and not a.private):    # an executor would read what its prompt points to
         problem = private_prompt_text_refusal(prompt, cwd)
-        if problem:
+        if problem and agent:
+            a.private = True
+            print("orch: the prompt names a private path (orch private list) and a local agent may read it: the run is "
+                  "treated as --private, the answer stays in its output.md")
+        elif problem:
             print("orch: %s" % problem, file=sys.stderr)
             return 2
 

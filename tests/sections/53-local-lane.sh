@@ -156,6 +156,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"instance_id": "inst-%d" % count, "load_time_seconds": 1.5, "status": "loaded",
                                "load_config": {"context_length": ctx}})
         if self.path == "/api/v1/models/unload":
+            if read("lm-unload-error"):
+                return self.reply({"error": "busy"}, 500)
             with LOCK:
                 loaded = read("lm-loaded", {})
                 for key in loaded:
@@ -372,7 +374,7 @@ lreset() {
   rm -f "$LD"/*.jsonl "$LD/lms.log" "$LD"/ollama-loaded "$LD"/lm-loaded "$LD"/daemon "$LD"/ollama-env "$LD"/lm-counter \
     "$LD"/lm-load-mode "$LD"/lm-load-ctx "$LD"/lm-load-slow "$LD"/lm-input-tokens "$LD"/lm-chat-error "$LD"/ollama-ps \
     "$LD"/ollama-input-tokens "$LD"/ollama-chat-error "$LD"/app-pid "$LD"/status-seen "$LD"/ollama-version \
-    "$LD"/ollama-num-ctx "$LD"/ollama-default-ctx "$LD"/lm-messages
+    "$LD"/ollama-num-ctx "$LD"/ollama-default-ctx "$LD"/lm-messages "$LD"/lm-unload-error
 }
 # lstate '<python expr over s: the instances the fake LM Studio holds, {model: [[id, context]]}>' 'name'
 lstate() {

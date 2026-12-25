@@ -16,26 +16,31 @@
   the run is refused.
 - **Profile fields** `agent_ctx`, `agent_tools`, `agent_full_prompt`, `agent_turn_timeout`.
 - **Private agent runs** (`--private`) show tool names only in the run's log. An agent run in a folder that holds private
-  paths is always treated as private.
+  paths, or whose prompt names one, is always treated as private.
 - A model that writes a tool call as text, or a server that answers 500 from its chat template, fails the run with a note
   on what to try.
 - **Managed settings checked.** An organization's managed Claude Code settings outrank what an agent run sets. Before
   one, the adapter reads them (`managed-settings.json`, `managed-settings.d/`, `managed-mcp.json`, the Windows policy
   registry values, the macOS managed preferences): one that sets `env`, a credential or header helper, `policyHelper`,
-  hooks, login or provider keys or MCP servers, or that cannot be read, refuses a `--private` run (exit 75, naming the
-  source and key) and puts a warning in the log of any other.
+  hooks, login or provider keys, MCP servers or permissions that add to the run's own, or that cannot be read, refuses a
+  `--private` run (exit 75, naming the source and key) and puts a warning in the log of any other.
 - A private agent run keeps Claude Code's temporary files in its run folder too (`CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP`,
   `TEMP`) and removes them with its config folder.
 - Ollama: memory is checked for the larger of `agent_ctx` and the Modelfile's `num_ctx`; a load that gets a larger
   context than that goes ahead only while the RAM reserve is still free, else it is unloaded and refused; a model
-  someone else loaded is never reloaded, only used when its context is enough. On LM Studio a model whose maximum, or a load whose context, is below `agent_ctx` is exit 75.
+  someone else loaded is never reloaded, only used when its context is enough; one that Ollama itself loaded again during
+  the run with less than `agent_ctx` makes a `DONE` report `PARTIAL`, with a note. On LM Studio a model whose maximum, or a
+  load whose context, is below `agent_ctx` is exit 75.
 - The size check counts Claude Code's own prompt and tools (≈2k tokens with `--bare`, ≈14k without); a request that
   reaches the loaded context makes a `DONE` report `PARTIAL`, with a note; a failing request is retried twice
   (`CLAUDE_CODE_MAX_RETRIES`); `agent_turn_timeout` is 300–1800 s, the range Claude Code takes.
 - An LM Studio instance a stopped run left loaded (a stop on Windows ends the adapter at once) is noted in
   `~/.lanewise/.local-loaded.json` and unloaded by the next local run, if still loaded as that run left it.
-- An analysis agent run refuses a bare `--allow Bash` or `Bash(*)`; a run that ends right at its deadline is no longer
-  reported as a timeout.
+- `--allow` takes one permission rule each time (`Bash(npm test:*)`, `WebSearch`): the `claude`, `claude-sdk`,
+  `deepseek` and local agent executors refuse any other value (exit 2), which Claude Code could read as an option of its
+  own (`--dangerously-skip-permissions`) or as several rules.
+- An analysis agent run refuses an `--allow` rule that names no command (`Bash`, `Bash(*)`, `Bash(./*)`); a run that ends
+  right at its deadline is no longer reported as a timeout.
 - **Changed:** `--mode write` was refused, and analysis without `--input` sent the prompt alone; both are agent runs now.
 
 ## 0.55.0

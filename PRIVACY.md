@@ -80,10 +80,11 @@ and `orch migrate` moves it to the new name.
   sandbox: a command you `--allow` that opens its own connection can still send data. An organization's managed Claude
   Code settings outrank the run's own: before an agent run the plugin reads them on this machine (the managed settings
   files, and on Windows the policy registry values, on macOS the managed preferences), and if one could send requests
-  elsewhere (`env`, credential or header helpers, hooks, login or provider keys, MCP servers) or cannot be read, a
-  `--private` run does not start and any other run gets a warning. With `--private`, tool arguments, file contents,
-  the answer, Claude Code's config and its temporary files are kept in the run's folder (the last two removed after
-  it), out of the session's log. A file the model wrote is in your folder, like any other edit.
+  elsewhere (`env`, credential or header helpers, hooks, login or provider keys, MCP servers, permissions that add to
+  the run's own) or cannot be read, a `--private` run does not start and any other run gets a warning. With
+  `--private`, tool arguments, file contents, the answer, Claude Code's config and its temporary files are kept in the
+  run's folder (the last two removed after it, unless the run was killed or, on Windows, stopped), out of the session's
+  log. A file the model wrote is in your folder, like any other edit.
 - **What the servers do themselves** is theirs, under their own terms, and the plugin does not control it:
   - Ollama checks for updates, and serves cloud models through the same local address. The plugin refuses a cloud
     model, and a server it starts has `OLLAMA_NO_CLOUD=1`. For a server you run yourself, set it there.

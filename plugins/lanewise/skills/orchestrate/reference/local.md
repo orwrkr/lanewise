@@ -81,9 +81,10 @@ server's Anthropic-compatible `/v1/messages` (LM Studio 0.4.1 or newer, Ollama 0
   `com.anthropic.claudecode` on macOS (on WSL, a Windows policy it inherits is not read). If one sets `env` (beyond switching Claude Code's
   traffic off), a credential or header helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`,
   `gcpAuthRefresh`, `customHeadersHelper`, `otelHeadersHelper`), `policyHelper`, `processWrapper`, `hooks`, login or
-  provider keys (`forceLoginMethod`, `forceLoginGatewayUrl`, `inferenceIdpOidc`, `modelOverrides`) or MCP servers, or
-  cannot be read, a private run is refused (exit 75, naming the file or key, never its values) and any other run gets a
-  warning in its log. Server-managed settings need a Claude login or key, which the run does not have.
+  provider keys (`forceLoginMethod`, `forceLoginGatewayUrl`, `inferenceIdpOidc`, `modelOverrides`), MCP servers, or
+  `permissions` that add to the run's own (`allow`, `additionalDirectories`, a `defaultMode` that does), or cannot be
+  read, a private run is refused (exit 75, naming the file or key, never its values) and any other run gets a warning in
+  its log. Server-managed settings need a Claude login or key, which the run does not have.
 
 **The context** is made sure of before Claude Code starts, else the run is refused (exit 75):
 
@@ -98,7 +99,9 @@ server's Anthropic-compatible `/v1/messages` (LM Studio 0.4.1 or newer, Ollama 0
   it only if it fits). A model someone else loaded is never
   reloaded: it is used when its context is at least `agent_ctx`, else the run is refused.
 - During the run, a request whose input tokens plus `max_output` reach the loaded context may have been cut by the
-  server: the run's note and its answer say so, and a report of `DONE` becomes `PARTIAL`.
+  server: the run's note and its answer say so, and a report of `DONE` becomes `PARTIAL`. The same when Ollama has loaded
+  the model again with less than `agent_ctx` by the end of the run (one that someone else loaded with its own context gets
+  the server's default then).
 
 **Choosing a model and settings** (what worked and failed in trials; yours may differ, so test with a toy task):
 
@@ -121,8 +124,9 @@ logged at $0 with the token counts the server reports (some report 0 output toke
 `DISABLE_FEEDBACK_COMMAND`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`),
 and `HTTP_PROXY`/`HTTPS_PROXY` point to a closed local port with `NO_PROXY` for loopback, so anything left, and any
 command the model runs that honours a proxy, fails instead of leaving the machine. That is not a sandbox: a command you
-`--allow` that opens its own connection still can (an analysis run refuses a bare `--allow Bash` or `Bash(*)`: name the
-commands), and managed settings are only checked as above. To check a run: while it runs, list the connections of its processes (`netstat -ano` or `Get-NetTCPConnection` on
+`--allow` that opens its own connection still can (an analysis run refuses a rule that names no command, such as `Bash`,
+`Bash(*)` or `Bash(./*)`: name the commands), and managed settings are only checked as above. To check a run: while it
+runs, list the connections of its processes (`netstat -ano` or `Get-NetTCPConnection` on
 Windows, `ss -tnp` or `lsof -nP -i` elsewhere) and expect loopback only, or block outgoing traffic for the `claude` and
 server programs at your firewall and look at its log.
 
@@ -133,8 +137,9 @@ name the files with `--input` and add `--private`. Private work that needs tools
 `orch run local --mode write --cd <worktree> --private`. In an agent run `--private` also keeps what the model read and
 wrote out of the run's log (tool calls show the tool's name only); the raw stream (`stream.jsonl`) and Claude Code's
 errors (`stderr.txt`) stay in the run folder, and so do its config folder and temporary files (`CLAUDE_CODE_TMPDIR`,
-`TMPDIR`, `TMP`, `TEMP`), removed after the run. Managed settings that could send requests away refuse it (above). What a write run puts into files is in those files: do not read a diff
-that may hold private content.
+`TMPDIR`, `TMP`, `TEMP`), removed after the run (a run stopped on Windows, or killed, leaves these two there: delete
+`claude-config` and `tmp` in its folder). Managed settings that could send requests away refuse it (above). What a write
+run puts into files is in those files: do not read a diff that may hold private content.
 
 - `orch` prints only the outcome line, the STATUS word the answer starts with, the token counts and the path of
   `output.md`. Do not read that file: it is for the operator. The answer goes into no log, message or summary.
@@ -155,7 +160,7 @@ it; `*` stays inside one folder, `**` crosses folders). `--path DIR` names anoth
 [--all]`, `remove`, `check <path>…` (exit 1 when one is private). A glob that would cover the whole directory needs
 `--force`. Only `orch run local --private` takes these files: named with `--input` (without `--private` such an input is
 refused), or read by an agent run. An agent run in a folder that holds private paths is always treated as `--private`,
-with or without the flag, since the model can read them there.
+with or without the flag, since the model can read them there; so is one whose prompt names a private path.
 
 What is enforced, and where:
 

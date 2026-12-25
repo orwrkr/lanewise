@@ -5,9 +5,9 @@
 - **A local lead: `orch launch local`.** An interactive Claude Code session whose every model (the main thread,
   background calls, subagents) is a model on this machine, in Ollama or LM Studio, so that what you say and what the
   session reads stay here. The model is chosen as the local lane chooses: `--model`, else the profile's `medium`, else
-  its `small`; `--window` and `--dry-run` work as for `orch launch deepseek`, run every check that needs no load and
-  write nothing (on Ollama the context a running server gives a request shows only in a load, which the launch itself
-  checks).
+  its `small`; `--window` and `--dry-run` work as for `orch launch deepseek`, run every check that needs no load, and
+  load, unload and write nothing (on Ollama the context a running server gives a request shows only in a load, which
+  the launch itself checks).
 - **Isolated as a private agent run is**, with the same code: the managed settings check that refuses a private run,
   cloud models refused, LM Link clearly off on the server `lms` manages, the memory check, the scrubbed environment
   (none of your `ANTHROPIC_*`/`CLAUDE_*` variables), Claude Code's background traffic off, the dead proxy for all but
@@ -25,7 +25,8 @@
   `~/.lanewise/lead/launch/<project>/<hash>/` (one folder per content: launches on other models never rewrite each
   other's; a launch removes the project's other folders in which nothing was written for 30 days), out of the project
   and of the shared temporary folder. A launch checks first and writes last, in one step: `orch` hands the adapter the
-  project rules as text, so a dry run, the check before a window and a refused launch leave no file at all; and
+  project rules as text, so a dry run, the check before a window and a refused launch leave no file at all (the
+  writing step begins with the one thing in it that can refuse, the session's temporary folder); and
   nothing is removed through a link (a link or junction in the place of a folder is removed itself). The
   settings deny
   `WebFetch`, `WebSearch`, the `orch-*` subagents by their scoped and bare names (they would run on the local model
@@ -64,7 +65,11 @@
   load, the unload and every change of the notes happen under the run lock. So a lead's release is an unload like a
   run's: beside another local run in progress, or on a busy server, it unloads nothing and says so (exit 75). The LM
   Studio instance is then unloaded by the next local run after the launcher has ended (in a window that stays open
-  after a failed session: once it is closed), the Ollama model by Ollama's own idle time.
+  after a failed session: once it is closed), the Ollama model by Ollama's own idle time. A launch, like every local
+  run, first releases what earlier runs left loaded, since that memory is what its own check counts: a launch that is
+  then refused has done that; a dry run and the check before a window do not. A limit: the holder of a lead's
+  instance is its launcher, not the session, so a launcher killed alone, or a session that outlives the 10 s a
+  signalled launcher gives it, has its model unloaded under it (`orch guide local`).
 - **A private run's folder is guarded like the lead's.** Every `--private` run, asked for or forced by a private
   path, keeps its run folder (prompt, answer, log) in `~/.lanewise/lead/runs/<id>/`, wherever it is started, and
   `orch` says so. The folder is under the built-in rule below, so the guard denies the session that started the run

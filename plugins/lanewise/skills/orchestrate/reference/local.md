@@ -171,22 +171,28 @@ What is enforced, and where:
   includes files (`*.key`, `*`) it does, and so it does when the folder searched is itself ignored. `Glob` and `LS`
   give file names only and are allowed: names are not protected. The denial names the rule, never the content. Do not
   look for another route to the file.
-- **Bash, PowerShell and Monitor** are checked best effort, on the text of the command, by two rules. A word that is
-  a private path (after `~`, `..`, quotes, `=`, `$(…)`, a `cd`), or a wildcard that expands to one, is denied. A folder
-  that holds a private path is denied to a program that reads, copies, moves, deletes or changes what it is given
-  (`grep`, `rg`, `git grep`, `find -exec`, `tar`, `zip`, `cp`, `mv`, `rm`, `chmod`, `Copy-Item`, `Remove-Item`,
-  `robocopy`, `rsync`, `diff`, `cat`, `Get-Content`, `xargs`, `git add -A`, `git stash -u`, `git clean`,
-  `git archive`, …): every folder it names, a destination too (`mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`), and
-  for a search that names none the folder it runs in; also when a lister's names go on to such a program
-  (`ls | xargs cat`, `Get-ChildItem -Recurse | Get-Content`, `cat $(git ls-files)`). On such a denial name the files,
-  or folders that hold no private path (a search: after its pattern, or `cd` there first). `rg` and the git forms
-  count only what git does not ignore, `rg` not with `-u`, `--hidden`, `--no-ignore`, a `--glob` that includes files
-  or an ignored folder as its path. Naming a private file is denied (even in `echo`), except to a program that shows names
+- **Bash, PowerShell and Monitor** are checked on the text of the command, by two rules. A word that is a private
+  path (after `~`, `..`, quotes, `=`, `$(…)`, a `cd`), or a wildcard that expands to one, is denied, a redirection's
+  target included. A folder that holds a private path is denied to **every program that is not known to be
+  harmless** (those that show names or open nothing: `ls`, `find`, `stat`, `echo`, `cd`, `mkdir`, …): every folder
+  among the words, a destination too (`mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`). So `docker build .`,
+  `tar czf x.tgz .`, `python tool.py .` are denied beside a private path: name the files, or folders that hold none.
+  A command with no folder among its words runs as before (`npm test`, `python -m pytest`, `make`, `git commit`,
+  `git status`), and so does a project tool that is given one (a linter, formatter, type checker, test runner,
+  builder, package manager: `eslint .`, `pip install -e .`, `cmake ..`); a private file named to it is denied. A
+  here-document's lines are text (a commit message), unless a shell reads them. A search that names no path counts the folder it runs in
+  (`rg x`, `grep -r x`, `git grep x`; give it a path after its pattern, or `cd` there first), also inside `if`,
+  loops and after `!`. A lister counts when its names go on to a program that takes them (`cat $(ls)`,
+  `for f in $(ls)`, `ls | xargs cat`, `Get-ChildItem -Recurse | Remove-Item`), not into one that only reads text
+  (`ls | wc -l`, `find . | grep x | head`, `gci | Select-Object Name`; `ls | cat` in a POSIX shell only). `rg` and git count only what git does not
+  ignore, `rg` not with `-u`, `--hidden`, `--no-ignore`, a `--glob` that includes files or an ignored folder as its
+  path. Naming a private file is denied (even in `echo`), except to a program that shows names
   only (`ls`, `dir`, `stat`, `du`, `find` without `-exec`, …); the `--input` values of `orch run local --private` are
   not read as paths. For a rule that starts with `**`, a search skips `node_modules`, `.venv`, `build`, `dist`,
   `target` and the like unless the rule names them. Left open: a script, a variable, `git diff` / `git log -p` of a
   tracked private file, a bare name for a file that does not exist yet, other MCP tools, `LSP`'s `workspaceSymbol`,
-  and the `output.md` of a private run, which is not denied: do not read it.
+  and the `output.md` of a private run, which is not denied: do not read it. The guard is for ordinary commands, not
+  a wall: do not route around a denial with a script, an interpreter or a computed name.
   The list, its folder and the hook's caches are not changed from a shell (denied), and only the operator runs
   `orch private remove`; you may `orch private add` at their word.
 - **Cloud executors** (`codex`, `deepseek`, `claude`, `claude-sdk`) and **manual agents** read their working folder
@@ -200,7 +206,8 @@ What is enforced, and where:
 - **Project instructions**: a private `@import` in `CLAUDE.md`/`AGENTS.md` is left out of what `orch run` hands a cloud
   executor (a marker line instead), but Claude Code loads it itself for you and the `claude` executor: never import a
   private file (`orch private add` and `orch status` warn).
-- A list that cannot be read, or a guard that fails, denies these tools for every path until fixed.
+- A list that cannot be read, or a guard that fails, denies these tools for every path until fixed, and `orch run`
+  starts no executor, `local` included.
 
 ## Memory and servers
 

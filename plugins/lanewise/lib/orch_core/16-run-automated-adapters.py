@@ -451,14 +451,31 @@ def orphan_entry(run_dir, meta, last):
     return fields, record, finished, cost
 
 
+def ledger_has_run(run_id):
+    """True when the usage ledger (its last 2 MB) has the record of this run."""
+    for line in reversed(tail_lines(USAGE_FILE, 2 << 20)):
+        if str(run_id) in line:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("kind") == "run" and rec.get("id") == run_id:
+                return True
+    return False
+
+
 def orphan_mark(run_dir, fields, record, finished):
     """Mark the run and log it, once: decided under the home lock, with meta.json read again inside it, so two sweeps
-    at the same time log a run one time. A failed ledger write takes the mark back, so a later sweep tries again."""
+    at the same time log a run one time. A failed ledger write takes the mark back, so a later sweep tries again. A
+    run the ledger already has (its `orch` logged it at its end and was gone before it marked it: cmd_run) is only
+    marked."""
     with state_lock(ORCH_HOME / ".state.lock"):
         meta = read_json(run_dir / "meta.json", None)
         if not isinstance(meta, dict) or meta.get("status"):
             return False
         write_json(run_dir / "meta.json", dict(meta, **fields))
+        if ledger_has_run(record["id"]):
+            return False
         if not ledger_append(record, finished):
             write_json(run_dir / "meta.json", meta)
             return False
@@ -467,10 +484,13 @@ def orphan_mark(run_dir, fields, record, finished):
 
 # Runs in progress, from every session and project: ~/.lanewise/runs_live.json lists each `orch run` from its start to
 # its end ({run id: {dir, label, provider, model, project, session, started}}), so the spend lines, the plan credits and
-# their forecast can count what a run has spent so far (its usage_live.json) before the ledger hears of it. A run whose
-# meta.json has a status is over (finished, or killed and logged by the sweep): its entry is dropped at the next write
-# and ignored by every reader before that. A run whose process is gone but which is not logged yet has still spent
-# what its usage_live.json says, so that counts until the sweep logs it; it no longer counts as running.
+# their forecast can count what a run has spent so far (its usage_live.json) before the ledger hears of it. A run's
+# dollars are counted once: by the ledger once its line is there, by this list before (scope_runs). So a run that ends
+# writes its ledger line first, then leaves the list, then gets its status in meta.json; a reader that finds it in both
+# takes the ledger's. A run whose meta.json has a status is over (finished, or killed and logged by the sweep): its
+# entry is dropped at the next write and ignored by every reader before that. A run whose process is gone but which is
+# not logged yet has still spent what its usage_live.json says, so that counts until the sweep logs it; it no longer
+# counts as running.
 LIVE_RUNS_FILE = ORCH_HOME / "runs_live.json"
 LIVE_RUN_MAX_DAYS = ORPHAN_PROJECT_DAYS     # an entry older than this is dropped, whatever its run says
 _live_runs_memo = {"at": None, "runs": None}
@@ -563,7 +583,7 @@ def stop_orphan_adapter(meta):
 def stop_orphan_adapters(scope, where):
     """stop_orphan_groups for the runs in progress on `scope` (runs_live.json): the plan credits are at their reserve."""
     metas = []
-    for _, entry, _, _, _ in live_scope_runs(scope, where):
+    for _, entry, _, _, _ in scope_runs(scope, where)[1]:
         try:
             meta = read_json(Path(str(entry["dir"])) / "meta.json", None)
         except Exception:
@@ -575,11 +595,10 @@ def stop_orphan_adapters(scope, where):
 
 @locked("home")
 def credits_claim(run_id, entry, scope, where, likely):
-    """A run on plan credits checks the reserve again (credits_start, the runs in progress of every session counted
-    with what they likely still spend) and lists itself in runs_live.json in one step under the home lock: of runs
-    started together, each sees those before it. → the refusal, or None once listed."""
-    _live_runs_memo.update(at=None, runs=None)
-    refusal = credits_start(scope, where, likely, exclude=run_id)
+    """A run on plan credits checks the reserve (credits_start, the runs in progress of every session counted with
+    what they likely still spend) and lists itself in runs_live.json in one step under the home lock: of runs started
+    together, each sees those before it. → the refusal, or None once listed."""
+    refusal = credits_start(scope, where, likely)
     if refusal:
         return refusal
     live_runs_note(run_id, entry)
@@ -932,11 +951,17 @@ def cmd_run(a):
         raise SystemExit("orch: no prompt (pass text, --prompt-file or stdin)")
     if not prompt.strip():
         raise SystemExit("orch: empty prompt")
-    if provider != "local":                 # a cloud executor would read what its prompt points to
+    if provider != "local" or (agent and not a.private):    # an executor would read what its prompt points to
         problem = private_prompt_text_refusal(prompt, cwd)
-        if problem:
+        if problem and agent:
+            a.private = True
+            print("orch: the prompt names a private path (orch private list) and a local agent may read it: the run is "
+                  "treated as --private, the answer stays in its output.md")
+        elif problem:
             print("orch: %s" % problem, file=sys.stderr)
             return 2
+    if a.private and not a.prompt and not a.task:       # a private run's prompt file: its first line is no title
+        a.task = "private run"
 
     handoff = a.handoff.upper() if a.handoff else None
     if handoff:
@@ -947,7 +972,11 @@ def cmd_run(a):
     kept_private = private_lead()
     run_dir = (ORCH_HOME / "lead" / "runs" if kept_private else state_dir(create=True) / "runs") / run_id
     run_dir.mkdir(parents=True)
-    (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
+    prompt_file = run_dir / "prompt.md"
+    if a.private and a.prompt_file:     # the adapter reads the file itself: no copy of it in the project folder
+        prompt_file = Path(a.prompt_file).resolve()
+    else:
+        prompt_file.write_text(prompt, encoding="utf-8")
     out_file = run_dir / "output.md"
     log_file = run_dir / "log.txt"
     task = PRIVATE_SESSION_LABEL if kept_private else task_title(prompt, a.task)
@@ -995,7 +1024,7 @@ def cmd_run(a):
               "private list)", file=sys.stderr)
 
     extra = {"ORCH_MODEL": model or "", "ORCH_EFFORT": effort or "", "ORCH_MODE": a.mode,
-             "ORCH_CWD": str(cwd), "ORCH_PROMPT_FILE": str(run_dir / "prompt.md"),
+             "ORCH_CWD": str(cwd), "ORCH_PROMPT_FILE": str(prompt_file),
              "ORCH_OUTPUT_FILE": str(out_file), "ORCH_RUN_DIR": str(run_dir),
              "ORCH_ROLE_FILE": str(role_file), "ORCH_CONTEXT_FILE": str(context) if context else "",
              "ORCH_ALLOW": "\n".join(a.allow or []),
@@ -1175,7 +1204,6 @@ def cmd_run(a):
     run_cost_as_of = price_as_of(provider)
     meta.update({"finished": iso(now()), "elapsed_s": elapsed, "exit": rc, "status": status, "usage": usage,
                  "billing": billing})
-    write_json(run_dir / "meta.json", meta)
     proj = project_root(cwd)
     logged = ledger_append({
         "kind": "run", "session": meta["session"], "project": canon_path(proj), "project_path": str(proj), "id": run_id,
@@ -1186,6 +1214,8 @@ def cmd_run(a):
         live_runs_note(run_id)          # logged: the ledger counts it from now on
     except Exception:
         pass
+    # its status last: until here the run was in the list, in the ledger or in both, never in neither (scope_runs)
+    write_json(run_dir / "meta.json", meta)
     if handoff and status == "OK":
         finish_reclaimed(handoff, "DONE", run_id)     # frees the one-at-a-time slot of the pool
     elif handoff and status in ("PARTIAL", "BLOCKED"):
@@ -1216,9 +1246,7 @@ def cmd_run(a):
         print("Model at capacity at the provider, not your limit; %s. Take a fallback or another model of the provider. "
               "Whatever the run already changed stays in its folder: check it before running the task again." % scope_note)
     if status in ("SPEND_LIMIT", "RUN_CAP"):
-        # the ledger has its cost now: not again; with no ledger line (off, or not written) it is passed on
-        print(run_stop_text(spend_killed, scope, cwd, cap, run_id, 0.0 if logged else run_cost,
-                            parse_iso(meta["started"])))
+        print(run_stop_text(spend_killed, scope, cwd, cap, run_id, run_cost))
     if a.private:
         # no answer text and no log: only the STATUS word it starts with, and why it failed in the adapter's own words
         if report:

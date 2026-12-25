@@ -87,13 +87,17 @@
 - **Plan credits: a forecast past the Claude week's reset.** The credits were `SURPLUS` only in their period's last
   week. Now the forecast asks whether a `TIGHT` Claude week is expected before they expire (the week's own pace carried
   over the following weeks): if not, they have no use after the reset and are `SURPLUS` now, and the block, the status
-  line and Telegram say why (`no TIGHT Claude expected before Dec 27`). A `TIGHT` stretch expected before they expire
-  keeps only what it can use (its hours × the burn of a Claude task, else the credits' own pace): the rest is `SURPLUS`
-  now (`why  the TIGHT Claude expected from Thu 03:00 (≈5 h of it before Dec 27) can use ≈$10.00 of them`; the pace
-  row reads `≈$48.00 would expire beyond what a TIGHT Claude can use`), priced by a kept burn of a task only within a
-  day of its estimate. A week's measurement holds until that week's reset, however old (the used share only grows
-  within a week, so the forecast starts from it now): the verdict does not flip with an idle hour. Without a week
-  forecast (no status line, or a measurement of a week that has reset) the old rule holds.
+  line and Telegram say why (`no TIGHT Claude expected before Dec 27`). The forecast goes by the Claude block's own
+  rule of `TIGHT` (one function for both): if the pace holds, the block of any later moment says `TIGHT` exactly in
+  the hours the forecast expects, so a week that would run out is expected `TIGHT` from its 24th hour, and a planned
+  free reset counts in whichever week it lies. `TIGHT` hours expected before the credits expire keep only what they
+  can use (the hours × the burn of a Claude task, else the credits' own pace, less what that pace draws in those hours
+  anyway): what would still be left over is `SURPLUS` now (`why  the TIGHT Claude expected from Thu 03:00 (≈20 h of it
+  before Dec 27) can use ≈$40.00 of them`; the pace row reads `≈$11.33 would expire beyond what a TIGHT Claude can
+  use`), priced by a kept burn of a task only within a day of its estimate. A week's measurement holds until that
+  week's reset, however old (the used share only grows within a week, so the forecast starts from it now): the verdict
+  does not flip with an idle hour; until the next measurement the Claude block, which shows the verdict as measured,
+  may differ. Without a week forecast (no status line, or a measurement of a week that has reset) the old rule holds.
 - **Runs in progress count.** Every `orch run` lists itself in `~/.lanewise/runs_live.json` while it runs; the spend
   lines, the credits' balance and forecast, `orch spend` and the mid-run stop add the live usage of every session's
   runs (`running  2 runs, ≈$3.10 so far`, `(1 running)` on the status line). A run whose process died counts until the
@@ -104,9 +108,11 @@
   group, so a member that ignores SIGTERM goes too. Only a process recognised exactly by the boot's id and its start in
   clock ticks, recorded at launch, in the same pid namespace and WSL distro, is stopped, never one found by name; where
   nothing was recorded (macOS, an older `orch`) the process is left and its run logged once quiet, and a run of another
-  WSL distro is left to that distro. A zombie `orch` counts as gone. With a Console figure, a
-  run already going when it was read counts only the share of its cost after it (spread over its time), the run
-  checking itself included, as does the recent pace of both expiring.
+  WSL distro is left to that distro. A zombie `orch` counts as gone. Every dollar counts once: a run stays listed
+  until its ledger line is written, and one found in both is the ledger's. With a Console figure, a run already going
+  when it was read counts only what it has spent since, the run checking itself included: what it had spent by then is
+  kept with the figure (exact for a figure typed in as it is read; for one dated back with `--at`, estimated once, its
+  cost spread over its time). The recent pace of both expiring spreads a run's cost over its time.
   "Every session" is every session of one `~/.lanewise` (Windows and WSL keep their own); a Codex run on a key counts
   $0 until it ends.
 - **Never below zero.** Plan credits keep a reserve (`orch profile set claude-sdk <name> --credits-reserve 5`, default
@@ -115,10 +121,13 @@
   `CREDITS_RESERVE`; runs started together check and list themselves one at a time, and one that cannot list itself
   does not start; a `runs_live.json` that cannot be read refuses the start, a corrupt one (not UTF-8 included) is moved
   aside and that start refused, and a run whose `meta.json` cannot be read counts at its likely cost. `--force` bypasses
-  none of it, nor a provider block of the credits: it is money. Credits at the reserve, used up or blocked count as
-  exhausted for the profile's `fallback`, which takes over. A running one stops
+  none of it, nor a provider block of the credits: it is money. Credits with no money for a run (at the reserve or
+  used up by orch's count, or refused by the provider, which blocks them until the period ends) or blocked by hand
+  count as exhausted for the profile's `fallback`, which takes over; a block that passes by itself (a rate limit, a
+  model at capacity) does not. A running one stops
   (`SPEND_LIMIT`) when the key's runs from all sessions, its own cost included, reach it, or (`RUN_CAP`, a status of its
-  own) at its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the
+  own) at its own `--max-usd`; with both reached it is `SPEND_LIMIT`. The check runs every 15 seconds; one that cannot
+  be made is skipped and the next one checks again. At the reserve, exhausted or blocked, the block says so until the
   period's end instead of an estimated amount left. With under 15% left, or runs spending on an old Console figure,
   the status line, `orch status` and Telegram ask for a fresh one (`Console figure?`).
 - **Both expiring: the pace.** The `Both would expire unused` block adds the pace that uses both, in parallel Claude
@@ -134,10 +143,10 @@
   line); once per mark and end, a reset time reported up to an hour differently included, while the natural reset
   after a planned one gets its own; none with `week_surplus` off or the `claude` profile off.
 - **A planned free reset.** `orch promo reset claude --plan "2026-12-25 09:30"` records when you will use a promotion's
-  free reset (`--unplan` or `--used` clear it); until then the forecast treats it as the week's end (`week end  the
+  free reset (`--unplan` or `--used` clear it; Claude only: the Codex forecast has no use for it); until then the forecast treats it as the week's end (`week end  the
   week ends at the planned reset Fri 09:30`, `↺ free reset planned` on the status line), its week reserve shrinking
-  toward it. A plan after the reset's deadline is refused. Once the planned moment has passed with no measurement
-  since, the forecast assumes the reset was used then: the week counts from 0% at that time (`week reset  assumed, not
+  toward it. A plan after the reset's deadline is refused. Once the planned moment has passed, or the reset is marked
+  used, with no measurement since, the forecast assumes the reset was used then: the week counts from 0% at that time (`week reset  assumed, not
   measured`, `↺ reset assumed` on the status line) until a measurement after it arrives. `orch watch` and the pause
   question count the week the same way.
 - **Status words.** Plan credits used up or at their reserve read `🔴 Claude plan credits — TIGHT (exhausted)`, blocked
@@ -168,9 +177,9 @@
   in italics, the `→` advice. The pinned status, `orch telegram send --status`, the Claude block under a digest and the
   changes the hooks send all use it; the pinned status is no longer plain text (plain only if Telegram refuses the
   HTML, then without any tag). A balance's age shows on the phone only past 30 minutes, so the pinned status does
-  not change every minute; a digest with the Claude block under it stays within Telegram's 4096 characters; a status
-  cut to that length closes its tags; the limit-watch question lists all three answers. The Claude Code status line
-  (`orch statusline`) is unchanged.
+  not change every minute; every message stays within Telegram's 4096 characters as it counts them (an emoji is two),
+  a digest with the Claude block under it too; a status cut to that length closes its tags; the limit-watch question
+  lists all three answers. The Claude Code status line (`orch statusline`) is unchanged.
 - One block model, three renderers (terminal, brief, Telegram HTML), so a figure reads the same everywhere.
 
 ## 0.56.0
@@ -189,27 +198,31 @@
   the run is refused.
 - **Profile fields** `agent_ctx`, `agent_tools`, `agent_full_prompt`, `agent_turn_timeout`.
 - **Private agent runs** (`--private`) show tool names only in the run's log. An agent run in a folder that holds private
-  paths is always treated as private.
+  paths, or whose prompt names one, is always treated as private.
 - A model that writes a tool call as text, or a server that answers 500 from its chat template, fails the run with a note
   on what to try.
 - **Managed settings checked.** An organization's managed Claude Code settings outrank what an agent run sets. Before
   one, the adapter reads them (`managed-settings.json`, `managed-settings.d/`, `managed-mcp.json`, the Windows policy
   registry values, the macOS managed preferences): one that sets `env`, a credential or header helper, `policyHelper`,
-  hooks, login or provider keys or MCP servers, or that cannot be read, refuses a `--private` run (exit 75, naming the
-  source and key) and puts a warning in the log of any other.
+  hooks, login or provider keys, MCP servers or permissions that add to the run's own, or that cannot be read, refuses a
+  `--private` run (exit 75, naming the source and key) and puts a warning in the log of any other.
 - A private agent run keeps Claude Code's temporary files in its run folder too (`CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP`,
   `TEMP`) and removes them with its config folder.
 - Ollama: memory is checked for the larger of `agent_ctx` and the Modelfile's `num_ctx`; a load that gets a larger
   context than that goes ahead only while the RAM reserve is still free, else it is unloaded and refused; a model
-  someone else loaded is never reloaded, only used when its context is enough. On LM Studio a model whose maximum, or
-  a load whose context, is below `agent_ctx` is exit 75.
+  someone else loaded is never reloaded, only used when its context is enough; one that Ollama itself loaded again during
+  the run with less than `agent_ctx` makes a `DONE` report `PARTIAL`, with a note. On LM Studio a model whose maximum, or a
+  load whose context, is below `agent_ctx` is exit 75.
 - The size check counts Claude Code's own prompt and tools (≈2k tokens with `--bare`, ≈14k without); a request that
   reaches the loaded context makes a `DONE` report `PARTIAL`, with a note; a failing request is retried twice
   (`CLAUDE_CODE_MAX_RETRIES`); `agent_turn_timeout` is 300–1800 s, the range Claude Code takes.
 - An LM Studio instance a stopped run left loaded (a stop on Windows ends the adapter at once) is noted in
   `~/.lanewise/.local-loaded.json` and unloaded by the next local run, if still loaded as that run left it.
-- An analysis agent run refuses a bare `--allow Bash` or `Bash(*)`; a run that ends right at its deadline is no longer
-  reported as a timeout.
+- `--allow` takes one permission rule each time (`Bash(npm test:*)`, `WebSearch`): the `claude`, `claude-sdk`,
+  `deepseek` and local agent executors refuse any other value (exit 2), which Claude Code could read as an option of its
+  own (`--dangerously-skip-permissions`) or as several rules.
+- An analysis agent run refuses an `--allow` rule that names no command (`Bash`, `Bash(*)`, `Bash(./*)`); a run that ends
+  right at its deadline is no longer reported as a timeout.
 - **Changed:** `--mode write` was refused, and analysis without `--input` sent the prompt alone; both are agent runs now.
 
 ## 0.55.0
@@ -223,13 +236,15 @@
   holds one (unless `path` or `glob` leaves them out; `type` never does), for the session and for subagents, naming the
   rule and never the content.
   `Glob` and `LS` stay allowed: names are not protected. `Bash` and `PowerShell` are checked best effort on the text of
-  the command (a word that is a private path, a wildcard that expands to one, a recursive reader over a folder that holds
-  one). An unreadable or malformed list, or an error in the guard, denies these tools instead of allowing them; with no
+  the command, by two rules: a word that is a private path, or a wildcard that expands to one, is denied; and a folder
+  that holds a private path is denied to a program that reads, copies, moves, deletes or changes what it is given. An
+  unreadable or malformed list, or an error in the guard, denies these tools instead of allowing them; with no
   list file `hooks/run.sh` exits before Python starts. The guard also runs with `ORCH_WORKER` set; the headless Claude Code
   of the `claude`, `claude-sdk` and `deepseek` executors loads no plugin hooks, so for them the next item is the protection.
   The `--input` values of an `orch run local --private` command are not read as paths (that is how private files are
   processed), and only when `orch` is the command's program. The list, the hook's interpreter cache and the folder
-  `~/.lanewise` are guarded against edits from a file tool or a shell command (resolved paths, not words), `orch
+  `~/.lanewise` itself (not every file in it)
+  are guarded against edits from a file tool or a shell command (resolved paths, not words), `orch
   private remove` is denied from a guarded shell (only the operator removes a rule), the launcher runs a cached
   interpreter only if it is an absolute path named `python*`/`py*`, and a home folder that cannot be searched is not
   read as "no list". An executor cannot run `orch private add|remove`. Rules also apply at the same relative place in
@@ -247,19 +262,52 @@
   `C:\…`. `hooks/run.sh` finds the personal folder as `orch` does (on Windows under `USERPROFILE`, not Git Bash's
   `HOME`), so a different `HOME` no longer turns the guard off. `Monitor` and `LSP` are guarded. PowerShell commands are
   read with PowerShell's quoting (a backslash is literal, the backtick escapes). Moving, renaming or deleting a folder
-  that holds private paths or a rule's directory is denied, and so are `Copy-Item`, `robocopy`, `xcopy`,
+  that holds private paths is denied, and so are `Copy-Item`, `robocopy`, `xcopy`,
   `Compress-Archive`, `scp`, and `git add -A`/`.`, `git commit -a`, `git stash -u`, `git archive` over private files
-  git does not ignore; a tree lister in a substitution (`cat $(git ls-files)`) feeds its command like a pipe.
-- **Fewer false denials, faster scans.** `Grep` and `rg` count only files git does not ignore; names stay unprotected
+  git does not ignore; a lister in a substitution (`cat $(git ls-files)`) feeds its command like a pipe.
+- **Fewer false denials, faster scans.** `Grep` and `rg` count only files git does not ignore, where it is certain
+  that they skip them (see the last item); names stay unprotected
   in fact (`ls`, `stat`, `du`, `find` without `-exec`, `fd` without `-x` may name private paths); a rule that starts
   with `**` does not send a search into `node_modules`, `.venv`, `build` and the like unless it names them; a folder is
-  scanned once per decision, and one found clean is trusted for 60 s (`~/.lanewise/.private-scan-cache.json`).
-  `orch run` and the manual lane look for private paths up to the project's root only (a rule on `~` no longer refuses
-  every run below it), and the refusal names the rules' directories and the file count.
+  scanned once per decision.
+  `orch run` and the manual lane look for private paths in the project only, its git top level (a rule on `~` no
+  longer refuses every run below it), and the refusal names the rules' directories and the file count.
 - **Project instructions and prompts.** A private `@import` of `CLAUDE.md`/`AGENTS.md` is left out of what `orch run`
   hands a cloud executor (a marker line, and a note); `orch private add` and `orch status` warn about one, since
   Claude Code loads imports itself. `orch run` refuses to send a cloud executor a prompt that names a private path.
   The launcher's code cache (`.pycache/orch_core.*.bin`) is guarded like the interpreter cache.
+- **What the release review found, fixed before release.** A search that names no path is checked over the folder it
+  runs in even when its pattern, an option's value or a redirection (`rg x 2>/dev/null`) is the name of something
+  there; `cd` is followed with its options, back (`popd`, `cd -`), out of a subshell and as `Push-Location`; `rg -un`
+  and `rg -Ln` count like `-u` and `-L`; `tar -CDIR`, `file://` URLs, a comma in a file name and a wildcard with more
+  than 2000 matches are read as they work. A `Grep` `glob` is judged as ripgrep does: the last matching pattern
+  decides, and an exclusion in another case excludes nothing. `orch run` and the manual lane also refuse for a link to
+  a folder that holds a private path, and in a subfolder of a project that a rule from above it reaches into; the
+  prompt check reads paths with spaces, wildcards and paths on another machine; `orch handoff new|offer` refuses a
+  private `--prompt-file`. The prompt file of a `--private` run is not copied into the run's folder, and its first
+  line is no longer the task's title in the usage log. `bin/orch` checks the cached interpreter as the hooks do.
+- **One place for each rule, before release.** The guard's code was taken as a whole after the reviews; where a
+  promise above could not be kept in every case it is narrower now, and says so:
+  - *Files git ignores count as skipped only where that is certain.* A `Grep` whose `glob` includes files (`*.key`,
+    `*`) and an `rg --glob` of that kind read ignored files that match, and both read an ignored folder they are given
+    (`rg x build`): there every private file counts. A search with no such glob, or with exclusions only, of a project
+    whose `.env` is private and git-ignored still works. The Grep tool's `glob` is read exactly; in a shell command any
+    `--glob` that includes files makes every private file under the folder count.
+  - *One rule for folders in a shell command.* Every folder the command names counts for a program that reads,
+    copies, moves, deletes or changes what it is given, the destination included (`mv pub/a.txt .` is denied in a folder
+    that holds a private path: write `mv pub/a.txt ./a.txt`), and so do the folders a wildcard expands to (`tar cf x.tar
+    p*`). A lister counts whenever its names go on to such a program, recursive or not (`ls | xargs cat`). `chmod`,
+    `chown`, `ln` and the like are among those programs. The denial says how to rephrase.
+  - *No longer denied:* moving or deleting a rule's directory that holds no private path, and giving the folder
+    `~/.lanewise` to a program that is not one of those above (a script).
+  - *`orch run` and the manual lane judge the whole project*, wherever in it the executor would start: before, a run
+    in a subfolder was refused only when a rule's directory included that subfolder.
+  - *Nothing is remembered between two checks.* The 60-second trust in a folder found free of private paths, and
+    its file `~/.lanewise/.private-scan-cache.json`, are gone: a private file that appears is seen by the next check,
+    at any depth. A file of that name left by an earlier build can be deleted.
+  - *Still open, by decision:* a file that becomes private between the check and the read; on Linux and macOS a file
+    name with a backslash in it; a Windows volume path (`\\?\Volume{…}\…`); and the answer of a private run
+    (`output.md` in its run folder), which the session is told not to read but is not denied.
 
 ## 0.54.0
 

@@ -450,7 +450,9 @@ def share_after(began, ended, since):
 
 def spend_cache_update():
     """Update the spend cache from the usage ledger. → (records, changed). Records: {label, project, cost, ts, sid,
-    snap, n}. Restarts on a shrunken ledger (byte offset, like session_tokens); a reset (baseline/month) is applied at
+    snap, n}, a run's also its id and `from`, its start (a record cached by an orch that kept neither has none: its
+    run counts whole, and was never listed as in progress). Restarts on a shrunken ledger (byte offset, like
+    session_tokens); a reset (baseline/month) is applied at
     read time, so it takes effect at once without re-reading the ledger. Session records are deduplicated by session
     id: each SessionEnd snapshot is cumulative, so only the last one per session counts (all its parts). A cache that
     is up to date takes no lock; a hook or the status line that finds the lock busy uses the cached records as they are."""
@@ -503,9 +505,12 @@ def _spend_cache_update():
             except ValueError:
                 continue
             began = run_began(rec)
+            run = {"from": began.isoformat()} if began else {}
+            if isinstance(rec, dict) and rec.get("kind") == "run" and rec.get("id"):
+                run["id"] = str(rec["id"])      # what tells a run in progress from one the ledger has (scope_runs)
             for n, r in enumerate(record_spend(rec)):     # n: the part's place in its snapshot
                 new.append(dict({"label": r[0], "project": r[1], "cost": r[2], "ts": r[3].isoformat(), "sid": r[4],
-                                 "snap": r[5], "n": n}, **({"from": began.isoformat()} if began else {})))
+                                 "snap": r[5], "n": n}, **run))
         if new:
             records = records + new
         if consumed:                                      # persist the offset even when nothing counted
@@ -538,46 +543,73 @@ def current_spend(scope, where, records=None):
     return _spend_from(config, scope, where, records, counter_start(config, scope, where))
 
 
-def live_spend(scope, where, exclude=None, config=None, since=None, strict=False):
-    """(USD, runs, of them running) of `scope`'s runs in progress that its counter in `where` counts (runs_live.json,
-    every session): what they have spent so far, before the ledger hears of it. A run whose process is gone but which
-    is not logged yet still counts its spend, not as running. `exclude`: a run id left out (the caller's own run).
-    `since`: only the share of a run's cost after that moment, spread evenly over its time so far (share_after).
-    `strict`: a money check that decides a start (live_runs strict); a run whose spend is unknown counts here as none,
-    live_pending counts it at its likely cost."""
-    usd, n, running, t = 0.0, 0, 0, now()
-    for rid, entry, state, _, cost in live_scope_runs(scope, where, config, exclude, strict):
-        if state == "unknown":
-            continue
-        usd += cost * share_after(parse_iso(str(entry.get("started") or "")), t, since)
-        n += 1
-        running += state == "running"
-    return usd, n, running
-
-
-def live_scope_runs(scope, where, config=None, exclude=None, strict=False):
-    """live_runs() of `scope` that its counter in `where` counts, `exclude` (a run id) left out; `strict`: see
-    live_runs."""
+def scope_runs(scope, where, records=None, own=None, strict=False, config=None):
+    """(records, runs, own cost): where the dollars of `scope` are counted for its counter in `where`, every run once.
+    A run's dollars are the ledger's once its line is there, and until then its usage so far while runs_live.json lists
+    it (every session's runs; one whose process is gone counts until the sweep logs it). So the list is read first and
+    the ledger after it, and a run found in both is left to the ledger, matched by its id: a run that ends meanwhile is
+    in one of the two, since cmd_run writes its ledger line before it leaves the list. (The list may be a second old,
+    live_runs: that delays a new run's first cents and counts nothing twice.)
+    `runs`: live_runs() of the scope. `own`: (run id, cost so far) of a run checking itself, which is left out of the
+    list and counted by its own figure, whatever the list says of it, unless the ledger has it already.
+    `records`: the ledger as the caller read it, for a display of several scopes (a run that ended since may be missing
+    from it for that one display); a money check passes none and reads here, in that order. `strict`: for a check that
+    decides a start, the list is read failing closed (live_runs: LiveRunsError, a run that cannot be read listed as
+    'unknown', with no cost)."""
     config = load_spend_limits()[0] if config is None else config
     key = counter_key(config, scope, spend_where(where))[0]
-    return [r for r in live_runs(strict) if r[0] != exclude and r[1].get("label") == scope
+    runs = [r for r in live_runs(strict) if r[1].get("label") == scope
             and counter_key(config, scope, str(r[1].get("project") or ""))[0] == key]
-
-
-def spend_since(scope, where, since, records=None):
-    """Dollars of `scope`'s runs and lead sessions recorded at or after `since`, whatever the counter's own start: what
-    orch itself spent after a figure the user read off the provider's Console. A run that began before `since` counts
-    only the share of its cost after it, spread evenly over its running time (a run logged before orch kept its start
-    counts whole: more than it spent since, so less is left, never more)."""
     if records is None:
         records, _ = spend_cache_update()
-    if since is None:
-        return 0.0
-    total = 0.0
-    for r, ts in _scope_records(load_spend_limits()[0], scope, where, records, since):
+    logged = {r.get("id") for r in records if r.get("id")}
+    mine = own[0] if own is not None else None
+    return (records, [r for r in runs if r[0] != mine and r[0] not in logged],
+            float(own[1]) if own is not None and mine not in logged else 0.0)
+
+
+def scope_spent(scope, where, records=None, own=None, config=None):
+    """Dollars spent against `scope`'s counter in `where` since its start, the runs in progress of every session
+    included (scope_runs: each run once)."""
+    config = load_spend_limits()[0] if config is None else config
+    records, runs, mine = scope_runs(scope, where, records, own, config=config)
+    return _spend_from(config, scope, where, records, counter_start(config, scope, where)) + \
+        sum(r[4] for r in runs) + mine
+
+
+def recent_spend(scope, where, since):
+    """Dollars `scope` spent after `since`, for a pace: its runs and lead sessions recorded since then and its runs in
+    progress (scope_runs), whatever the counter's own start. A run that began before `since` counts the share of its
+    cost after it, spread evenly over its running time (share_after); one logged before orch kept its start counts
+    whole. An estimate: no money check rests on it."""
+    config = load_spend_limits()[0]
+    records, runs, _ = scope_runs(scope, where, config=config)
+    t, total = now(), 0.0
+    for r, ts in _scope_records(config, scope, where, records, since):
         share = share_after(parse_iso(str(r.get("from") or "")), ts, since) if ts is not None else 1.0
         total += float(r.get("cost") or 0) * share
+    for _, entry, _, _, cost in runs:
+        total += cost * share_after(parse_iso(str(entry.get("started") or "")), t, since)
     return total
+
+
+def figure_held(scope, at):
+    """{run id: USD} of what a Console figure of `scope` read at `at` already holds of the runs that were going then,
+    kept with the figure (balance_store_manual): for each run in progress now, and each one logged since `at`, that
+    began before it, its cost less the share after `at` (share_after). For a figure typed in as it is read (`at` is
+    now) that is each run's cost so far, exactly; only a figure dated back (--at) rests on the even spread, once, here.
+    From then on such a run counts what it spends beyond this (credits_forecast), however unevenly it spends. A run
+    logged before orch kept its start holds nothing: it counts whole, so less is left, never more."""
+    _live_runs_memo.update(at=None, runs=None)
+    t, held = now(), {}
+    for rid, entry, _, _, cost in live_runs():
+        if entry.get("label") == scope:
+            held[rid] = cost * (1.0 - share_after(parse_iso(str(entry.get("started") or "")), t, at))
+    for r in spend_cache_update()[0]:
+        ts = parse_iso(str(r.get("ts") or ""))
+        if r.get("label") == scope and r.get("id") and ts is not None and ts >= at:
+            held[r["id"]] = float(r.get("cost") or 0) * (1.0 - share_after(parse_iso(str(r.get("from") or "")), ts, at))
+    return {rid: round(usd, 6) for rid, usd in held.items() if usd > 0}
 
 
 def _scope_records(config, scope, where, records, start):
@@ -742,7 +774,7 @@ def spend_start(scope, where, likely=None):
         if refusal:
             return False, refusal
     eff = resolve_spend(config, scope, where)
-    spent = current_spend(scope, where) + live_spend(scope, where, config=config)[0]
+    spent = scope_spent(scope, where, config=config)
     limit = _limit_number(eff)
     if limit is None:
         return True, None

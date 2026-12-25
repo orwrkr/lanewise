@@ -2,6 +2,10 @@
 
 def read_body(a):
     if a.prompt_file:
+        problem = private_prompt_refusal(a.prompt_file, a.provider, False)
+        if problem:
+            print("orch: %s" % problem, file=sys.stderr)
+            raise SystemExit(2)
         body = Path(a.prompt_file).read_text(encoding="utf-8")
     elif not sys.stdin.isatty():
         body = sys.stdin.read()

@@ -96,6 +96,10 @@ CTX_TOLERANCE = 1 / 16.0            # Ollama: a loaded context this much above w
 MANAGED_RISKY = ("env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper",
                  "customHeadersHelper", "policyHelper", "processWrapper", "hooks", "forceLoginMethod",
                  "forceLoginGatewayUrl", "inferenceIdpOidc", "modelOverrides", "managedMcpServers")
+# …and these, under `permissions`, add to what the run may do (a command allowed there can open its own connection);
+# the modes in MANAGED_MODES add nothing
+MANAGED_PERMISSIONS = ("allow", "additionalDirectories", "defaultMode")
+MANAGED_MODES = ("default", "plan", "dontAsk")
 MANAGED_POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
 MANAGED_PLIST = "com.anthropic.claudecode.plist"
 UNREADABLE = object()
@@ -317,13 +321,14 @@ def note_key(backend, instance):
 
 
 def read_notes():
-    """{key: entry} of the notes file, {} when there is none, None when it cannot be read. A note of the old format
-    (one instance, no backend) is read as one LM Studio entry."""
+    """{key: entry} of the notes file, {} when there is none, None when it is not a notes file. One that cannot be
+    read now raises OSError: it is kept, not written over. A note of the old format (one instance, no backend) is read
+    as one LM Studio entry."""
     try:
         doc = json.loads(left_file().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
+    except ValueError:
         return None
     if isinstance(doc, dict) and isinstance(doc.get("loaded"), dict):
         return {k: v for k, v in doc["loaded"].items() if isinstance(k, str) and isinstance(v, dict)}
@@ -359,7 +364,7 @@ def change_notes(change):
     try:
         with NoteLock():
             entries = read_notes()
-            entries = {} if entries is None else entries        # unreadable: replaced by what is written
+            entries = {} if entries is None else entries        # not a notes file: replaced by what is written
             if change(entries):
                 write_notes(entries)
             return True
@@ -455,10 +460,10 @@ def sweep_left_loaded():
     try:
         with NoteLock():
             entries = read_notes()
-            if entries is None:                 # unreadable: nothing in it can be unloaded
+            if entries is None:                 # not a notes file: nothing in it can be unloaded
                 write_notes({})
                 return
-    except (S.Unavailable, OSError):
+    except (S.Unavailable, OSError):            # it cannot be read now: kept, the next run tries again
         say("could not read the loaded-instance notes in %s" % left_file().name)
         return
     for key, mark in sorted(entries.items()):
@@ -487,7 +492,7 @@ def unload_noted(mark, why):
                 continue
             for inst in S._dicts(m.get("loaded_instances")):
                 ctx = S.ctx_number(S._dict(inst.get("config")).get("context_length"))
-                if inst.get("id") == mark["instance"] and ctx == mark.get("context"):
+                if inst.get("id") == mark["instance"] and mark.get("context") in (None, ctx):
                     say("unloading %s, which %s" % (mark["instance"], why))
                     S.call(url, "/api/v1/models/unload", {"instance_id": mark["instance"]}, timeout=15)
     except (S.Refused, S.Down):
@@ -534,11 +539,12 @@ def reconcile_load(server, model_id, before, wait):
     end = time.time() + wait
     while True:
         try:
-            new = [i for i, _ in server.instances(model_id, 10) if i not in before]
+            new = [(i, ctx) for i, ctx in server.instances(model_id, 10) if i not in before]
         except (S.Down, S.TimedOut, S.ServerError):
             new = []
-        for instance in new:
+        for instance, ctx in new:
             say("unloading %s, which this run's load left behind" % instance)
+            remember_loaded(server.url, model_id, instance, ctx)       # the note goes with a successful unload
             unload(server, instance)
         if new or time.time() >= end:
             return
@@ -713,7 +719,8 @@ def agent_tools():
         raise S.Refused("a local agent run reaches no network: drop the --allow WebFetch / WebSearch rule")
     if os.environ.get("ORCH_MODE") != "write":
         for rule in (os.environ.get("ORCH_ALLOW") or "").splitlines():
-            if re.match(r"^\s*Bash\s*(?:\([\s*:]*\))?\s*$", rule):
+            # no command, or a wildcard where its name should be (`*` matches slashes and spaces too: ./* is any command)
+            if re.match(r"\s*Bash\s*(\(\s*([^\s*:]*/)?([*:)]|$)|$)", rule):
                 raise S.Refused("--allow %r allows every command, and an analysis run changes nothing: name the "
                                 "commands instead (--allow 'Bash(<command>:*)')" % rule.strip())
     wanted = [t.strip() for t in (os.environ.get("ORCH_LOCAL_AGENT_TOOLS") or "").split(",") if t.strip()]
@@ -751,6 +758,10 @@ def risky_keys(doc):
             value = {k: v for k, v in value.items() if not (k in QUIET_VARS and str(v).strip().lower() in ("1", "true"))}
         if value is not None and value not in ({}, [], ""):
             found.append(key)
+    rules = doc.get("permissions")
+    for key in MANAGED_PERMISSIONS if isinstance(rules, dict) else ():
+        if rules.get(key) and not (key == "defaultMode" and rules[key] in MANAGED_MODES):
+            found.append("permissions." + key)
     return found
 
 
@@ -1020,11 +1031,12 @@ def run_claude(run_dir, private, cmd, env, model, left, on_usage=None):
     process)."""
     state = {"proc": None, "expired": False, "timed_out": False, "tools": []}
 
-    def end_worker():
-        """End the process if it still runs."""
+    def end_worker(timed_out=False):
+        """End the process if it still runs. `timed_out`: because the time is up."""
         proc = state["proc"]
         if proc is None or proc.poll() is not None:
             return
+        state["timed_out"] = state["timed_out"] or timed_out
         identity = S.process_identity(proc.pid)
         try:
             if identity is None or not identity.kill_tree():
@@ -1033,21 +1045,14 @@ def run_claude(run_dir, private, cmd, env, model, left, on_usage=None):
             if identity is not None:
                 identity.close()
 
-    def running():
-        proc = state["proc"]
-        return proc is not None and proc.poll() is None
-
     def on_deadline():
         state["expired"] = True
-        if running():                       # said before the kill, which the run's own return may overtake
-            state["timed_out"] = True
-            end_worker()
+        end_worker(timed_out=True)
 
     def on_start(proc):
         state["proc"] = proc
-        if state["expired"] and running():  # the deadline came before the process did
-            state["timed_out"] = True
-            end_worker()
+        if state["expired"]:                # the deadline came before the process did
+            end_worker(timed_out=True)
 
     timer = threading.Timer(left(), on_deadline)
     timer.daemon = True
@@ -1113,9 +1118,22 @@ def agent_usage(run_dir, spec, result, load_time):
 
 
 def mark_partial(text):
-    """A report that says DONE, made PARTIAL."""
-    first = re.match(r"STATUS:[ \t]*DONE\b", text)
-    return "STATUS: PARTIAL" + text[first.end():] if first else text
+    """A report that says DONE, or no STATUS at all, made PARTIAL: orch takes the first line that has one, and of a
+    private run only what the answer begins with."""
+    first = re.search(r"^[ \t]*STATUS:[ \t]*(DONE|PARTIAL|BLOCKED)\b", text, re.M)
+    word = first.group(1) if first and first.group(1) != "DONE" else "PARTIAL"
+    if first:
+        text = text[:first.start(1)] + word + text[first.end(1):]
+    return text if re.match(r"\s*STATUS:", text) else "STATUS: %s\n%s" % (word, text)
+
+
+def context_now(server, model):
+    """The context Ollama has the model loaded with, or None when it is not loaded or does not say."""
+    try:
+        loaded = server.loaded() or {}
+    except (S.Down, S.TimedOut, S.ServerError):
+        return None
+    return max([loaded[n] for n in model["names"] if n in loaded] or [0]) or None
 
 
 def run_agent(run_dir, private, name, model_id):
@@ -1184,6 +1202,9 @@ def run_agent(run_dir, private, name, model_id):
                 env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir, tmp_dir)
                 result, rc, used, timed_out = run_claude(run_dir, private, cmd, env, request_model, left, on_usage)
                 server_up = server.up()
+                # a model that someone else loaded with a context of its own gets the server's default when Ollama
+                # loads it again (it went idle, or a request asked for other options)
+                ctx_after = context_now(server, model) if name == "ollama" else None
             finally:
                 if kept:
                     for folder in (config_dir, tmp_dir):
@@ -1208,9 +1229,14 @@ def run_agent(run_dir, private, name, model_id):
         cut = ("a request reached the model's context: %d input tokens + %d for the answer, in a context of %d, so the "
                "server may have cut the conversation and the result may miss a part of it: split the task or raise "
                "agent_ctx" % (seen["input"], max_output, loaded_ctx))
+    if ctx_after and ctx_after < ctx:
+        cut = ("the Ollama server loaded the model again during the run, with a context of %d, below agent_ctx=%d, so it "
+               "may have cut the conversation and the result may miss a part of it: set OLLAMA_CONTEXT_LENGTH for that "
+               "server, or quit it so that orch starts its own" % (ctx_after, ctx))
+    written = tool_call_as_text(str(result.get("result") or ""), used)
+    if cut:
         result["result"] = mark_partial(str(result.get("result") or ""))
     H.write_output(result)
-    written = tool_call_as_text(str(result.get("result") or ""), used)
     if written:
         note = ("the model wrote a %s call as text instead of calling the tool: try a model with better tool use (orch "
                 "local scan shows which report it), fewer agent_tools, agent_full_prompt off" % written)
@@ -1517,6 +1543,7 @@ def lead_settings_risks(doc):
     keys = risky_keys(doc)
     if not isinstance(doc, dict):
         return keys
+    keys = [k for k in keys if not k.startswith("permissions.")]    # judged below: a specific allow rule stays
     keys += [k for k in LEAD_USER_RISKY if doc.get(k) not in (None, [], {}, "")]
     perms = doc.get("permissions")
     if perms is not None and not isinstance(perms, dict):

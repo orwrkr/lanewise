@@ -19,6 +19,11 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Parked
 
+- **Plan credits: three low findings of the 0.58.0 cross-check.** *product* The `TIGHT` forecast knows only the first
+  of several planned free resets; the status views read the ledger before the list of runs, so a run that just ended
+  can be missing for one update; the sweep looks only in the ledger's last 2 MB, so a killed run's line can repeat.
+  Parked: rated low and left out so that 0.58.0 ships.
+
 - **A Gemini executor.** *product* Gemini CLI fits the adapter contract technically:
   - headless `-p` with JSON output;
   - a read-only plan mode;

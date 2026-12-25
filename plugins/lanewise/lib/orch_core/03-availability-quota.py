@@ -76,7 +76,7 @@ def availability(key, prof=None):
     if len(parts) == 2 and is_family(provider, parts[1]):
         at = prof.label if prof is not None else parts[0]
         allow = (prof.data.get("models") or None) if prof is not None else None
-        resolved = resolve_cached(provider, at, parts[1], allow, prof=prof)
+        resolved = resolve_cached(provider, at, parts[1], allow, prof=prof, entry={} if prof is None else None)
         if resolved != parts[1] or at != parts[0]:
             keys = key_chain(at + "/" + resolved) + [k for k in keys if k not in key_chain(at + "/" + resolved)]
     found = [(k, entries[k]) for k in keys if entries.get(k)]

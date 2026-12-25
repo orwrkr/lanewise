@@ -208,6 +208,8 @@ contains "$out" "no list (runs go to another endpoint (ORCH_DEEPSEEK_BASE_URL)" 
 contains "$out" "deepseek-pro  deepseek-v4-pro  unchecked" "…and the family stays on its known version, unchecked"
 out=$(ORCH_HOME="$NN" ORCH_MODEL_LISTS=on ORCH_DEEPSEEK_MODELS_URL=http://models.invalid/models $ORCH registry models)
 contains "$out" "ORCH_DEEPSEEK_MODELS_URL must be an https address (http only for a loopback one)" "a plain-http list address off loopback is refused"
+out=$(ORCH_HOME="$NN" ORCH_MODEL_LISTS=on ORCH_DEEPSEEK_MODELS_URL=https:// $ORCH registry models)
+contains "$out" "ORCH_DEEPSEEK_MODELS_URL must be an https address (http only for a loopback one)" "an https list address without a host is refused too"
 [[ $(nm_ds_reads) -eq $dsn ]] && ok "…neither sends a request" || bad "a withheld list was read"
 out=$(ORCH_HOME="$NN" ORCH_MODEL_LISTS=on ORCH_DEEPSEEK_BASE_URL=https://gateway.invalid/anthropic ORCH_DEEPSEEK_MODELS_URL="$NURL" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 $ORCH registry models)
 contains "$out" "deepseek-pro  deepseek-v4.1-pro" "another endpoint with its own ORCH_DEEPSEEK_MODELS_URL: that list is read"
@@ -266,6 +268,12 @@ nm profile set codex other --models gpt-6.1-terra >/dev/null
 out=$(FAKE_CODEX=ok nm run codex --profile other --model sol "x"); rc=$?
 expect_rc 75 $rc "a profile that allows no Sol version refuses sol"
 contains "$out" "not allowed (allowed: gpt-6.1-terra)" "…naming the versions it allows"
+nm profile set codex oldpin --models gpt-6.9-sol >/dev/null
+out=$(FAKE_CODEX=ok nm run codex --profile oldpin --model sol "x"); rc=$?
+expect_rc 0 $rc "profile models [gpt-6.9-sol] (none of them listed) and the family sol: runs"
+[[ $(nm_exec_model) == gpt-6.9-sol ]] && ok "…the newest version the profile names (-m gpt-6.9-sol)" || bad "ran $(nm_exec_model)"
+contains "$out" "→ gpt-6.9-sol, not the newest gpt-6.11-sol: the profile does not allow gpt-6.11-sol" "…and says why it is not the newest"
+nm profile rm codex oldpin --force >/dev/null
 # quota check resolves a family as the run does: under the bound profile, with the versions its `models` allow
 nm profile use codex pin >/dev/null
 nm registry models --refresh >/dev/null             # codex@pin's list: gpt-6.11-sol, gpt-6.2-sol
@@ -300,6 +308,11 @@ contains "$out" "codex/sol-xhigh *sol→gpt-6.11-sol" "registry show: max_effort
 out=$(FAKE_CODEX=ok nm run codex --model sol --effort xhigh "x")
 [[ $(nm_exec_model) == gpt-6.11-sol ]] && ok "…as the run does" || bad "ran $(nm_exec_model)"
 nm profile use codex inherit >/dev/null; nm profile rm codex capped --force >/dev/null
+# quota check names no effort: it resolves the family at the newest allowed version, not a slot's own effort
+nm quota set codex/gpt-6.11-sol exhausted >/dev/null
+out=$(FAKE_CODEX=ok nm run codex --model sol --effort xhigh "x"); expect_rc 0 $? "a block on gpt-6.11-sol does not stop the xhigh run, which resolves to gpt-6.10-sol"
+out=$(nm quota check codex/sol); expect_rc 75 $? "quota check codex/sol (no effort) resolves at the newest gpt-6.11-sol, which is blocked"
+nm quota clear codex/gpt-6.11-sol >/dev/null
 
 # ── a list without a member of the family: "not listed", a warning, not "no model list"
 nm_catalog gpt-6.11-sol gpt-6.2-sol gpt-6.1-terra gpt-6-luna
@@ -346,6 +359,9 @@ cxp=$(nm_codex_reads)
 out=$(nm registry models --refresh)
 contains "$out" "Codex — off here" "a provider whose profile is off: registry models says so"
 [[ $(nm_codex_reads) -eq $cxp ]] && ok "…and reads no list for it" || bad "read a list for an off profile"
+nm quota set codex/gpt-6.11-sol exhausted >/dev/null
+out=$(nm quota check codex/sol); expect_rc 0 $? "an off profile: quota check codex/sol uses the version this plugin knows, not a stored list"
+nm quota clear codex/gpt-6.11-sol >/dev/null
 nm profile use codex inherit >/dev/null
 cp "$NDIR/profiles.json" "$T/nm-profiles.bak"
 printf '{not json' > "$NDIR/profiles.json"
@@ -356,6 +372,11 @@ contains "$out" "DeepSeek — PROFILE_ERROR: " "…for each provider"
 out=$(nm registry show 2>&1)
 contains "$out" "codex: PROFILE_ERROR" "…registry show too"
 [[ $(nm_codex_reads) -eq $cxp && $(nm_ds_reads) -eq $dsp ]] && ok "…no list is read and no key sent" || bad "a list was read with profiles unreadable"
+nm quota set codex/gpt-6.11-sol exhausted >/dev/null
+out=$(nm quota check codex/sol); expect_rc 0 $? "unreadable profiles: quota check codex/sol uses the version this plugin knows, not a stored list"
+nm quota set codex/sol exhausted >/dev/null
+out=$(nm quota check codex/sol); expect_rc 75 $? "…and still sees a block on the family itself"
+nm quota clear codex/sol >/dev/null; nm quota clear codex/gpt-6.11-sol >/dev/null
 cp "$T/nm-profiles.bak" "$NDIR/profiles.json"
 
 # ── the list read's timeout stops codex's whole process tree
@@ -406,6 +427,11 @@ assert m.price_assumed_from("deepseek-v4.1-pro[1m]", "deepseek") == "deepseek-v4
 assert m.price_assumed_from("deepseek-v4.1-pro-1214", "deepseek") is None   # a dated id is no family member
 assert m.price_for("no-such-model", "deepseek")["input"] == 3.0          # no family: the default, as before
 assert m.usage_cost({"input_tokens": 1000000, "output_tokens": 0}, "codex", "gpt-6.11-sol") == own["input"] > 0
+# a family's own name (the provider's moving alias) gets its family's newest price, not the default's
+assert m.price_entry("terra", "codex") == m.price_entry("gpt-6.1-terra", "codex")
+assert m.price_assumed_from("terra", "codex") == "gpt-6.1-terra"
+assert m.price_entry("deepseek-pro", "deepseek") == m.price_entry("deepseek-v4-pro", "deepseek")
+assert m.price_assumed_from("deepseek-pro", "deepseek") == "deepseek-v4-pro"
 # a newer major version: each rate the higher of the family's newest price and the default
 v5, v4, dflt = m.price_entry("deepseek-v5-pro", "deepseek"), m.price_entry("deepseek-v4-pro", "deepseek"), m.load_prices()["default"]
 assert v5["input"] == max(v4["input"], dflt["input"]) and v5["output"] == max(v4["output"], dflt["output"]), v5
@@ -444,6 +470,9 @@ with mock.patch.object(m, "load_prices", return_value=table):
     assert look("gpt-4-sol") == (table["default"], None)                  # an older major borrows nothing
     r, src = look("gpt-6.5-luna")                                         # gpt-6-luna's entry ended: not lent
     assert (r["input"], src) == (3.0, "gpt-5-luna or the default rate, the higher"), (r, src)
+    r, src = look("luna")          # the family's own name is its newest version known: gpt-6, a newer major than gpt-5
+    assert (r["input"], src) == (3.0, "gpt-5-luna or the default rate, the higher"), (r, src)
+    assert look("sol") == (table["usd_per_1m_tokens"]["gpt-6.2-sol"], "gpt-6.2-sol")
     assert all(m.price_for(x, "codex", when)["input"] > 0 for x in ("gpt-6.10-sol", "gpt-7-sol", "gpt-6.5-luna", "gpt-4-sol"))
 print("PRICES-OK")
 EOF
@@ -456,6 +485,15 @@ contains "$out" "price assumed from deepseek-v4-pro" "the run's estimate says it
 run_rec=$(nm_last_run)
 $PY -c 'import sys; m, cost, src, st = sys.argv[1].split(" "); sys.exit(0 if m == "deepseek-v4.1-pro" and float(cost) > 0 and src == "deepseek-v4-pro" else 1)' "$run_rec" \
   && ok "the usage log: the resolved version, a cost above zero, and the id its price came from" || bad "ledger: $run_rec"
+# every DeepSeek Pro id, dated or preview, is told it cannot see images
+out=$(FAKE_CLAUDE=ok nm run deepseek --model deepseek-v4.1-pro-1214 "x"); rc=$?
+expect_rc 0 $rc "a dated DeepSeek Pro id runs as pinned"
+check 'a[a.index("--model") + 1] == "deepseek-v4.1-pro-1214" and r["no_vision"] and not r["pdf_pages"]' "…and is told it cannot see images"
+out=$(FAKE_CLAUDE=ok nm run deepseek --model deepseek-v4.1-pro-preview "x"); rc=$?
+expect_rc 0 $rc "a preview DeepSeek Pro id runs as pinned"
+check 'a[a.index("--model") + 1] == "deepseek-v4.1-pro-preview" and r["no_vision"] and not r["pdf_pages"]' "…and is told it cannot see images"
+out=$(FAKE_CLAUDE=ok nm run deepseek --model deepseek-v4.1-pro-2026-12-14 "x")
+check 'a[a.index("--model") + 1] == "deepseek-v4.1-pro-2026-12-14" and r["no_vision"]' "a date with dashes: told it cannot see images too"
 # a list withheld from the profile (runs go to another endpoint) is not used from storage either: launch and quota check
 # take the version this plugin knows; a run records nothing, so the next run with the list says no move
 nmw() { ORCH_HOME="$NH" ORCH_MODEL_LISTS=on ORCH_DEEPSEEK_BASE_URL=https://gateway.invalid/anthropic $ORCH "$@"; }
@@ -483,7 +521,7 @@ loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
 entry = {"models": ["deepseek-v4.1-pro", "deepseek-v4-pro"]}
 def run(slot, allow):
-    return m.resolve_model("deepseek", "deepseek", slot, record=False, entry=entry, allow=allow)["model"]
+    return m.resolve_model("deepseek", "deepseek", slot, entry=entry, allow=allow)["model"]
 cases = [("deepseek-pro[1m]", ["deepseek-v4-pro[1m]"], "deepseek-v4-pro[1m]"),   # a variant pin under its slot: once
          ("deepseek-pro[1m]", ["deepseek-v4-pro"], "deepseek-v4-pro[1m]"),       # a plain pin under a [1m] slot
          ("deepseek-pro[1m]", ["deepseek-v3-pro"], "deepseek-v3-pro[1m]"),       # …one the list lacks
@@ -547,6 +585,167 @@ out=$(nu2 registry update); rc=$?
 expect_rc 1 $rc "registry update: your effort changed next to the pinned model is no pin"
 contains "$out" "nothing written: 1 conflict between your edits" "…the hunk stays a conflict, counted and reported"
 lacks "$out" "kept your model" "…and no pin is claimed"
+
+# ── a model list larger than 64 KiB is read and cached (not called "not JSON")
+big=$($PY -c 'import json; print(json.dumps(["deepseek-extra-%04d" % i for i in range(4000)]))')
+nm_ds "$big"
+out=$(nm registry models --refresh)
+contains "$out" "DeepSeek — list from DeepSeek GET /models, read" "a model list larger than 64 KiB is read and cached"
+max_out=$(NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 $PY - "$(native "$PLUGIN/bin/orch")" "$NH" "$NURL" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+os.environ["ORCH_HOME"] = sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
+m.BALANCE_ANSWER_MAX = 65536
+try:
+    print("MAX-BAD read %d entries" % len(m.balance_get(sys.argv[3], "sk-fake-models", "DeepSeek")["data"]))
+except m.BalanceError as ex:
+    print("MAX-OK" if "DeepSeek sent an answer over" in str(ex) else "MAX-BAD %s" % ex)
+EOF
+)
+contains "$max_out" "MAX-OK" "…but an answer without end is not: past the limit it is an error, not memory"
+
+# ── an unreadable models.json: a record or a list read skips the write and keeps the file
+mkdir -p "$T/nm-f3"
+unread_out=$($PY - "$(native "$PLUGIN/bin/orch")" "$(native "$T/nm-f3")" <<'EOF'
+import importlib.machinery, importlib.util, json, os, sys
+os.environ["ORCH_HOME"] = sys.argv[2]
+os.environ["ORCH_MODEL_LISTS"] = "on"
+loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
+os.makedirs(sys.argv[2], exist_ok=True)
+before = {"lists": {"codex": {"provider": "codex", "models": ["gpt-6.11-sol"], "read_at": "2026-12-01T00:00:00+00:00"}},
+          "resolved": {"codex/sol": {"model": "gpt-6.11-sol", "was": "gpt-6.2-sol"}},
+          "news": [{"key": "codex/terra", "model": "gpt-6.1-terra", "was": "gpt-6-sol"}]}
+path = m.MODELS_FILE
+path.write_text(json.dumps(before), encoding="utf-8")
+real = m._read_text_retry
+def fail(p, encoding="utf-8"):
+    if str(p) == str(path):
+        raise PermissionError("denied")
+    return real(p, encoding)
+m._read_text_retry = fail
+try:
+    m.model_record("codex", "codex", {"family": "sol", "model": "gpt-6.10-sol", "newest": "gpt-6.10-sol", "how": "list"})
+    recorded = True
+except Exception:
+    recorded = False
+after = json.loads(path.read_text(encoding="utf-8"))
+ok1 = (not recorded) and after == before
+m.codex_model_list = lambda *a, **k: (["gpt-6.11-sol"], {})
+entry, err = m.refresh_model_list("codex", m.Profile("codex", "codex", {}, "built-in", False), sys.argv[2], force=True)
+after2 = json.loads(path.read_text(encoding="utf-8"))
+ok2 = bool(err) and "unreadable" in err and after2 == before
+print("UNREADABLE-OK" if ok1 and ok2 else "UNREADABLE-BAD %s %s %r %r" % (ok1, ok2, err, after2))
+# a busy lock: the stored list still serves, except one withheld from the profile (its runs go to another endpoint)
+m._read_text_retry = real
+before["lists"]["deepseek"] = {"provider": "deepseek", "models": ["deepseek-v4.1-pro"], "read_at": "2026-12-01T00:00:00+00:00"}
+path.write_text(json.dumps(before), encoding="utf-8")
+def busy(*a, **k):
+    raise m.StateError("shared state busy")
+m.state_lock = busy
+stored = m.refresh_model_list("codex", m.Profile("codex", "default", {}, "built-in", False), sys.argv[2])
+os.environ["ORCH_DEEPSEEK_BASE_URL"] = "https://gateway.invalid/anthropic"
+withheld = m.refresh_model_list("deepseek", m.Profile("deepseek", "default", {}, "built-in", False), sys.argv[2])
+print("BUSY-OK" if stored[0].get("models") == ["gpt-6.11-sol"] and "busy" in stored[1] and not withheld[0].get("models")
+      and "another endpoint" in withheld[1] else "BUSY-BAD %r %r" % (stored, withheld))
+EOF
+)
+contains "$unread_out" "BUSY-OK" "a busy lock: the stored list is used, a withheld one is not"
+contains "$unread_out" "UNREADABLE-OK" "an unreadable models.json: a record or a list read skips the write and keeps the file"
+
+# ── a move is recorded and announced only when a run starts and takes the newest, never for a refused run
+# (quota block after resolution, a profile pinned to an older version, an effort-limited resolution)
+mk_nhome() { mkdir -p "$T/$1"; }
+nhome() { local h=$1; shift; ORCH_HOME="$(native "$T/$h")" ORCH_MODEL_LISTS=on FAKE_CODEX_MODELS="$(native "$NCAT")" $ORCH "$@"; }
+mk_nhome nm-f1
+nm_catalog gpt-6.11-sol gpt-6.2-sol
+nhome nm-f1 quota set codex/gpt-6.11-sol exhausted >/dev/null
+out=$(FAKE_CODEX=ok nhome nm-f1 run codex --model sol "x"); rc=$?
+expect_rc 75 $rc "a run blocked on the resolved version does not start"
+lacks "$out" "now runs" "…and announces no move"
+lacks "$out" "its newest is now" "…not even its newest"
+lacks "$(nhome nm-f1 status)" "Newer models in use" "…records none: status has no move to show"
+nhome nm-f1 quota clear codex/gpt-6.11-sol >/dev/null
+out=$(FAKE_CODEX=ok nhome nm-f1 run codex --model sol "x"); rc=$?
+expect_rc 0 $rc "the next run, unblocked, starts"
+contains "$out" "orch: Codex sol now runs gpt-6.11-sol (was gpt-6.2-sol): the newest version the provider lists" "…and the move is still announced"
+contains "$(flat "$(nhome nm-f1 status)")" "Codex sol now gpt-6.11-sol (was gpt-6.2-sol)" "…and status shows it once"
+mk_nhome nm-f2
+nm_catalog gpt-6.11-sol
+nhome nm-f2 profile set codex pin61 --models gpt-6.1-sol >/dev/null
+out=$(FAKE_CODEX=ok nhome nm-f2 run codex --profile pin61 --model sol "x"); rc=$?
+expect_rc 0 $rc "a profile pinned to gpt-6.1-sol runs sol as gpt-6.1-sol"
+[[ $(nm_exec_model) == gpt-6.1-sol ]] && ok "…the pinned version" || bad "ran $(nm_exec_model)"
+lacks "$(nhome nm-f2 status)" "Newer models in use" "a run that does not take the newest records no move for status"
+nhome nm-f2 profile use codex pin61 >/dev/null
+out=$(nhome nm-f2 registry models)
+lacks "$out" "was gpt-6.2-sol" "registry models shows no 'was' beside the version the profile actually runs"
+contains "$out" "gpt-6.1-sol.*the profile does not allow gpt-6.11-sol" "…and says why it is not the newest"
+nhome nm-f2 profile set codex pin62 --models gpt-6.2-sol >/dev/null
+out=$(FAKE_CODEX=ok nhome nm-f2 run codex --profile pin62 --model sol "x"); rc=$?
+expect_rc 0 $rc "a profile pinned to gpt-6.2-sol runs sol as gpt-6.2-sol"
+nhome nm-f2 profile use codex pin62 >/dev/null
+lacks "$(nhome nm-f2 registry models)" "was gpt-6.2-sol" "…and 'was' never equals the version it runs"
+lacks "$(nhome nm-f2 status)" "Newer models in use" "…and status has no move"
+mk_nhome nm-f3b
+nm_catalog gpt-6.11-sol@low,medium,high gpt-6.10-sol@low,medium,high,xhigh
+out=$(FAKE_CODEX=ok nhome nm-f3b run codex --model sol --effort xhigh "x"); rc=$?
+expect_rc 0 $rc "an effort-limited run takes gpt-6.10-sol"
+contains "$out" "→ gpt-6.10-sol, not the newest gpt-6.11-sol: gpt-6.11-sol does not support effort xhigh" "…and says the newest is gpt-6.11-sol"
+lacks "$(nhome nm-f3b status)" "Newer models in use" "an effort-limited run that takes an older version records no move for status"
+out=$(FAKE_CODEX=ok nhome nm-f3b run codex --model sol --effort high "x")
+contains "$out" "orch: Codex sol now runs gpt-6.11-sol (was gpt-6.2-sol)" "the first run that takes the newest announces the move, also after one held to an older version"
+contains "$(flat "$(nhome nm-f3b status)")" "Codex sol now gpt-6.11-sol (was gpt-6.2-sol)" "…and status shows it"
+# the move is recorded after the run: whatever happens there (here a Ctrl-C while it waits for the lock), the run is logged
+mk_nhome nm-f6
+ctrl_out=$(ORCH_HOME="$(native "$T/nm-f6")" ORCH_MODEL_LISTS=on FAKE_CODEX_MODELS="$(native "$NCAT")" FAKE_CODEX=ok $PY - "$(native "$PLUGIN/bin/orch")" <<'EOF'
+import importlib.machinery, importlib.util, json, sys
+loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
+def interrupted(*a, **k):
+    raise KeyboardInterrupt
+m.model_record = interrupted
+sys.argv[1:] = ["run", "codex", "--model", "sol", "x"]
+try:
+    m.main()
+except (KeyboardInterrupt, SystemExit):
+    pass
+try:
+    runs = [json.loads(l) for l in (m.ORCH_HOME / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
+except OSError:
+    runs = []
+runs = [r for r in runs if r.get("kind") == "run"]
+print("CTRL-OK" if [(r["model"], r["status"]) for r in runs] == [("gpt-6.11-sol", "OK")] else "CTRL-BAD %r" % runs)
+EOF
+)
+contains "$ctrl_out" "CTRL-OK" "a run whose move cannot be recorded is still watched to its end and logged"
+# a list that moves the family back drops a pending move; a family the list drops is no downgrade
+mk_nhome nm-f4
+nm_catalog gpt-6.11-sol
+FAKE_CODEX=ok nhome nm-f4 run codex --model sol "x" >/dev/null
+nm_catalog gpt-6.10-sol
+nhome nm-f4 registry models --refresh >/dev/null
+out=$(FAKE_CODEX=ok nhome nm-f4 run codex --model sol "x"); rc=$?
+expect_rc 0 $rc "a list that ends at gpt-6.10-sol runs it"
+[[ $(nm_exec_model) == gpt-6.10-sol ]] && ok "…gpt-6.10-sol" || bad "ran $(nm_exec_model)"
+lacks "$(nhome nm-f4 status)" "Newer models in use" "a list that moves the family back drops the pending move notice"
+mk_nhome nm-f5
+nm_catalog gpt-6.11-sol gpt-6.2-sol
+FAKE_CODEX=ok nhome nm-f5 run codex --model sol "x" >/dev/null
+nm_catalog gpt-6.1-terra
+nhome nm-f5 registry models --refresh >/dev/null
+out=$(FAKE_CODEX=ok nhome nm-f5 run codex --model sol "x"); rc=$?
+expect_rc 0 $rc "a list with no Sol model: the run warns"
+contains "$out" "lists no sol model" "…warns"
+lacks "$(nhome nm-f5 registry models)" "was gpt-6.11-sol" "a family the list drops is not shown as a downgrade with a 'was'"
+nm_catalog gpt-6.11-sol gpt-6.2-sol
+nhome nm-f5 registry models --refresh >/dev/null
+out=$(FAKE_CODEX=ok nhome nm-f5 run codex --model sol "x"); rc=$?
+expect_rc 0 $rc "a family listed again runs its newest"
+[[ $(nm_exec_model) == gpt-6.11-sol ]] && ok "…gpt-6.11-sol" || bad "ran $(nm_exec_model)"
+lacks "$out" "now runs" "when the family is listed again, a version that ran before is no news"
+contains "$(nhome nm-f5 registry models)" "sol.*gpt-6.11-sol" "registry models shows it again"
 
 $PY -c 'import sys, urllib.request; urllib.request.urlopen("http://127.0.0.1:%s/quit" % sys.argv[1], timeout=5).read()' "$(cat "$NPORT")" >/dev/null 2>&1
 wait "$NSRV" 2>/dev/null

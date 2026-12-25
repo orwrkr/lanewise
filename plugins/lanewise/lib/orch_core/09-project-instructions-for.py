@@ -72,8 +72,8 @@ def expand_imports(path, native, seen, depth=0, twin=None, source=None, private=
     return IMPORT_RE.sub(inline, text)
 
 
-def build_context(cwd, native, out, private=None):
-    """Write the project instructions an agent does not load natively to `out`; None if there are none. `private(path)`
+def context_text(cwd, native, private=None):
+    """The project instructions an agent does not load natively, as one text; None if there are none. `private(path)`
     says which files must not reach the agent (private paths, for a cloud executor): each is a marker line instead."""
     parts, seen = [], set()
     twin = main_folder_twin(cwd)
@@ -90,9 +90,15 @@ def build_context(cwd, native, out, private=None):
             if len(text) > CONTEXT_LIMIT:
                 text = text[:CONTEXT_LIMIT] + "\n…[truncated]"
             parts.append("# Project instructions (%s)\n\n%s" % (name, text))
-    if not parts:
+    return "\n\n---\n\n".join(parts) + "\n" if parts else None
+
+
+def build_context(cwd, native, out, private=None):
+    """Write context_text() to `out`; None if there are no instructions."""
+    text = context_text(cwd, native, private)
+    if text is None:
         return None
-    out.write_text("\n\n---\n\n".join(parts) + "\n", encoding="utf-8")
+    out.write_text(text, encoding="utf-8")
     return out
 
 

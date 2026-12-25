@@ -16,6 +16,9 @@ class BalanceError(Exception):
         self.rejected = rejected        # the provider refused the key (401/403): the caller names the variable
 
 
+BALANCE_ANSWER_MAX = 4 * 1024 * 1024      # bytes read of an answer; a model list of a large gateway fits well
+
+
 def balance_get(url, key, label):
     """GET `url` with the key as a bearer token → the parsed JSON object. Every failure is a BalanceError that says
     what went wrong without the key or the request headers; a redirect is never followed (it would carry the key on)."""
@@ -30,7 +33,7 @@ def balance_get(url, key, label):
                                                "User-Agent": "orch"})
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=BALANCE_TIMEOUT) as r:
-            raw = r.read(65536)
+            raw = r.read(BALANCE_ANSWER_MAX + 1)
     except urllib.error.HTTPError as ex:
         if ex.code in (401, 403):
             raise BalanceError("%s rejected the key (HTTP %d)" % (label, ex.code), rejected=True)
@@ -43,6 +46,8 @@ def balance_get(url, key, label):
         raise BalanceError("%s did not answer within %d s" % (label, BALANCE_TIMEOUT))
     except Exception as ex:
         raise BalanceError("no usable answer from %s (%s)" % (label, type(ex).__name__))
+    if len(raw) > BALANCE_ANSWER_MAX:
+        raise BalanceError("%s sent an answer over %d MB" % (label, BALANCE_ANSWER_MAX >> 20))
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError:
@@ -408,7 +413,7 @@ def api_keys_block(where):
     figure for the account with its age, the last failed fetch or that there is no balance API, a session budget, a
     fallback. A Claude plan's API credits have their own block (credits_blocks). Never fails: None."""
     try:
-        active = active_profiles(where)
+        active = [(prof, scope) for prof, scope in active_profiles(where) if scope]
         notes = {prof.label: "fallback for %s (%s)" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
                                                        fallback_cause_words(prof.fallback_cause))
                  for prof, _ in active if prof.fallback_from}
@@ -723,11 +728,14 @@ def parse_balance_at(text):
 
 @locked("home")
 def balance_store_manual(scope, amount, at):
-    """Keep a figure the user read off a provider's Console: the same lock and re-read as balance_store."""
+    """Keep a figure the user read off a provider's Console: the same lock and re-read as balance_store. With it,
+    `held`: what the figure already holds of the runs going when it was read (figure_held), so that each of them
+    counts only what it spends after it."""
     cache = read_json(BALANCE_FILE, {}, recover_corrupt=True)
     if not isinstance(cache, dict):
         cache = {}
-    cache[scope] = {"amount": amount, "currency": "USD", "at": iso_precise(at), "source": "manual"}
+    cache[scope] = {"amount": amount, "currency": "USD", "at": iso_precise(at), "source": "manual",
+                    "held": figure_held(scope, at)}
     write_json(BALANCE_FILE, cache)
 
 

@@ -21,9 +21,9 @@ with `--reset month|manual`.
 `cycle_day` each month (00:00 UTC), the limit defaults to `credits` and the mode to `stop`, since what is left at the end of a
 period expires and none carries over. A refusal for credits blocks the profile until the next period starts.
 They also keep a **reserve** (`credits_reserve`, default $3): a run whose likely cost (its `orch run --max-usd` cap,
-else the model's average over its last 10 runs on the key in 30 days, else twice the reserve) does not fit above it,
-beside what the runs in progress still likely spend, is refused with exit 75 `CREDITS_RESERVE`, and a run in progress
-stops (`SPEND_LIMIT`) when the key's runs from every session reach it — see `orch guide budget`, "A Claude plan's API
+else the model's average over its last 10 runs on the key in 30 days, else twice the reserve, at least $6) does not
+fit above it, beside what the runs in progress still likely spend, is refused with exit 75 `CREDITS_RESERVE`, and a run
+in progress stops (`SPEND_LIMIT`) when the key's runs from every session reach it — see `orch guide budget`, "A Claude plan's API
 credits". `--force` bypasses neither, nor a provider block of the credits: it is money. Keep plan credits on the
 shared counter: under a per-project counter their estimate and reserve see only that project's runs.
 
@@ -198,7 +198,8 @@ confirms what it found. Nothing happens by itself.
 
 `orch spend` is an **estimate of `orch`'s own runs** (tokens × prices). For a provider that reports a balance,
 `orch balance` also reads the provider's own figure with the key (`GET /user/balance` for DeepSeek) and keeps it in
-`~/.lanewise/balances.json`: per scope `{amount, currency, at}`, plus the last error and its time. A failed fetch keeps
+`~/.lanewise/balances.json`: per scope `{amount, currency, at}`, plus the last error and its time (a figure typed in:
+also `held`, what each run going then had spent, by run id). A failed fetch keeps
 the last amount; its age says how old it is. The currency is the provider's own (`$`, `¥` for CNY): nothing is
 converted, and the USD limits above stay as set by hand.
 

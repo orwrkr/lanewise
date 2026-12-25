@@ -46,9 +46,9 @@ FAST_MODEL = os.environ.get("ORCH_DEEPSEEK_FAST_MODEL") or "deepseek-flash"
 NO_KEY = "DEEPSEEK_API_KEY is not set — add a line DEEPSEEK_API_KEY=sk-… to %s (or the environment)"
 # Models that cannot see images: DeepSeek replaces an image in the request with the text "[Unsupported Image]", and a
 # worker that is not told may make up what it shows. Matched on the id without a "[1m]"-style suffix: every DeepSeek Pro
-# (deepseek-v4-pro, a dated or preview id such as deepseek-v4.1-pro-1214, and a newer version orch resolves the family
-# deepseek-pro to), and the family name itself.
-NO_VISION = re.compile(r"deepseek-(?:v\d+(?:\.\d+)*-)?pro(?:-[a-z0-9.]+)?")
+# (deepseek-v4-pro, a newer version orch resolves the family deepseek-pro to, a dated or preview id such as
+# deepseek-v4.1-pro-1214 or deepseek-v4.1-pro-2026-12-14), and the family name itself.
+NO_VISION = re.compile(r"deepseek-(?:v\d+(?:\.\d+)*-)?pro(?:-.+)?")
 NO_VISION_NOTE = (
     "This model cannot see images: an image or a PDF page you open arrives as the text `[Unsupported Image]`. "
     "Never describe or guess what an image shows; say that you could not see it, and stop that part of the task "

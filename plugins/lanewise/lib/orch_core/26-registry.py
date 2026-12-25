@@ -648,7 +648,7 @@ def registry_model_cell(model, pv, effort=None):
         return model
     if pv.get("profile") is not None:
         effort = profile_effort(pv["profile"], effort)
-    info = resolve_model(pv["provider"], pv["label"], model, record=False, effort=effort, allow=pv.get("allow"),
+    info = resolve_model(pv["provider"], pv["label"], model, effort=effort, allow=pv.get("allow"),
                          entry=pv.get("entry") or {})
     return "%s→%s" % (model, info["model"])
 

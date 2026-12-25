@@ -16,6 +16,9 @@ class BalanceError(Exception):
         self.rejected = rejected        # the provider refused the key (401/403): the caller names the variable
 
 
+BALANCE_ANSWER_MAX = 4 * 1024 * 1024      # bytes read of an answer; a model list of a large gateway fits well
+
+
 def balance_get(url, key, label):
     """GET `url` with the key as a bearer token → the parsed JSON object. Every failure is a BalanceError that says
     what went wrong without the key or the request headers; a redirect is never followed (it would carry the key on)."""
@@ -30,7 +33,7 @@ def balance_get(url, key, label):
                                                "User-Agent": "orch"})
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=BALANCE_TIMEOUT) as r:
-            raw = r.read()
+            raw = r.read(BALANCE_ANSWER_MAX + 1)
     except urllib.error.HTTPError as ex:
         if ex.code in (401, 403):
             raise BalanceError("%s rejected the key (HTTP %d)" % (label, ex.code), rejected=True)
@@ -43,6 +46,8 @@ def balance_get(url, key, label):
         raise BalanceError("%s did not answer within %d s" % (label, BALANCE_TIMEOUT))
     except Exception as ex:
         raise BalanceError("no usable answer from %s (%s)" % (label, type(ex).__name__))
+    if len(raw) > BALANCE_ANSWER_MAX:
+        raise BalanceError("%s sent an answer over %d MB" % (label, BALANCE_ANSWER_MAX >> 20))
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError:

@@ -142,10 +142,10 @@ PRICE_FIELDS = ("input", "cache_read", "cache_write", "output")
 def price_family_entry(m, rates, default=None, when=None):
     """(rates, assumed from) for a version prices.json does not price, from its family's versions priced at `when` (a
     dated entry that ended or has not begun does not count), else None. The same major version: the newest priced one
-    of that major (gpt-6.11-sol → gpt-6.2-sol); the family's own name (terra) too. A newer major version
-    (deepseek-v5-pro beside deepseek-v4-pro): each rate the higher of the family's newest priced version and the
-    default, and once any rate is the default's, without the family's off-peak discount. An older major version
-    borrows nothing. Never $0."""
+    of that major (gpt-6.11-sol → gpt-6.2-sol). A newer major version (deepseek-v5-pro beside deepseek-v4-pro): each
+    rate the higher of the family's newest priced version and the default, and once any rate is the default's, without
+    the family's off-peak discount. An older major version borrows nothing. The family's own name (terra) counts as
+    its newest version known here, priced or built in (MODEL_FAMILY_KNOWN). Never $0."""
     fam = model_family(m)
     if fam is None:
         return None
@@ -156,18 +156,16 @@ def price_family_entry(m, rates, default=None, when=None):
             active.append((v, k))
     if not active:
         return None
-    mine = family_version(fam[0], fam[1], m)
-    if mine:
-        same = [x for x in active if x[0][0] == mine[0]]
-        if same:
-            key = max(same)[1]
-            return _active_rate(rates[key], when), key
-        if mine[0] < max(active)[0][0]:
-            return None
+    mine = family_version(fam[0], fam[1], m) or max(
+        max(active)[0], family_version(fam[0], fam[1], MODEL_FAMILY_KNOWN[fam[0]][fam[1]]))
+    same = [x for x in active if x[0][0] == mine[0]]
+    if same:
+        key = max(same)[1]
+        return _active_rate(rates[key], when), key
+    if mine[0] < max(active)[0][0]:
+        return None
     key = max(active)[1]
     rate = _active_rate(rates[key], when)
-    if mine is None:                # the provider's own name for the family: its newest price as is
-        return rate, key
     base = _active_rate(default, when) if default else None
     if not isinstance(base, dict):
         return rate, key

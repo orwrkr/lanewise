@@ -882,9 +882,9 @@ def cmd_run(a):
         requested = a.model or (str(prof.data["models"][0]) if prof.data.get("models") else None)
         family = None
         if is_family(provider, requested):
-            refresh_model_list(provider, prof, cwd)
             family = resolve_model(provider, prof.label, requested, effort=profile_effort(prof, a.effort),
-                                   allow=prof.data.get("models") or None, record=False)
+                                   allow=prof.data.get("models") or None,
+                                   entry=refresh_model_list(provider, prof, cwd)[0])
         model, effort, notes, denied = profile_limits(prof, family["model"] if family and a.model else a.model,
                                                       a.effort, a.mode)
         if family and not a.model:
@@ -1060,14 +1060,6 @@ def cmd_run(a):
         deadline = (time.time() + timeout) if timeout else None
         spend_killed = None             # why a spend check stopped the run: cap, limit or reserve (run_stop_reason)
         try:
-            if family and family.get("how") in ("list", "provider"):   # a move is recorded once the run has started
-                try:
-                    family["changed"] = model_record(provider, prof.label, family["family"], family["newest"],
-                                                     ran=split_variant(family["model"])[0])
-                except Exception:
-                    pass
-            for line in model_run_notes(provider, prof.label, family):
-                print(line)
             while True:
                 heartbeat_session(meta["session"])     # at most one write a minute; a busy lock skips this beat
                 wait = SPEND_POLL_SECONDS
@@ -1215,6 +1207,9 @@ def cmd_run(a):
     elif handoff and status in ("PARTIAL", "BLOCKED"):
         print("The reclaimed task slot stays busy until orch handoff done %s." % handoff)
 
+    if family:      # only now: a refused run moves no family, and a busy lock or a closed stdout costs no watched run
+        for line in model_run_notes(prof.label, family, quietly(model_record, provider, prof.label, family)):
+            print(line)
     if not output.strip() and rc == 0 and not a.private:
         output = log_text[-a.max_chars:]
     shown = display_name(model) or ("(default: %s)" % display_name(usage["model"])

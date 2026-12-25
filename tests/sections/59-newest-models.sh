@@ -470,6 +470,9 @@ with mock.patch.object(m, "load_prices", return_value=table):
     assert look("gpt-4-sol") == (table["default"], None)                  # an older major borrows nothing
     r, src = look("gpt-6.5-luna")                                         # gpt-6-luna's entry ended: not lent
     assert (r["input"], src) == (3.0, "gpt-5-luna or the default rate, the higher"), (r, src)
+    r, src = look("luna")          # the family's own name is its newest version known: gpt-6, a newer major than gpt-5
+    assert (r["input"], src) == (3.0, "gpt-5-luna or the default rate, the higher"), (r, src)
+    assert look("sol") == (table["usd_per_1m_tokens"]["gpt-6.2-sol"], "gpt-6.2-sol")
     assert all(m.price_for(x, "codex", when)["input"] > 0 for x in ("gpt-6.10-sol", "gpt-7-sol", "gpt-6.5-luna", "gpt-4-sol"))
 print("PRICES-OK")
 EOF
@@ -489,6 +492,8 @@ check 'a[a.index("--model") + 1] == "deepseek-v4.1-pro-1214" and r["no_vision"] 
 out=$(FAKE_CLAUDE=ok nm run deepseek --model deepseek-v4.1-pro-preview "x"); rc=$?
 expect_rc 0 $rc "a preview DeepSeek Pro id runs as pinned"
 check 'a[a.index("--model") + 1] == "deepseek-v4.1-pro-preview" and r["no_vision"] and not r["pdf_pages"]' "…and is told it cannot see images"
+out=$(FAKE_CLAUDE=ok nm run deepseek --model deepseek-v4.1-pro-2026-12-14 "x")
+check 'a[a.index("--model") + 1] == "deepseek-v4.1-pro-2026-12-14" and r["no_vision"]' "a date with dashes: told it cannot see images too"
 # a list withheld from the profile (runs go to another endpoint) is not used from storage either: launch and quota check
 # take the version this plugin knows; a run records nothing, so the next run with the list says no move
 nmw() { ORCH_HOME="$NH" ORCH_MODEL_LISTS=on ORCH_DEEPSEEK_BASE_URL=https://gateway.invalid/anthropic $ORCH "$@"; }
@@ -516,7 +521,7 @@ loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
 entry = {"models": ["deepseek-v4.1-pro", "deepseek-v4-pro"]}
 def run(slot, allow):
-    return m.resolve_model("deepseek", "deepseek", slot, record=False, entry=entry, allow=allow)["model"]
+    return m.resolve_model("deepseek", "deepseek", slot, entry=entry, allow=allow)["model"]
 cases = [("deepseek-pro[1m]", ["deepseek-v4-pro[1m]"], "deepseek-v4-pro[1m]"),   # a variant pin under its slot: once
          ("deepseek-pro[1m]", ["deepseek-v4-pro"], "deepseek-v4-pro[1m]"),       # a plain pin under a [1m] slot
          ("deepseek-pro[1m]", ["deepseek-v3-pro"], "deepseek-v3-pro[1m]"),       # …one the list lacks
@@ -586,6 +591,19 @@ big=$($PY -c 'import json; print(json.dumps(["deepseek-extra-%04d" % i for i in 
 nm_ds "$big"
 out=$(nm registry models --refresh)
 contains "$out" "DeepSeek — list from DeepSeek GET /models, read" "a model list larger than 64 KiB is read and cached"
+max_out=$(NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 $PY - "$(native "$PLUGIN/bin/orch")" "$NH" "$NURL" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+os.environ["ORCH_HOME"] = sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
+m.BALANCE_ANSWER_MAX = 65536
+try:
+    print("MAX-BAD read %d entries" % len(m.balance_get(sys.argv[3], "sk-fake-models", "DeepSeek")["data"]))
+except m.BalanceError as ex:
+    print("MAX-OK" if "DeepSeek sent an answer over" in str(ex) else "MAX-BAD %s" % ex)
+EOF
+)
+contains "$max_out" "MAX-OK" "…but an answer without end is not: past the limit it is an error, not memory"
 
 # ── an unreadable models.json: a record or a list read skips the write and keeps the file
 mkdir -p "$T/nm-f3"
@@ -608,7 +626,7 @@ def fail(p, encoding="utf-8"):
     return real(p, encoding)
 m._read_text_retry = fail
 try:
-    m.model_record("codex", "codex", "sol", "gpt-6.10-sol")
+    m.model_record("codex", "codex", {"family": "sol", "model": "gpt-6.10-sol", "newest": "gpt-6.10-sol", "how": "list"})
     recorded = True
 except Exception:
     recorded = False
@@ -619,8 +637,21 @@ entry, err = m.refresh_model_list("codex", m.Profile("codex", "codex", {}, "buil
 after2 = json.loads(path.read_text(encoding="utf-8"))
 ok2 = bool(err) and "unreadable" in err and after2 == before
 print("UNREADABLE-OK" if ok1 and ok2 else "UNREADABLE-BAD %s %s %r %r" % (ok1, ok2, err, after2))
+# a busy lock: the stored list still serves, except one withheld from the profile (its runs go to another endpoint)
+m._read_text_retry = real
+before["lists"]["deepseek"] = {"provider": "deepseek", "models": ["deepseek-v4.1-pro"], "read_at": "2026-12-01T00:00:00+00:00"}
+path.write_text(json.dumps(before), encoding="utf-8")
+def busy(*a, **k):
+    raise m.StateError("shared state busy")
+m.state_lock = busy
+stored = m.refresh_model_list("codex", m.Profile("codex", "default", {}, "built-in", False), sys.argv[2])
+os.environ["ORCH_DEEPSEEK_BASE_URL"] = "https://gateway.invalid/anthropic"
+withheld = m.refresh_model_list("deepseek", m.Profile("deepseek", "default", {}, "built-in", False), sys.argv[2])
+print("BUSY-OK" if stored[0].get("models") == ["gpt-6.11-sol"] and "busy" in stored[1] and not withheld[0].get("models")
+      and "another endpoint" in withheld[1] else "BUSY-BAD %r %r" % (stored, withheld))
 EOF
 )
+contains "$unread_out" "BUSY-OK" "a busy lock: the stored list is used, a withheld one is not"
 contains "$unread_out" "UNREADABLE-OK" "an unreadable models.json: a record or a list read skips the write and keeps the file"
 
 # ── a move is recorded and announced only when a run starts and takes the newest, never for a refused run
@@ -661,8 +692,34 @@ mk_nhome nm-f3b
 nm_catalog gpt-6.11-sol@low,medium,high gpt-6.10-sol@low,medium,high,xhigh
 out=$(FAKE_CODEX=ok nhome nm-f3b run codex --model sol --effort xhigh "x"); rc=$?
 expect_rc 0 $rc "an effort-limited run takes gpt-6.10-sol"
-contains "$out" "its newest is now gpt-6.11-sol (was gpt-6.2-sol)" "…and says the newest is gpt-6.11-sol"
+contains "$out" "→ gpt-6.10-sol, not the newest gpt-6.11-sol: gpt-6.11-sol does not support effort xhigh" "…and says the newest is gpt-6.11-sol"
 lacks "$(nhome nm-f3b status)" "Newer models in use" "an effort-limited run that takes an older version records no move for status"
+out=$(FAKE_CODEX=ok nhome nm-f3b run codex --model sol --effort high "x")
+contains "$out" "orch: Codex sol now runs gpt-6.11-sol (was gpt-6.2-sol)" "the first run that takes the newest announces the move, also after one held to an older version"
+contains "$(flat "$(nhome nm-f3b status)")" "Codex sol now gpt-6.11-sol (was gpt-6.2-sol)" "…and status shows it"
+# the move is recorded after the run: whatever happens there (here a Ctrl-C while it waits for the lock), the run is logged
+mk_nhome nm-f6
+ctrl_out=$(ORCH_HOME="$(native "$T/nm-f6")" ORCH_MODEL_LISTS=on FAKE_CODEX_MODELS="$(native "$NCAT")" FAKE_CODEX=ok $PY - "$(native "$PLUGIN/bin/orch")" <<'EOF'
+import importlib.machinery, importlib.util, json, sys
+loader = importlib.machinery.SourceFileLoader("nm_orch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_orch", loader)); loader.exec_module(m)
+def interrupted(*a, **k):
+    raise KeyboardInterrupt
+m.model_record = interrupted
+sys.argv[1:] = ["run", "codex", "--model", "sol", "x"]
+try:
+    m.main()
+except (KeyboardInterrupt, SystemExit):
+    pass
+try:
+    runs = [json.loads(l) for l in (m.ORCH_HOME / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
+except OSError:
+    runs = []
+runs = [r for r in runs if r.get("kind") == "run"]
+print("CTRL-OK" if [(r["model"], r["status"]) for r in runs] == [("gpt-6.11-sol", "OK")] else "CTRL-BAD %r" % runs)
+EOF
+)
+contains "$ctrl_out" "CTRL-OK" "a run whose move cannot be recorded is still watched to its end and logged"
 # a list that moves the family back drops a pending move; a family the list drops is no downgrade
 mk_nhome nm-f4
 nm_catalog gpt-6.11-sol

@@ -465,21 +465,20 @@ def ledger_has_run(run_id):
 
 
 def orphan_mark(run_dir, fields, record, finished):
-    """Mark the run and log it, once: decided under the home lock, with meta.json read again inside it, so two sweeps
-    at the same time log a run one time. A failed ledger write takes the mark back, so a later sweep tries again. A
+    """Log the run and mark it over, once, the ledger line first (scope_runs: a run is in the list, in the ledger or in
+    both, never in neither): decided under the home lock, with meta.json read again inside it, so two sweeps at the
+    same time log a run one time. A ledger line that cannot be written leaves the run as it is, for the next sweep. A
     run the ledger already has (its `orch` logged it at its end and was gone before it marked it: cmd_run) is only
-    marked."""
+    marked. → True when it logged the run."""
     with state_lock(ORCH_HOME / ".state.lock"):
         meta = read_json(run_dir / "meta.json", None)
         if not isinstance(meta, dict) or meta.get("status"):
             return False
+        had = ledger_has_run(record["id"])
+        if not had and not ledger_append(record, finished):
+            return False
         write_json(run_dir / "meta.json", dict(meta, **fields))
-        if ledger_has_run(record["id"]):
-            return False
-        if not ledger_append(record, finished):
-            write_json(run_dir / "meta.json", meta)
-            return False
-    return True
+    return not had
 
 
 # Runs in progress, from every session and project: ~/.lanewise/runs_live.json lists each `orch run` from its start to
@@ -864,8 +863,8 @@ def cmd_run(a):
             return 2
     # private paths: only the local lane may read them, and only on request (--private); any other executor reads its
     # working directory itself, so it does not start where one is
-    if provider == "local":
-        problem = private_input_refusal(inputs, cwd) if inputs and not a.private else None
+    if provider == "local":             # also with nothing to check: a list that cannot be read starts no executor
+        problem = private_input_refusal([] if a.private else inputs, cwd)
     else:
         problem = private_run_refusal(cwd)
     if not problem and a.prompt_file:       # read below: a private prompt file is an input like --input
@@ -1157,6 +1156,12 @@ def cmd_run(a):
                 pass
         kind_file = run_dir / "quota_kind"
         kind = kind_file.read_text(encoding="utf-8", errors="replace").strip() if hit and kind_file.exists() else ""
+        if kind == "credits":             # the provider refused for the plan credits: blocked until their period ends,
+            try:                          # as the forecast counts it (credits_period); none on the profile: a top-up
+                period = credits_period(prof.label, cwd)
+                until, manual = (period[1], False) if period else (None, True)
+            except Exception:
+                pass
         if hit and kind == "config":      # the executor is not set up: nothing ran out, so nothing is blocked
             status = "PROFILE_OFF"
             rc = EXIT_QUOTA
@@ -1211,11 +1216,20 @@ def cmd_run(a):
         "mode": a.mode, "task": task, "status": status, "elapsed_s": elapsed, "usage": usage, "handoff": handoff,
         "billing": billing, "cost_usd": run_cost, "cost_as_of": run_cost_as_of})
     try:
-        live_runs_note(run_id)          # logged: the ledger counts it from now on
+        # the ledger line first, as for a run the sweep logs (orphan_mark). One that could not be written, with the log
+        # on: the run stays listed and unmarked, counted by its final usage, and the sweep logs it (as KILLED) once quiet
+        unlogged = not logged and os.environ.get("ORCH_USAGE_LOG", "1") != "0"
+        if unlogged:
+            if usage:
+                write_json(run_dir / "usage_live.json", usage)
+            print("orch: the usage log could not be written: %s stays listed as in progress, and a later orch command "
+                  "logs it" % run_id, file=sys.stderr)
+        else:
+            live_runs_note(run_id)      # logged: the ledger counts it from now on
     except Exception:
         pass
-    # its status last: until here the run was in the list, in the ledger or in both, never in neither (scope_runs)
-    write_json(run_dir / "meta.json", meta)
+    if not unlogged:    # its status last: until here the run was in the list, in the ledger or in both, never in neither
+        write_json(run_dir / "meta.json", meta)
     if handoff and status == "OK":
         finish_reclaimed(handoff, "DONE", run_id)     # frees the one-at-a-time slot of the pool
     elif handoff and status in ("PARTIAL", "BLOCKED"):

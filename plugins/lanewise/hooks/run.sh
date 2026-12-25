@@ -57,12 +57,13 @@ QUICK=""
 if [ "${1:-}" = private-guard ]; then
   [ "${2:-}" = quick ] && QUICK=1
   set -- private-guard
-  # `-e` is false for "no such file" and for "cannot look": the fast exit needs a folder that can be searched
-  if [ ! -d "$HOME_DIR" ]; then exit 0; fi
+  # `-e` is false for "no such file" and for "cannot look": the fast exit needs a folder that can be searched, or
+  # nothing at all where it would be (a file or a broken link there goes on to the guard, which denies)
+  if [ ! -e "$HOME_DIR" ] && [ ! -L "$HOME_DIR" ]; then exit 0; fi
   if [ -e "$HOME_DIR/private_paths.json" ] || [ -L "$HOME_DIR/private_paths.json" ]; then LIST_THERE=1; fi
   # no list, and no local lead's folder (orch launch local), which is private without a list in every session but its
   # own private ones
-  if [ -x "$HOME_DIR" ] && [ -z "$LIST_THERE" ]; then
+  if [ -d "$HOME_DIR" ] && [ -x "$HOME_DIR" ] && [ -z "$LIST_THERE" ]; then
     # a private session (both marks, as orch's private_lead() reads them) is not kept from its own folder
     if [ ! -e "$HOME_DIR/lead" ] || { [ "${ORCH_LEAD_PRIVATE:-}" = 1 ] && [ -n "${ORCH_LEAD:-}" ]; }; then exit 0; fi
     # only the lead's folder: a reading tool whose input does not name it passes here, with no process started

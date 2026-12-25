@@ -31,6 +31,10 @@ RUNNER = BASE / "fake_sdk_runner.py"
 RUNNER.write_text('''import json, os, sys, time
 sys.stdin.read()
 emit = lambda o: print(json.dumps(o), flush=True)
+if os.environ.get("FAKE_REFUSE"):
+    emit({"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "duration_ms": 10,
+          "result": "Credit balance is too low", "assistant_errors": ["billing_error"]})
+    sys.exit(0)
 for n in range(int(os.environ.get("FAKE_STEPS", "1"))):
     emit({"type": "assistant", "error": None, "message": {"id": "m%d" % n, "model": "claude-sonnet-5-5", "content": [],
           "usage": {"input_tokens": int(os.environ.get("FAKE_IN", "1000")), "output_tokens": 0}}})
@@ -752,6 +756,45 @@ def counted_once():
     wipe()
 
 
+def ledger_first():
+    """A run the sweep logs gets its ledger line first and its status after it: in between it is in the list and in the
+    ledger, never in neither. A line that cannot be written leaves the run as it was, for the next sweep."""
+    run_dir = PROJ / ".lanewise" / "runs" / "run-o"
+    wipe()
+    fake_run("run-o", 1000000, pid=dead_pid())
+    old = time.time() - 600
+    for name in ("meta.json", "usage_live.json"):
+        os.utime(str(run_dir / name), (old, old))
+    before = (run_dir / "meta.json").read_bytes()
+    seen = []
+    real_append = m.ledger_append
+
+    def append(rec, when=None, written=True):
+        seen.append(m.read_json(run_dir / "meta.json", {}).get("status"))
+        return written and real_append(rec, when)
+
+    def no_write(path, data):
+        raise OSError("disk full")
+
+    # the ledger cannot be written, and nothing else either: the run's folder is not touched
+    with mock.patch.object(m, "ledger_append", lambda rec, when=None: append(rec, when, False)), \
+            mock.patch.object(m, "write_json", no_write):
+        assert m.sweep_orphan_runs() == []
+    assert seen == [None], "asked for the ledger line before any status: %s" % seen
+    assert (run_dir / "meta.json").read_bytes() == before and not m.USAGE_FILE.exists()
+    with on_credits():
+        near(m.scope_spent(SCOPE, PROJ), 2.0)                   # still counted, from the list
+    with mock.patch.object(m, "ledger_append", append):
+        assert [r for r, _ in m.sweep_orphan_runs()] == ["run-o"]
+    assert seen == [None, None], "the ledger line while the run is still unmarked: %s" % seen
+    assert m.read_json(run_dir / "meta.json", {}).get("status") == "KILLED"
+    assert m.USAGE_FILE.read_text(encoding="utf-8").count('"run-o"') == 1
+    m._live_runs_memo.update(at=None, runs=None)
+    with on_credits():
+        near(m.scope_spent(SCOPE, PROJ), 2.0)
+    wipe()
+
+
 def console_figure():
     """A Console figure holds what the runs going when it was read had spent by then (kept with it): each of them
     counts only what it spends after it, however unevenly, in progress or logged, the run checking itself included.
@@ -822,6 +865,8 @@ check("the sweep logs a dead run of runs_live.json as KILLED, and it leaves the 
 check("a run's cost spread over its time, for the recent pace of both expiring", prorated)
 check("every dollar once: a run in progress, logged, both or swept counts one time, the run checking itself too",
       counted_once)
+check("the sweep writes a run's ledger line before its status; a line that cannot be written leaves the run for the "
+      "next sweep", ledger_first)
 check("a Console figure holds what the runs going then had spent: each counts only what it spends after it",
       console_figure)
 
@@ -1786,6 +1831,107 @@ def run_stops():
     assert set(os.listdir(str(PROJ / ".lanewise" / "runs"))) == runs_before, "nothing left of a run that never ran"
 
 
+def run_unlogged():
+    """A run whose ledger line cannot be written at its end stays listed and unmarked, counted by its whole usage, and
+    the sweep logs it later, once. With the log off nothing would log it: it leaves the list and is marked."""
+    wipe()
+    clear(m.AVAIL_FILE)
+    folders = PROJ / ".lanewise" / "runs"
+
+    def run(env, append=None):
+        before = set(os.listdir(str(folders)))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), redirect_stdout(out), mock.patch.object(sys, "stderr", err), \
+                mock.patch.object(m, "ledger_append", append or m.ledger_append):
+            rc = m.main(["run", "claude-sdk", "--model", "sonnet", "x"])
+        m._live_runs_memo.update(at=None, runs=None)
+        new = sorted(set(os.listdir(str(folders))) - before)
+        assert rc == 0 and len(new) == 1, (rc, new, out.getvalue(), err.getvalue())
+        return new[0], err.getvalue()
+
+    def listed():
+        return set(m.read_json(m.LIVE_RUNS_FILE, {}).get("runs") or {})
+
+    # a run that ends as usual: what it costs, by its final usage (the fake's is less than its usage on the way)
+    rid, _ = run({"FAKE_IN": "500000"})
+    cost = json.loads(m.USAGE_FILE.read_text(encoding="utf-8").splitlines()[-1])["cost_usd"]
+    assert 0 < cost < 0.5 and m.read_json(folders / rid / "meta.json", {}).get("status") and not listed(), cost
+    wipe()
+    rid, err = run({"FAKE_IN": "500000"}, append=lambda rec, when=None: False)
+    meta = m.read_json(folders / rid / "meta.json", {})
+    assert "the usage log could not be written" in err and rid in err, err
+    assert not meta.get("status") and listed() == {rid}, "neither marked over nor off the list: %s" % meta
+    assert not m.USAGE_FILE.exists()
+    near(m.scope_spent(SCOPE, PROJ), cost)                          # its final usage, from the list
+    # its orch gone and its files quiet, the sweep takes it as a run that died: found, priced, logged one time
+    with mock.patch.object(m, "ORPHAN_QUIET_SECONDS", -9), mock.patch.object(m, "activity_pid_alive", lambda *a: False):
+        found = [c for c in m.orphan_candidates(folders, time.time()) if c[0].name == rid]
+    assert len(found) == 1, found
+    fields, record, finished, swept = m.orphan_entry(*found[0])
+    near(swept, cost)
+    assert m.orphan_mark(found[0][0], fields, record, finished)
+    assert not m.orphan_mark(found[0][0], fields, record, finished)
+    assert m.read_json(folders / rid / "meta.json", {}).get("status") == "KILLED"
+    assert m.USAGE_FILE.read_text(encoding="utf-8").count('"%s"' % rid) == 1
+    m._live_runs_memo.update(at=None, runs=None)
+    near(m.scope_spent(SCOPE, PROJ), cost)                          # … and once in the ledger
+    wipe()
+    rid, err = run({"FAKE_IN": "500000", "ORCH_USAGE_LOG": "0"})    # the log off: no line is due
+    assert m.read_json(folders / rid / "meta.json", {}).get("status") and not listed(), "marked, off the list"
+    assert "usage log" not in err, err
+    wipe()
+
+
+def provider_refusal():
+    """The provider refuses a run for the plan credits: the profile is blocked until their period ends, as the forecast
+    counts that period (credits_period), so its fallback takes over; with a cycle day, without one, and with the
+    counter set to reset by month."""
+    profiles, spend = HOME / "profiles.json", m.SPEND_FILE
+    saved = [(p, p.read_bytes() if p.exists() else None) for p in (profiles, spend)]
+    t = dt.datetime.now(dt.timezone.utc)
+    ahead = (t + dt.timedelta(days=1)).day              # the cycle day comes before the calendar month ends
+
+    def refused(cycle_day, reset=None):
+        """→ (when the block ends, when the forecast's period ends, the profile a run gets next, why)."""
+        fields = {"key": "ANTHROPIC_CREDITS_KEY", "credits": 100, "fallback": "spare"}
+        if cycle_day:
+            fields["cycle_day"] = cycle_day
+        m.write_json(profiles, {"version": 1, "providers": {"claude-sdk": {"default": "credits", "profiles": {
+            "credits": fields, "spare": {"key": "ANTHROPIC_SPARE_KEY"}}}}})
+        clear(spend, m.AVAIL_FILE, m.USAGE_FILE, m.LIVE_RUNS_FILE, m.BALANCE_FILE, m.SPEND_CACHE_FILE)
+        m._live_runs_memo.update(at=None, runs=None)
+        m._exhaustion_memo.clear()
+        if reset:
+            expect(0, "", "spend", "limit", SCOPE, "100", "--reset", reset)
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"FAKE_REFUSE": "1"}), redirect_stdout(buf):
+            rc = m.main(["run", "claude-sdk", "--model", "sonnet", "x"])
+        assert rc == 75 and "[QUOTA_EXHAUSTED]" in buf.getvalue(), (rc, buf.getvalue())
+        entry = (m.read_json(m.AVAIL_FILE, {}).get("entries") or {}).get(SCOPE) or {}
+        assert entry.get("status") == "exhausted" and entry.get("source") == "auto", entry
+        m._exhaustion_memo.clear()
+        m._live_runs_memo.update(at=None, runs=None)
+        prof = m.resolve_profile("claude-sdk", PROJ)
+        return m.parse_iso(entry.get("until")), m.credits_forecast(SCOPE, PROJ)["end"], prof.name, prof.fallback_cause
+
+    try:
+        for cycle_day, reset in ((t.day, None), (None, None), (ahead, "month")):
+            until, end, name, cause = refused(cycle_day, reset)
+            assert until == end and (name, cause) == ("spare", "blocked"), (cycle_day, reset, until, end, name, cause)
+            if not cycle_day or reset:
+                first = m.month_start(real_now())
+                assert (end.day, end.hour, end.month) == (1, 0, first.month % 12 + 1), (cycle_day, reset, end)
+    finally:
+        for p, data in saved:
+            if data is None:
+                clear(p)
+            else:
+                p.write_bytes(data)
+        clear(m.AVAIL_FILE, m.USAGE_FILE, m.LIVE_RUNS_FILE, m.SPEND_CACHE_FILE)
+        m._live_runs_memo.update(at=None, runs=None)
+        m._exhaustion_memo.clear()
+
+
 def other_session_stop():
     """A run on plan credits stops when another session's run brings them down to the reserve."""
     clear(m.LIVE_RUNS_FILE, m.USAGE_FILE)
@@ -1859,6 +2005,10 @@ check("orch run claude-sdk: refused at the reserve and when its likely cost does
 check("a run in progress: in runs_live.json, counted in orch status and the status line, gone at its end", run_in_progress)
 check("a run stops when the credits reach their reserve (SPEND_LIMIT), or at its --max-usd (RUN_CAP); a run that "
       "cannot list itself does not start", run_stops)
+check("a run whose ledger line cannot be written at its end stays listed and unmarked until the sweep logs it, once",
+      run_unlogged)
+check("the provider's refusal blocks plan credits until their period ends as the forecast counts it: the fallback "
+      "takes over, with or without a cycle day or a month reset", provider_refusal)
 check("a run stops when another session's run brings the credits down to their reserve", other_session_stop)
 check("runs started together on plan credits: each counts the others, so only those that fit start", concurrent_starts)
 check("the hook's 💡 reminder before the week ends, once", hook_reminder)

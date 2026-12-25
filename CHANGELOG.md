@@ -130,7 +130,9 @@
   clock ticks, recorded at launch, in the same pid namespace and WSL distro, is stopped, never one found by name; where
   nothing was recorded (macOS, an older `orch`) the process is left and its run logged once quiet, and a run of another
   WSL distro is left to that distro. A zombie `orch` counts as gone. Every dollar counts once: a run stays listed
-  until its ledger line is written, and one found in both is the ledger's. With a Console figure, a run already going
+  until its ledger line is written, and one found in both is the ledger's. The ledger line comes first, at a run's end
+  and in the sweep, and the mark that the run is over after it: a line that cannot be written leaves the run listed,
+  counted by its final usage, for a later sweep to log. With a Console figure, a run already going
   when it was read counts only what it has spent since, the run checking itself included: what it had spent by then is
   kept with the figure (exact for a figure typed in as it is read; for one dated back with `--at`, estimated once, its
   cost spread over its time). The recent pace of both expiring spreads a run's cost over its time.
@@ -143,7 +145,8 @@
   does not start; a `runs_live.json` that cannot be read refuses the start, a corrupt one (not UTF-8 included) is moved
   aside and that start refused, and a run whose `meta.json` cannot be read counts at its likely cost. `--force` bypasses
   none of it, nor a provider block of the credits: it is money. Credits with no money for a run (at the reserve or
-  used up by orch's count, or refused by the provider, which blocks them until the period ends) or blocked by hand
+  used up by orch's count, or refused by the provider: the adapter reports the refusal and orch blocks them until their
+  period ends as the forecast counts it, with or without a cycle day or a month reset) or blocked by hand
   count as exhausted for the profile's `fallback`, which takes over; a block that passes by itself (a rate limit, a
   model at capacity) does not. A running one stops
   (`SPEND_LIMIT`) when the key's runs from all sessions, its own cost included, reach it, or (`RUN_CAP`, a status of its
@@ -258,7 +261,7 @@
   rule and never the content.
   `Glob` and `LS` stay allowed: names are not protected. `Bash` and `PowerShell` are checked best effort on the text of
   the command, by two rules: a word that is a private path, or a wildcard that expands to one, is denied; and a folder
-  that holds a private path is denied to a program that reads, copies, moves, deletes or changes what it is given. An
+  that holds a private path is denied to every program that is not known to be harmless. An
   unreadable or malformed list, or an error in the guard, denies these tools instead of allowing them; with no
   list file `hooks/run.sh` exits before Python starts. The guard also runs with `ORCH_WORKER` set; the headless Claude Code
   of the `claude`, `claude-sdk` and `deepseek` executors loads no plugin hooks, so for them the next item is the protection.
@@ -311,22 +314,46 @@
   promise above could not be kept in every case it is narrower now, and says so:
   - *Files git ignores count as skipped only where that is certain.* A `Grep` whose `glob` includes files (`*.key`,
     `*`) and an `rg --glob` of that kind read ignored files that match, and both read an ignored folder they are given
-    (`rg x build`): there every private file counts. A search with no such glob, or with exclusions only, of a project
-    whose `.env` is private and git-ignored still works. The Grep tool's `glob` is read exactly; in a shell command any
-    `--glob` that includes files makes every private file under the folder count.
-  - *One rule for folders in a shell command.* Every folder the command names counts for a program that reads,
-    copies, moves, deletes or changes what it is given, the destination included (`mv pub/a.txt .` is denied in a folder
-    that holds a private path: write `mv pub/a.txt ./a.txt`), and so do the folders a wildcard expands to (`tar cf x.tar
-    p*`). A lister counts whenever its names go on to such a program, recursive or not (`ls | xargs cat`). `chmod`,
-    `chown`, `ln` and the like are among those programs. The denial says how to rephrase.
-  - *No longer denied:* moving or deleting a rule's directory that holds no private path, and giving the folder
-    `~/.lanewise` to a program that is not one of those above (a script).
+    (`rg x build`): there a private file that git ignores counts. A search with no such glob, or with exclusions
+    only, of a project whose `.env` is private and git-ignored still works.
+  - *What the shell guard is for.* It keeps the ordinary commands of an agent that means no harm away from private
+    files. It is not a wall against a command built to get around it (code handed to an interpreter, a script file,
+    an encoded or computed name, an alias); a separate account, a sandbox, or keeping the file elsewhere is. The
+    README and PRIVACY.md say so.
+  - *Unknown programs count as readers.* The guard no longer lists the programs that read: it lists the few that are
+    harmless (they show names or open nothing) and takes every other for one that reads, copies, moves, deletes or
+    changes what it is given. Every folder among a command's words counts for such a program, the destination
+    included (`mv pub/a.txt .` is denied in a folder that holds a private path: write `mv pub/a.txt ./a.txt`), and so
+    do the folders a wildcard expands to. `docker build .`, `rsync -a . host:x` and `python tool.py .` are therefore
+    denied beside a private path: name the folders that hold none. A program with no folder among its words is not
+    judged and reads what it likes where it runs: `npm test`, `python -m pytest`, `make`, `git commit`, `git status`
+    work as before. So do the tools that work on a project and do not show its files (linters, formatters, type
+    checkers, test runners, builders, package managers, script runners) when a folder is named to them: `eslint .`,
+    `pip install -e .`, `cmake ..`, `npm run build`; a private file named to one is denied, and so are the names a
+    lister feeds it. A lister counts whenever its names go on to a program that takes them (`ls | xargs cat`, `wc -l $(ls)`,
+    `Get-ChildItem -Recurse | Remove-Item`), not into one that only reads text (`ls | wc -l`, `ls | cat` in a POSIX
+    shell). `if`, `then`, `do`,
+    `while`, `!` and more programs that only start another (`watch`, `doas`, `strace`, …) are looked through. A
+    quoted string is a command only to a program that may run it (`bash -c "…"`); to one that takes text (`echo`,
+    `grep`, `git commit -m`) it is words, so a message or a pattern that mentions `rg` or a folder is not judged as
+    a command. The lines of a here-document are words as well (a commit message, a file's content), unless a shell
+    or `ssh` reads them; a `$(…)` in a string or a here-document runs, and is judged. The denial says how to
+    rephrase.
+  - *Read more exactly:* a shell `rg --glob` as the Grep tool's `glob` (`rg -g '!secret/**' x` works); `rg --files`
+    as a lister; git by what it does not ignore (`git grep x` beside an ignored `.env` works); the words after
+    `git -C DIR`, `tar -C DIR`, `make -C DIR` in DIR; a redirection's target for every program (`ls > secret.txt` is
+    denied); a drive path written with two slashes after the colon as the path it is; a `cd` with no folder as going
+    home, and one in a pipeline as going nowhere; a relative path with spaces in a prompt.
+  - *Fails closed in three more places:* `orch run local` when the list cannot be read; the hook's fast exit when
+    the personal folder is a file; a prompt whose wildcard covers a folder too large to check.
+  - *No longer denied:* moving or deleting a rule's directory that holds no private path.
   - *`orch run` and the manual lane judge the whole project*, wherever in it the executor would start: before, a run
     in a subfolder was refused only when a rule's directory included that subfolder.
   - *Nothing is remembered between two checks.* The 60-second trust in a folder found free of private paths, and
     its file `~/.lanewise/.private-scan-cache.json`, are gone: a private file that appears is seen by the next check,
     at any depth. A file of that name left by an earlier build can be deleted.
-  - *Still open, by decision:* a file that becomes private between the check and the read; on Linux and macOS a file
+  - *Still open, by decision:* the output of a loop or a group piped on (`for …; done | xargs cat`) and a `cd` in the
+    background; a file that becomes private between the check and the read; on Linux and macOS a file
     name with a backslash in it; a Windows volume path (`\\?\Volume{…}\…`); and the answer of a private run
     (`output.md` in its run folder), which the session is told not to read but is not denied (denied since 0.59.0,
     which keeps that folder under a built-in private path).

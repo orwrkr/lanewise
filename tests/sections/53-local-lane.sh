@@ -691,6 +691,13 @@ grep -q ANSWER-MARKER "${RD}output.md" && ok "private: output.md has the answer"
   || { bad "private content outside output.md"; grep -rlE 'ANSWER-MARKER|CLIENT-SECRET' "$RD" "$ORCH_HOME"; }
 [[ $(grep -c . "$ORCH_HOME/usage.jsonl") -gt $before && ! -e "${RD}response.json" && ! -e "${RD}usage_live.json" ]] \
   && ok "private: logged, with no raw response and no live state" || bad "private run files"
+# a private prompt file: its first line is no title, and it is not copied into the run's folder
+printf 'PROMPT-FILE-MARKER first line\nSummarize.\n' > "$T/private-prompt.txt"
+out=$($ORCH run local --input app.txt --model small --private --prompt-file "$(native "$T/private-prompt.txt")"); expect_rc 0 $? "private run with a prompt file"
+grep -rq "PROMPT-FILE-MARKER" .lanewise/runs "$ORCH_HOME" && bad "the prompt file is in the run folder or the usage log" \
+  || ok "private: the prompt file is in no run folder, state or usage log"
+tail -1 "$ORCH_HOME/usage.jsonl" | grep -q '"task": *"private run"' && ok "…its task is a neutral label" || bad "task: $(tail -1 "$ORCH_HOME/usage.jsonl")"
+rm -f "$T/private-prompt.txt"
 out=$(ORCH_LOCAL_FREE_GB=1 $ORCH run local --input app.txt --model small --private --task t "x"); expect_rc 75 $? "private run without memory → 75"
 contains "$out" "private content goes to no other lane" "…no fallback is suggested for private content"
 

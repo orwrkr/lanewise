@@ -54,13 +54,15 @@
   holds one (unless `path` or `glob` leaves them out; `type` never does), for the session and for subagents, naming the
   rule and never the content.
   `Glob` and `LS` stay allowed: names are not protected. `Bash` and `PowerShell` are checked best effort on the text of
-  the command (a word that is a private path, a wildcard that expands to one, a recursive reader over a folder that holds
-  one). An unreadable or malformed list, or an error in the guard, denies these tools instead of allowing them; with no
+  the command, by two rules: a word that is a private path, or a wildcard that expands to one, is denied; and a folder
+  that holds a private path is denied to a program that reads, copies, moves, deletes or changes what it is given. An
+  unreadable or malformed list, or an error in the guard, denies these tools instead of allowing them; with no
   list file `hooks/run.sh` exits before Python starts. The guard also runs with `ORCH_WORKER` set; the headless Claude Code
   of the `claude`, `claude-sdk` and `deepseek` executors loads no plugin hooks, so for them the next item is the protection.
   The `--input` values of an `orch run local --private` command are not read as paths (that is how private files are
   processed), and only when `orch` is the command's program. The list, the hook's interpreter cache and the folder
-  `~/.lanewise` are guarded against edits from a file tool or a shell command (resolved paths, not words), `orch
+  `~/.lanewise` itself (not every file in it)
+  are guarded against edits from a file tool or a shell command (resolved paths, not words), `orch
   private remove` is denied from a guarded shell (only the operator removes a rule), the launcher runs a cached
   interpreter only if it is an absolute path named `python*`/`py*`, and a home folder that cannot be searched is not
   read as "no list". An executor cannot run `orch private add|remove`. Rules also apply at the same relative place in
@@ -78,19 +80,52 @@
   `C:\…`. `hooks/run.sh` finds the personal folder as `orch` does (on Windows under `USERPROFILE`, not Git Bash's
   `HOME`), so a different `HOME` no longer turns the guard off. `Monitor` and `LSP` are guarded. PowerShell commands are
   read with PowerShell's quoting (a backslash is literal, the backtick escapes). Moving, renaming or deleting a folder
-  that holds private paths or a rule's directory is denied, and so are `Copy-Item`, `robocopy`, `xcopy`,
+  that holds private paths is denied, and so are `Copy-Item`, `robocopy`, `xcopy`,
   `Compress-Archive`, `scp`, and `git add -A`/`.`, `git commit -a`, `git stash -u`, `git archive` over private files
-  git does not ignore; a tree lister in a substitution (`cat $(git ls-files)`) feeds its command like a pipe.
-- **Fewer false denials, faster scans.** `Grep` and `rg` count only files git does not ignore; names stay unprotected
+  git does not ignore; a lister in a substitution (`cat $(git ls-files)`) feeds its command like a pipe.
+- **Fewer false denials, faster scans.** `Grep` and `rg` count only files git does not ignore, where it is certain
+  that they skip them (see the last item); names stay unprotected
   in fact (`ls`, `stat`, `du`, `find` without `-exec`, `fd` without `-x` may name private paths); a rule that starts
   with `**` does not send a search into `node_modules`, `.venv`, `build` and the like unless it names them; a folder is
-  scanned once per decision, and one found clean is trusted for 60 s (`~/.lanewise/.private-scan-cache.json`).
-  `orch run` and the manual lane look for private paths up to the project's root only (a rule on `~` no longer refuses
-  every run below it), and the refusal names the rules' directories and the file count.
+  scanned once per decision.
+  `orch run` and the manual lane look for private paths in the project only, its git top level (a rule on `~` no
+  longer refuses every run below it), and the refusal names the rules' directories and the file count.
 - **Project instructions and prompts.** A private `@import` of `CLAUDE.md`/`AGENTS.md` is left out of what `orch run`
   hands a cloud executor (a marker line, and a note); `orch private add` and `orch status` warn about one, since
   Claude Code loads imports itself. `orch run` refuses to send a cloud executor a prompt that names a private path.
   The launcher's code cache (`.pycache/orch_core.*.bin`) is guarded like the interpreter cache.
+- **What the release review found, fixed before release.** A search that names no path is checked over the folder it
+  runs in even when its pattern, an option's value or a redirection (`rg x 2>/dev/null`) is the name of something
+  there; `cd` is followed with its options, back (`popd`, `cd -`), out of a subshell and as `Push-Location`; `rg -un`
+  and `rg -Ln` count like `-u` and `-L`; `tar -CDIR`, `file://` URLs, a comma in a file name and a wildcard with more
+  than 2000 matches are read as they work. A `Grep` `glob` is judged as ripgrep does: the last matching pattern
+  decides, and an exclusion in another case excludes nothing. `orch run` and the manual lane also refuse for a link to
+  a folder that holds a private path, and in a subfolder of a project that a rule from above it reaches into; the
+  prompt check reads paths with spaces, wildcards and paths on another machine; `orch handoff new|offer` refuses a
+  private `--prompt-file`. The prompt file of a `--private` run is not copied into the run's folder, and its first
+  line is no longer the task's title in the usage log. `bin/orch` checks the cached interpreter as the hooks do.
+- **One place for each rule, before release.** The guard's code was taken as a whole after the reviews; where a
+  promise above could not be kept in every case it is narrower now, and says so:
+  - *Files git ignores count as skipped only where that is certain.* A `Grep` whose `glob` includes files (`*.key`,
+    `*`) and an `rg --glob` of that kind read ignored files that match, and both read an ignored folder they are given
+    (`rg x build`): there every private file counts. A search with no such glob, or with exclusions only, of a project
+    whose `.env` is private and git-ignored still works. The Grep tool's `glob` is read exactly; in a shell command any
+    `--glob` that includes files makes every private file under the folder count.
+  - *One rule for folders in a shell command.* Every folder the command names counts for a program that reads,
+    copies, moves, deletes or changes what it is given, the destination included (`mv pub/a.txt .` is denied in a folder
+    that holds a private path: write `mv pub/a.txt ./a.txt`), and so do the folders a wildcard expands to (`tar cf x.tar
+    p*`). A lister counts whenever its names go on to such a program, recursive or not (`ls | xargs cat`). `chmod`,
+    `chown`, `ln` and the like are among those programs. The denial says how to rephrase.
+  - *No longer denied:* moving or deleting a rule's directory that holds no private path, and giving the folder
+    `~/.lanewise` to a program that is not one of those above (a script).
+  - *`orch run` and the manual lane judge the whole project*, wherever in it the executor would start: before, a run
+    in a subfolder was refused only when a rule's directory included that subfolder.
+  - *Nothing is remembered between two checks.* The 60-second trust in a folder found free of private paths, and
+    its file `~/.lanewise/.private-scan-cache.json`, are gone: a private file that appears is seen by the next check,
+    at any depth. A file of that name left by an earlier build can be deleted.
+  - *Still open, by decision:* a file that becomes private between the check and the read; on Linux and macOS a file
+    name with a backslash in it; a Windows volume path (`\\?\Volume{…}\…`); and the answer of a private run
+    (`output.md` in its run folder), which the session is told not to read but is not denied.
 
 ## 0.54.0
 

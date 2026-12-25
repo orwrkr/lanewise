@@ -18,10 +18,15 @@
 # starts a new 5-hour window and lowers the week while its reset stays. Otherwise each window is dropped when it has
 # already reset, or when it is lower than the stored status line reading of the same window (the same reset, not yet
 # passed). The operator's report is a correction and always wins; the next status line reading replaces it.
+# However long a session was idle, a reading of an account that shows 5-hour windows and has no current one is old
+# (aged_reading): a response always brings one. Only a later week of it is taken.
 # A free limit reset (orch promo) lowers both windows and moves neither reset time, so it looks like an old reading.
 # What tells them apart: every reading of a 5-hour window was taken after it opened, so none can show a week far below
 # where the week stood then (reset_in_window). From that reading on, the ones from before the reset are the old ones,
 # though their shares are higher (before_reset_in_window), until the 5-hour window passes.
+# Before 0.62.0 the week of an aged reading was saved: the history is read without what those left
+# (without_old_readings). After a limit reset inside the week, the pace counts from the reset once 24 hours have passed
+# since it (week_reset_seen, week_rates).
 # Paces are work rates and projections count the time ahead at the provider's usage factor (04-limit-promotions.py).
 # A free limit reset the operator plans to use (orch promo reset claude --plan) ends the week for the forecast: what is
 # unused by then counts as expiring (week_end). Plan credits ask whether the week is expected TIGHT at any time before
@@ -47,6 +52,7 @@ WEEK_PACE_MAX_AGE = 168    # hours the weekly pace looks back, across resets: ev
 WEEK_PACE_MIN_GAP = 6      # hours a pace must rest on
 WEEK_PROJECTION_MIN_H = 24     # hours of samples, or of the week, before a weekly projection counts
 WEEK_NEW_WINDOW_H = 24     # hours: a reset time that moved by less is the same week, reported more or less exactly
+FIVE_HOUR_KNOWN_H = 168    # hours: an account that showed a 5-hour window this recently has one in every response
 SPEND_PACE_MAX_AGE = 72    # hours back the recent pace of a spend limit looks
 
 
@@ -109,6 +115,137 @@ def window_figures(window):
     return (used, reset) if reset else None
 
 
+def five_hour_seen(snap):
+    """The reset time of the newest 5-hour window a status line reading has shown (`five_seen` in the snapshot; in one
+    written before 0.62.0, that of the stored status line window), else None."""
+    seen = parse_iso(str(snap.get("five_seen") or ""))
+    if seen is None and snap.get("source") == "statusline":
+        stored = window_figures(snap.get("five_hour"))
+        seen = stored[1] if stored else None
+    return seen
+
+
+def aged_reading(snap, windows, t):
+    """True for a status line reading from before what is stored, told by its 5-hour window. The windows of one reading
+    come from one response, and a response to an account that has 5-hour windows brings a current one (after any pause
+    it opens a new one). So once the account has shown one (five_hour_seen, within FIVE_HOUR_KNOWN_H: a reading older
+    than that is of a week that has reset since), a reading is old when it has no 5-hour window that can be compared,
+    when its window is earlier than the newest one seen, or when its window has reset and is not a later one (a later
+    window comes from a later response). An account that never shows one is judged by its shares alone
+    (stale_reading)."""
+    seen = five_hour_seen(snap)
+    if seen is None or (t - seen).total_seconds() >= FIVE_HOUR_KNOWN_H * 3600:
+        return False
+    five = window_figures(windows.get("five_hour"))
+    if five is None:
+        return True
+    later = (five[1] - seen).total_seconds()
+    return later <= -PROMO_SAME_RESET_SECONDS or (five[1] <= t and later < PROMO_SAME_RESET_SECONDS)
+
+
+def week_is_later(old, new):
+    """True when the weekly window `new` is of a later week than the stored `old`, or nothing is stored. A week starts
+    only after the one before it, so even an aged reading of a later week is newer than what is stored."""
+    if not isinstance(new, dict):
+        return False
+    if not isinstance(old, dict):
+        return True
+    was, is_now = parse_iso(str(old.get("resets_at") or "")), parse_iso(str(new.get("resets_at") or ""))
+    return bool(was and is_now) and (is_now - was).total_seconds() >= WEEK_NEW_WINDOW_H * 3600
+
+
+def week_came_alone(snap):
+    """True when the stored week was saved by a reading without the stored 5-hour window (none stored, or the week is
+    newer than it): a reading with a current 5-hour window replaces it, whichever way its share goes."""
+    if not isinstance(snap.get("seven_day"), dict):
+        return False
+    if not isinstance(snap.get("five_hour"), dict):
+        return True
+    week, five = measured_at(snap, "seven_day"), measured_at(snap, "five_hour")
+    return bool(week and five and week > five)
+
+
+def same_week(a, b):
+    """True when two reset times (datetime or ISO) are of one week."""
+    a, b = [x if isinstance(x, dt.datetime) else parse_iso(str(x or "")) for x in (a, b)]
+    return bool(a and b) and abs((a - b).total_seconds()) < WEEK_NEW_WINDOW_H * 3600
+
+
+def old_run_end(samples, i, base, peak):
+    """samples[i] stands PROMO_RESET_DROP points or more above `base`, the share before it: the index of the first later
+    sample that takes the rise back (nearer to `base` than to the raised ones), or None when the rise stays (the week
+    ends, a share passes `peak`, or the share falls well below `base`: a reset of its own)."""
+    low = samples[i][1]
+    for j in range(i + 1, len(samples)):
+        used = samples[j][1]
+        if not same_week(samples[i][2], samples[j][2]) or used > peak or base - used >= PROMO_RESET_DROP:
+            return None
+        if abs(used - base) < low - used:
+            return j
+        low = min(low, used)
+    return None
+
+
+def without_old_readings(samples):
+    """`samples` ((time, used %, reset time, …) in time order) without what old status line readings left in them
+    before 0.62.0: after a limit reset in a week (a fall of PROMO_RESET_DROP points or more), a jump of that much or
+    more back to no more than the share held before the reset, which a later sample takes back again. Those samples and
+    with them the fall after them are left out. Real use never takes a share back; a second reset lands near zero, not
+    on the share before the jump."""
+    out, peak, i = [], None, 0
+    while i < len(samples):
+        used = samples[i][1]
+        if out and same_week(out[-1][2], samples[i][2]):
+            base = out[-1][1]
+            if peak is not None and used - base >= PROMO_RESET_DROP and used <= peak:
+                end = old_run_end(samples, i, base, peak)
+                if end is not None:
+                    i = end
+                    continue
+            if base - used >= PROMO_RESET_DROP:
+                peak = base if peak is None else max(peak, base)
+        else:
+            peak = None
+        out.append(samples[i])
+        i += 1
+    return out
+
+
+def claude_history(history, used, reset, measured):
+    """Claude's week_history ([ts, used, resets_at]) as it counts: without what old readings left
+    (without_old_readings), the current measurement taken as the latest reading. Oldest first; malformed entries are
+    dropped."""
+    rows = []
+    for h in history or []:
+        if not (isinstance(h, list) and len(h) == 3):
+            continue
+        ts, r = parse_iso(str(h[0])), parse_iso(str(h[2] or ""))
+        try:
+            u = float(h[1])
+        except (TypeError, ValueError):
+            continue
+        if ts and r:
+            rows.append((ts, u, r, h))
+    if used is not None and reset is not None and measured is not None:
+        rows.append((measured, float(used), reset, None))
+    rows.sort(key=lambda s: s[0])
+    return [s[3] for s in without_old_readings(rows) if s[3] is not None]
+
+
+def week_reset_seen(history, used, reset, measured):
+    """When the latest limit reset of the current week showed: the time of the first sample that stands
+    PROMO_RESET_DROP points or more under the one before it (the current measurement comes last); None without one."""
+    if reset is None or measured is None:
+        return None
+    rows = [(parse_iso(str(h[0])), float(h[1]), h[2]) for h in claude_history(history, used, reset, measured)]
+    rows = [(ts, u) for ts, u, r in rows if ts <= measured and same_week(r, reset)] + [(measured, float(used))]
+    seen = None
+    for (_, before), (ts, u) in zip(rows, rows[1:]):
+        if before - u >= PROMO_RESET_DROP:
+            seen = ts
+    return seen
+
+
 def reset_in_window(snap, windows, t):
     """{resets_at, floor, five, week} when a status line reading shows a limit reset that moved no reset time: both its
     windows are the stored ones, and its week stands PROMO_RESET_DROP points or more below `floor`, the week's share
@@ -120,9 +257,7 @@ def reset_in_window(snap, windows, t):
     if any(o[1] <= t or abs((n[1] - o[1]).total_seconds()) >= PROMO_SAME_RESET_SECONDS for o, n in zip(old, new)):
         return None
     opened, floor = old[0][1] - dt.timedelta(hours=5), None
-    for h in snap.get("week_history") or []:
-        if not (isinstance(h, list) and len(h) == 3):
-            continue
+    for h in claude_history(snap.get("week_history"), old[1][0], old[1][1], measured_at(snap, "seven_day")):
         at, share = parse_iso(str(h[0])), window_figures({"used": h[1], "resets_at": h[2]})
         if at and share and at <= opened and abs((share[1] - old[1][1]).total_seconds()) < PROMO_SAME_RESET_SECONDS:
             floor = share[0]
@@ -150,21 +285,35 @@ def before_reset_in_window(snap, windows):
 def save_usage(windows, source):
     """{"five_hour": {"used": %, "resets_at": iso}, "seven_day": {…}} → the snapshot shared by all sessions, plus a
     sample of the 5-hour window for the recent pace. A status line reading older than the stored one by its 5-hour
-    window (reading_order) is dropped whole, a stale window of the rest (stale_reading) alone, and nothing is written
-    if all are. The operator's reports always win, and a status line reading replaces one. A reading that shows the week
-    fell marks a recorded free limit reset used (promo_mark_used)."""
+    window (reading_order) is dropped whole, one without a current 5-hour window keeps a later week only
+    (aged_reading), a stale window of the rest (stale_reading) is dropped alone, and nothing is written if all are. The
+    operator's reports always win, and a status line reading replaces one. A reading that shows the week fell marks a
+    recorded free limit reset used (promo_mark_used)."""
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
     t = now()
     mine = snap.get("source") == "statusline"         # an operator's estimate is not a reading to compare with
+    seen = five_hour_seen(snap)
+    alone = False                                     # the stored week is one this reading replaces whole
     if source == "statusline":
         if mine and before_reset_in_window(snap, windows):
             return
+        if aged_reading(snap, windows, t):
+            week = windows.get("seven_day")
+            if not week_is_later(snap.get("seven_day"), week):
+                return
+            windows = {"seven_day": week}
+        shown = window_figures(windows.get("five_hour"))
         order = reading_order(snap.get("five_hour"), windows.get("five_hour")) if mine else 0
         relief = reset_in_window(snap, windows, t) if mine and order <= 0 else None
         if relief:
             order, snap["limit_reset"] = 1, relief
+        alone = mine and shown is not None and shown[1] > t and week_came_alone(snap)
+        if alone and order == 0:
+            order = 1
         if order < 0:
             return                 # an older response: its week is as old as its 5-hour window, however it compares
+        if shown:                  # the newest 5-hour window a reading has shown (aged_reading)
+            seen = max(seen, shown[1]) if seen else shown[1]
         windows = {k: v for k, v in windows.items()
                    if not stale_reading(snap.get(k) if mine else None, v, t, newer=order > 0)}
         if not windows:
@@ -173,8 +322,10 @@ def save_usage(windows, source):
     if all({f: snap.get(k, {}).get(f) for f in v} == v for k, v in windows.items()) \
             and snap.get("source") == source and not stale:
         return                     # the status line refreshes often: write only on a change (or once a minute)
-    if source == "statusline" and mine:      # first: with its lock busy this reading is left for the next update
+    if source == "statusline" and mine and not alone:   # first: with its lock busy this reading waits for the next one
         promo_mark_used("claude", snap.get("seven_day"), windows.get("seven_day"), t)
+    if seen:
+        snap["five_seen"] = iso(seen)
     # Preserve the measurement time of windows absent from this update, including old snapshots.
     for name in ("five_hour", "seven_day"):
         if isinstance(snap.get(name), dict):
@@ -326,9 +477,11 @@ def week_recent_pace(history, used, reset, measured, provider=None, since=None):
     it. The hours a window stood at 100% until its reset, or until a limit reset, are left out: nothing could be
     spent, which says nothing about the pace. Each rise counts as work (promo_work) over the time since the sample
     before it, or since the window's start. Malformed entries are skipped, never fatal. `since` counts from that time
-    instead of 168 hours back."""
+    instead of 168 hours back. Claude's history is read without what old readings left (claude_history)."""
     if reset is None or measured is None:
         return None
+    if provider == "claude":
+        history = claude_history(history, used, reset, measured)
     lo = since if since is not None else measured - dt.timedelta(hours=WEEK_PACE_MAX_AGE)
     older, samples = None, []
     for h in history or []:
@@ -392,11 +545,14 @@ def week_recent_basis(mins):
     return "the last %d min" % max(total, 1)
 
 
-def week_consumption(history, used, reset, measured, start, provider=None):
+def week_consumption(history, used, reset, measured, start, provider=None, from_first=False):
     """Points consumed in the current window since `start`: the first sample's figure counts as used since the window
     start, every later rise adds the difference, a drop adds nothing, and the current measurement comes last. Samples
     of another window or from before `start` do not count. None when the history has no sample of this window in it.
-    With a provider each rise counts as work (promo_work)."""
+    With a provider each rise counts as work (promo_work). `from_first` (a start at a limit reset): the first sample
+    is where the count starts, not part of it."""
+    if provider == "claude":
+        history = claude_history(history, used, reset, measured)
     rows = []
     for h in history or []:
         if not (isinstance(h, list) and len(h) == 3):
@@ -414,7 +570,7 @@ def week_consumption(history, used, reset, measured, start, provider=None):
         return None
     rows.sort(key=lambda s: s[0])
     rows.append((measured, float(used)))
-    spent = promo_work(rows[0][1], start, rows[0][0], provider)
+    spent = 0.0 if from_first else promo_work(rows[0][1], start, rows[0][0], provider)
     for (t0, u0), (t1, u1) in zip(rows, rows[1:]):
         spent += promo_work(max(u1 - u0, 0.0), t0, t1, provider)
     return spent
@@ -426,13 +582,23 @@ def week_rates(history, used, reset, measured, window_minutes=10080, provider=No
     estimate (week_rate) takes it and not the higher of the two. The average counts consumption: the rises within the
     current window since its start (a drop adds nothing) over the minutes since the window start; without a sample of
     this window it is the current figure over the elapsed time. With a provider both are work rates: what they were
-    measured on counts at its usage factor (promo_work)."""
+    measured on counts at its usage factor (promo_work).
+    After a limit reset of Claude's week (week_reset_seen) both count from the reset, once WEEK_PROJECTION_MIN_H hours
+    have passed since it, as many as a week's first projection needs (a day with its night, so that the burst a reset
+    is often used for does not set the pace). Until then only the pace of the last 7 days counts, mostly the one from
+    before it."""
     out = []
-    recent = week_recent_pace(history, used, reset, measured, provider)
+    since = week_reset_seen(history, used, reset, measured) if provider == "claude" else None
+    minutes = (measured - since).total_seconds() / 60.0 if since is not None else 0.0
+    anew = minutes >= WEEK_PROJECTION_MIN_H * 60
+    recent = week_recent_pace(history, used, reset, measured, provider, since=since if anew else None)
     if recent is not None:
-        out.append((recent[0], week_recent_basis(recent[1]), recent[2]))
-    if reset is None or measured is None:
-        return out
+        out.append((recent[0], week_recent_basis(recent[1]) + (" since the limit reset" if anew else ""), recent[2]))
+    if anew:
+        spent = week_consumption(history, used, reset, measured, since, provider, from_first=True)
+        out.append((spent / minutes, "the average since the limit reset", minutes))
+    if since is not None or reset is None or measured is None:
+        return out                 # too soon after a reset for its own average; the one across it no longer holds
     start = reset - dt.timedelta(minutes=window_minutes)
     elapsed = (measured - start).total_seconds() / 60.0
     if elapsed >= PACE_MIN_ELAPSED:
@@ -674,9 +840,7 @@ def week_short_pace(snap, hours):
         return None
     used, reset = week
     rows = []
-    for h in snap.get("week_history") or []:
-        if not (isinstance(h, list) and len(h) == 3):
-            continue
+    for h in claude_history(snap.get("week_history"), used, reset, measured):
         ts, r = parse_iso(str(h[0])), parse_iso(str(h[2] or ""))
         try:
             u = float(h[1])
@@ -983,11 +1147,12 @@ def _claude_block(where=None):
     week_tight = False
     week_reserve_txt = "%d%%" % cfg["week_reserve"]
     end, planned = week_end(snap)
-    assumed = None
+    assumed = since_reset = None
     if week:
         wu, wr = week
         wm = measured_at(snap, "seven_day")
         wrate, wbasis = week_rate(snap.get("week_history"), wu, wr, wm, provider="claude")
+        since_reset = week_reset_seen(snap.get("week_history"), wu, wr, wm)
         fu, fm, assumed = week_assumed(wu, wr, wm)      # where the forecast starts: 0% after a passed planned reset
         weekly = max(fu, projected_at_reset(fu, end, wrate, fm, "claude")) if wrate is not None else fu
         projection = ("%d%% projected from %s" % (pct(weekly), wbasis)) if wrate is not None else "projection unavailable"
@@ -1017,6 +1182,19 @@ def _claude_block(where=None):
             value = "%d%% used%s" % (pct(used), ", resets " + when if when else "")
             short = "Week: %d%%%s" % (pct(used), ", resets " + when if when else "")
         status_row(block, "week", value, note="reserve " + week_reserve_txt, keep_note=True, phone=short)
+        if since_reset is not None and assumed is None:       # what the week's pace rests on after a limit reset
+            seen = status_when(since_reset)
+            after = "%d h after it" % WEEK_PROJECTION_MIN_H
+            if (measured_at(snap, "seven_day") - since_reset).total_seconds() >= WEEK_PROJECTION_MIN_H * 3600:
+                basis = "counted from the limit reset seen %s; what was spent before it does not count" % seen
+                phone = "pace from the reset %s" % seen
+            elif wrate is not None:
+                basis = "that of %s, across the limit reset seen %s, until %s" % (wbasis, seen, after)
+                phone = "pace of %s until %s" % (wbasis, after)
+            else:
+                basis = "not yet known after the limit reset seen %s: counted from it %s" % (seen, after)
+                phone = "no pace until %s" % after
+            status_row(block, "week pace", basis, phone=phone)
         if assumed is not None:
             status_row(block, "week reset", "assumed, not measured: the free reset planned for %s counts as used then; "
                        "the last measurement (%d%%, %s) is from before it, and the next one after it replaces this" % (

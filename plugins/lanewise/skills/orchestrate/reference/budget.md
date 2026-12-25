@@ -16,7 +16,10 @@ before instead of from its first hours, and every day of the week is in the pace
 covers what there is, from 6 hours up; with none it is the week's average. Hours a past week stood at 100% until its
 reset are left out: nothing could be spent. The price of 7 days is a slower turn: after a change of habits the
 projection follows over several days, while a burst still shows in the five-hour window. In the first 24 hours of a
-week with under 24 hours of samples (a new installation, a long break) there is no projection. Each window has its own
+week with under 24 hours of samples (a new installation, a long break) there is no projection. A limit reset inside the
+week starts the pace anew: once 24 hours have passed since it (a day with its night, so that the burst a reset is often
+used for does not set the pace), the recent pace and the week's average count from the reset; until then only the pace
+of the last 7 days counts, mostly the one from before it. The block's `week pace` row says which. Each window has its own
 measurement time; projections are anchored to it and do not improve merely as the numbers age. A
 **reserve** is kept for sessions orch doesn't know about and as a safety margin: 10% of the 5-hour window, and for
 the week a reserve that shrinks with the time left to the reset — `reserve × (time left / 7 days)`, floored at
@@ -227,7 +230,10 @@ Five-hour numbers older than 20 minutes cannot enable SURPLUS; TIGHT remains pos
 **Old readings and limit resets.** A session that comes back after a quiet spell shows its own old figures until its
 first new response. Usage never goes down within one window, and the 5-hour window of a reading says how old the
 whole reading is: one from an earlier 5-hour window (not yet passed) or with a lower share of the same one is not
-saved, its week included; a lower share of a window beside an equal 5-hour share is not saved either. A reading
+saved, its week included; a lower share of a window beside an equal 5-hour share is not saved either. A response of an
+account with 5-hour windows always brings a current one, so once one has been shown (within the last 7 days) a reading
+without it (none, one that cannot be compared, or a passed one that is not newer than the stored one) is an idle
+session's old one, however long it was idle: only a later week is taken from it. A reading
 whose 5-hour window is newer (a later window, or a higher share) is saved whole, even with a lower week; Codex
 keeps its newest reading whatever the share. A free limit reset lowers both windows and moves neither reset time, so
 its first reading looks old; it is saved when its week stands 10 points or more below where the week was as this
@@ -246,6 +252,9 @@ back (`2026-12-17: a limit reset gave back 50 points of the weekly limit`). A re
 between readings (Codex's) is the same window. A session paused until the scheduled reset is released when the
 figure drops below the share it paused at, or a later window begins.
 A reserve time already in the past is replaced by a warning instead of an obsolete clock time.
+Before 0.62.0 idle sessions' old weeks could reach the history. It is read without them: after a reset, a jump of 10
+points or more back toward the share before it that a later reading takes back counts nowhere, and the daily limit
+points are folded again once.
 
 **How current the numbers are.** Nothing fetches fresh numbers on its own: any request spends tokens and may open a
 new 5-hour window, and a session that has just started should start nothing until you write. So the numbers are those

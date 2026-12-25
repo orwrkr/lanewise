@@ -645,7 +645,8 @@ def codex_account_label(home):
 
 def daily_limit_samples():
     """[(account, window, [(time, used %, resets_at)])] of the subscription snapshots: Claude's 5-hour history and
-    weekly history plus the current windows, and each Codex account's weekly history plus the current windows."""
+    weekly history plus the current windows, and each Codex account's weekly history plus the current windows.
+    Claude's weekly samples are without what old status line readings left (without_old_readings)."""
     out = []
     try:
         snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
@@ -659,7 +660,10 @@ def daily_limit_samples():
             if isinstance(current, dict):
                 samples.append(daily_sample(current.get("updated") or snap.get("updated"),
                                             current.get("used"), current.get("resets_at")))
-            out.append(("claude", window, [s for s in samples if s]))
+            samples = [s for s in samples if s]
+            if window == "seven_day":
+                samples = without_old_readings(sorted(samples, key=lambda s: s[0]))
+            out.append(("claude", window, samples))
     try:
         cache = read_json(CODEX_USAGE_FILE, {}, recover_corrupt=True)
     except StateError:
@@ -810,7 +814,11 @@ def daily_fold_limits(store, force=False):
     groups = daily_limit_samples()
     if not store.get("limits_repaired"):
         daily_repair_limits(store, groups, t)
-        store["limits_repaired"] = 1
+        store["limits_repaired"] = store["old_readings_healed"] = 1
+        changed = True
+    elif not store.get("old_readings_healed"):    # once: Claude's weekly points folded from what old readings left
+        daily_repair_limits(store, [g for g in groups if g[:2] == ("claude", "seven_day")], t)
+        store["old_readings_healed"] = 1
         changed = True
     for account, window, samples in groups:
         if not samples:

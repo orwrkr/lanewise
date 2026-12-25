@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.62.0
+
+- **Old week readings after a limit reset no longer count.** An idle session kept sending the week from before a limit
+  reset, without a 5-hour window once its own had passed. That was saved over the true figure, so the status jumped
+  between 3% and 56%, read `TIGHT`, and projected several times the real pace. Now a status line reading of an account
+  that shows 5-hour windows is old when it has no current one (none, one that cannot be compared, or a passed one that
+  is not newer than the stored one): a response always brings one. Only a later week is taken from it. An account that
+  never shows a 5-hour window is read as before.
+- **The stored history heals by itself.** What such readings left in the weekly history (a jump of 10 points or more
+  after a reset, back toward the share before it, taken back by a later reading) counts in no pace, average, value of a
+  week point or daily limit total. The daily totals are folded again once. Codex is unchanged: its readings carry the
+  time they were measured.
+- **After a limit reset the pace starts anew.** Once 24 hours have passed since a reset inside the week, the weekly
+  pace and the week's average count from the reset. Until then the pace of the last 7 days still counts, without an
+  average. The Claude block's `week pace` row says which. A promotion's usage factor applies as before.
+
 ## 0.61.0
 
 - **A graceful stop on Windows.** When `orch run` stops an executor (time limit, spend limit, Ctrl+C), its adapter now

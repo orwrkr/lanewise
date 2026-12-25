@@ -13,7 +13,9 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Next
 
-Nothing is queued.
+- **An Astra cross-review of 0.55–0.60.** *process* Those versions went out on DeepSeek reviews. When the Codex limits
+  allow, Astra reviews their changes; each finding becomes a patch version. Benefit: a second model's view of the
+  released code. Cost limit: one review pass over those versions, within what the Codex weekly limit leaves free.
 
 ## Parked
 

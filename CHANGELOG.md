@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.62.3
+
+- **The private-path guard no longer refuses everyday commands for their own backslash on Windows.** It took the
+  backslash of a continued line, of `find … \;` and `\( … \)`, or of a jq template (`"\(.name) \(.status)"`) for the
+  root of the drive. That holds the private sessions' folder once a local lead or a private run has been used, so such
+  a command was denied for every program the guard does not know.
+
 ## 0.62.2
 
 The first live checks of `orch launch local` (LM Studio on Windows), and what they found:

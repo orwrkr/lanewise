@@ -751,6 +751,35 @@ allow¦PowerShell¦command=Get-ChildItem "$PPW\\pub\\" -Recurse -File | Get-Cont
 EOF
   unset PPW LOC
 fi
+# a backslash that escapes a character or continues a line is not the root of the drive, and hides nothing after it
+$PY - "$(native "$PLUGIN/bin/orch")" "$PPN" <<'EOF' && ok "an escaped (, ; or line end is no path of its own, and what follows it is still judged" || bad "the guard and a backslash of its own"
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("orch_pp_bs", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader)); loader.exec_module(m)
+proj, B = sys.argv[2], chr(92)
+
+
+def words(text, ps=False):
+    return [w for c in m.private_commands(m.private_shell_tokens(text, ps=ps), ps) for w in c["words"]]
+
+
+jq = "gh run list -q '.[]|\"" + B + "(.name) " + B + "(.status)\"'"
+for text, ps in ((jq, False), (jq, True), ("foo src " + B + "( -name x " + B + ")", False),
+                 ("find src -exec foo {} " + B + ";", False), ("foo --a 1 " + B + "\n --b 2", False),
+                 ("foo --a 1 " + B + "\r\n --b 2", False)):
+    assert B not in words(text, ps), (text, words(text, ps))
+assert words("foo " + B + "\n secret")[:2] == ["foo", "secret"]      # one command, joined
+assert "C:" + B + "x" + B in words("foo (C:" + B + "x" + B + ")"), words("foo (C:" + B + "x" + B + ")")
+rules = m.private_rules_in_force()[0]
+assert m.private_bash_decision("foo src " + B + "\n secret/a.txt", proj, rules)
+assert m.private_bash_decision("foo " + B + "( -name x " + B + ") secret/a.txt", proj, rules)
+assert m.private_bash_decision("find . -exec cat {} " + B + ";", proj, rules)
+assert m.private_bash_decision("(cd secret; foo a" + B + "(b" + B + "); cat a.txt)", proj, rules)
+assert m.private_bash_decision("foo " + B + "(cat secret/a.txt)", proj, rules, ps=True)
+if m.IS_WINDOWS:
+    assert m.private_absolute(B, proj) and m.private_isdir(B)       # a lone one still is the root
+    assert B in words("foo " + B)
+EOF
 # the guard never looks at a host a command names, and walks a folder once per decision
 $PY - "$(native "$PLUGIN/bin/orch")" "$PPN" <<'EOF' && ok "URLs and paths on another machine: no file system call, no process, each well under a second; a folder is walked once per decision" || bad "the guard looked at a host, or was slow, or walked a folder twice"
 import importlib.machinery, importlib.util, json, os, subprocess, sys, time

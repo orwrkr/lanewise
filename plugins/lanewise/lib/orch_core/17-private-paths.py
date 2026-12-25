@@ -994,8 +994,9 @@ def private_shell_tokens(text, depth=0, ps=False):
     `(None, "$")` opens a command substitution (`$(…)`, backticks in bash, `@(…)` in PowerShell) and `(None, "(")` a
     `(…)` inside a command, whose output the enclosing command takes; `(None, '"')` opens a string read again and
     `(None, "<")` the lines of a here-document; `(None, ")")` closes any of them. Bash
-    rules by default (`\\ ` is an escaped space); with `ps`, PowerShell's: a backslash is a plain character, the
-    backtick escapes, `''` and `""` inside quotes are the quote itself, `<# … #>` is a comment. Nothing is expanded
+    rules by default (`\\ ` is an escaped space, `\\(` or `\\;` that character, a backslash at the end of a line joins
+    the next one; inside a word a backslash stays: it may be a Windows path); with `ps`, PowerShell's: a backslash is
+    a plain character, the backtick escapes, `''` and `""` inside quotes are the quote itself, `<# … #>` is a comment. Nothing is expanded
     or run."""
     tokens, cur = [], []
     st = {"in": False, "start": True, "open": False, "redir": None}
@@ -1058,6 +1059,18 @@ def private_shell_tokens(text, depth=0, ps=False):
         elif not ps and c == "\\" and i < n and text[i] in " \t":
             cur.append(text[i])
             st["in"] = True
+            i += 1
+        elif ps and c == "\\" and not st["in"] and i < n and text[i] in "()":
+            pass                    # a backslash of its own before a group is not the root of the drive
+        elif not ps and c == "\\" and not st["in"] and i < n and text[i] in "();|&<>":
+            cur.append(text[i])     # an escaped character that starts a word (`\(`, `find … \;`), not the root `\`
+            st["in"] = True
+            i += 1
+        elif not ps and c == "\\" and not st["in"] and re.match(r"\r?\n", text[i:i + 2]):
+            i += 2 if text[i] == "\r" else 1                 # the line goes on
+        elif not ps and c == "\\" and i < n and text[i] in "()":
+            cur.append(c)           # inside a word: it ends here (it may be a Windows folder), and no group opens
+            flush(False)
             i += 1
         elif c in " \t":
             flush(False)

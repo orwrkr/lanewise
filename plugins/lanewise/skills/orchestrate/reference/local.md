@@ -175,7 +175,9 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   anything loads (exit 75) with the figures and the setting to change (`orch profile set local <name> --opt
   lead_ctx=N`). Then the context is made sure of as for an agent run (`lead_ctx` in place of `agent_ctx`). A model that
   does not report tool use is named in a warning: a lead calls tools on almost every turn.
-- **`--dry-run` and `--window`** run every check that needs no load and write nothing; the window's own launch loads.
+- **`--dry-run` and `--window`** run every check that needs no load, and load, unload and write nothing; the window's
+  own launch loads. A launch itself first unloads what an earlier local run left loaded and noted, as every local run
+  does (that memory is what its own check counts): a launch that is then refused has done that, and nothing else.
   On Ollama the context a request gets from a running server (its `OLLAMA_CONTEXT_LENGTH`) shows only in a load: the
   check says it is left to the launch, which refuses before the session starts if it is below `lead_ctx`.
 - **Loading**: the launch loads the model with `lead_ctx` unless an instance with enough context is there, and unloads
@@ -190,7 +192,10 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   `.local-loaded.json` (one entry per instance, so a local run meanwhile notes and forgets only its own) names the
   launcher, so a local run meanwhile leaves it loaded; the entry goes once the instance is unloaded, and if the
   launcher is killed outright (SIGKILL, its window closed on Windows) the first local run after it unloads the
-  instance. Ollama may unload an idle model and load it again on
+  instance. **A limit**: the holder is the launcher, not the session. If the launcher alone is killed and its session
+  goes on, or the session outlives the 10 s a signalled launcher gives it, the instance is unloaded under that session
+  (by the next local run, or by the launcher's own release); its next request makes LM Studio load the model again,
+  maybe with less context. End such a session. Ollama may unload an idle model and load it again on
   the next request, with the same context but no new memory check. **Two leads on one model**: the second uses the instance the first loaded, and the first one's
   end unloads it; the second's next request then makes LM Studio load it again, maybe with less context, and Ollama
   load it with the server's default. Run one lead per model, or load the model yourself first (a model the launch did

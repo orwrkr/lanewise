@@ -78,7 +78,7 @@ Lanewise has no telemetry: it reports nothing to its author or to anyone else.
 
 - **Hooks** (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd, and for the activity record only PostToolUseFailure, Notification, StopFailure, Interrupt) run `orch hook <event>` on your machine. They read and write `~/.lanewise/` and the project's `.lanewise/`, and print short events into the session. The status line (`orch statusline`, if you set it) only reads local files.
   - Each hook is one line in `hooks/hooks.json`, `sh "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" <event>`. `run.sh` only finds a Python 3.8+ interpreter and runs the plugin's own `bin/orch hook <event>`; it remembers the interpreter in `~/.lanewise/.hook-python-<platform>`.
-  - The PreToolUse hook `private-guard` can **deny** a tool call, the only hook that does: it keeps Claude and its subagents from reading or changing the files you listed with `orch private add` (see [Private paths](#private-paths)). With no `~/.lanewise/private_paths.json` it exits before Python starts. With a list it checks the call's path or command against it, prints nothing but a denial, and fails closed: an unreadable list or an error denies the file and shell tools rather than opening them (`onFailure: block`, Claude Code 2.1.295 or later; on an older one a crash or a timeout of the hook lets the call through). Its timeout is 60 s: a guard that runs out of time also denies, and with a list present each guarded tool call costs a Python start (about half a second; on a machine where starting a process takes seconds, as long as that).
+  - The PreToolUse hook `private-guard` can **deny** a tool call, the only hook that does: it keeps Claude and its subagents from reading or changing the files you listed with `orch private add` (see [Private paths](#private-paths)). With no `~/.lanewise/private_paths.json` it exits before Python starts, and a list with no rules in it guards nothing either. With a list it checks the call's path or command against it, prints nothing but a denial, and fails closed: an unreadable list or an error denies the file and shell tools rather than opening them (`onFailure: block`, Claude Code 2.1.295 or later; on an older one a crash or a timeout of the hook lets the call through). Its timeout is 60 s: a guard that runs out of time also denies, and with a list present each guarded tool call costs a Python start (about half a second; on a machine where starting a process takes seconds, as long as that).
   - A hook is written as one line, not as a program plus a list of arguments, because of native Windows: Claude Code runs a one-line hook in Git Bash, while a hook with arguments starts only where Windows itself finds `sh`.
 - **The `orch` launcher** (`bin/orch`; Claude Code puts the plugin's `bin/` on the Bash tool's PATH) runs the plugin's own Python source, `lib/orch_core/*.py`, as one program.
   - The status line and every hook start it, so it keeps the compiled bytecode in `~/.lanewise/.pycache/` and runs it from there, as Python's own `__pycache__` does.
@@ -264,7 +264,8 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
   `Glob` and `LS` show file names only and are allowed: **names are not protected.**
 - **Folders a scan skips.** For a rule that starts with `**` (`**/*.key`), a search does not walk `node_modules`, `.venv`,
   `venv`, `__pycache__`, `.git`, `dist`, `build`, `target`, `.gradle` and `.tox` unless the rule names the folder
-  (`**/node_modules/**/*.key`); a path there still matches it, only a search over the parent does not look. A folder a
+  (`**/node_modules/**/*.key`); a path there still matches it, only a search over the parent, and the check before
+  `orch run` or a manual task, does not look (a certificate bundle in `.venv` would refuse every run). A folder a
   scan found free of private paths is trusted for 60 s (until its own entries or the list change).
 - **Bash, PowerShell and Monitor are best effort.** The command is only read, never run or expanded (PowerShell by its
   own quoting: a backslash is a plain character, the backtick escapes): it is denied when a word is a private path
@@ -298,14 +299,17 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
 - **Executors and the manual lane** read their working folder themselves. `orch run` refuses (exit 2) to start any
   executor except `local` in a folder that holds private paths, or whose project holds them where a rule's directory
   includes the folder (it scans up to the project's root, the git top level, and names the rules' directories and how
-  many files they cover), or that holds a link to one; a rule of a folder above the project (`~`: `.ssh/**`) does not
+  many files they cover), or that holds a link to one
+  or to a folder that holds one; a rule of a folder above the project (`~`: `.ssh/**`) does not
   stop runs in the projects below it. `orch handoff new|offer|take` refuses whenever the project folder holds any (the
-  manual worktree sits inside it). Run an executor in a worktree (`orch worktree add`), which holds tracked files only;
+  manual worktree sits inside it), and `new|offer` a private `--prompt-file`.
+  Run an executor in a worktree (`orch worktree add`), which holds tracked files only;
   a private path that git tracks is in it too, and then only the local lane can work on it. The refusal keeps private
   files out of where an executor is sent, not out of its reach: Codex's sandbox limits writes, not reads, so it can
   read files outside `--cd` (the main folder of a worktree included) if it goes looking. `orch run local` takes
   private files as `--input` or `--prompt-file`, and without `--private` refuses them; every other executor refuses a
-  private `--prompt-file`, and a prompt whose words name a private path that exists (naming the rule).
+  private `--prompt-file`, and a prompt that names a private path that exists, or a wildcard that reaches one (naming
+  the rule).
 - **Project instructions.** For every executor except `local`, an `@import` of the project's `CLAUDE.md` or
   `AGENTS.md` that is private (or whose copy in the main folder, for a worktree, is) is left out of the instructions
   `orch run` hands over, with the line `[a private file is left out: orch private list]`, and `orch run` says so once.

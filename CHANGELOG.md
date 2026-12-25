@@ -17,7 +17,8 @@
   of the `claude`, `claude-sdk` and `deepseek` executors loads no plugin hooks, so for them the next item is the protection.
   The `--input` values of an `orch run local --private` command are not read as paths (that is how private files are
   processed), and only when `orch` is the command's program. The list, the hook's interpreter cache and the folder
-  `~/.lanewise` are guarded against edits from a file tool or a shell command (resolved paths, not words), `orch
+  `~/.lanewise` itself (not every file in it)
+  are guarded against edits from a file tool or a shell command (resolved paths, not words), `orch
   private remove` is denied from a guarded shell (only the operator removes a rule), the launcher runs a cached
   interpreter only if it is an absolute path named `python*`/`py*`, and a home folder that cannot be searched is not
   read as "no list". An executor cannot run `orch private add|remove`. Rules also apply at the same relative place in
@@ -48,6 +49,16 @@
   hands a cloud executor (a marker line, and a note); `orch private add` and `orch status` warn about one, since
   Claude Code loads imports itself. `orch run` refuses to send a cloud executor a prompt that names a private path.
   The launcher's code cache (`.pycache/orch_core.*.bin`) is guarded like the interpreter cache.
+- **What the release review found, fixed before release.** A search that names no path is checked over the folder it
+  runs in even when its pattern, an option's value or a redirection (`rg x 2>/dev/null`) is the name of something
+  there; `cd` is followed with its options, back (`popd`, `cd -`), out of a subshell and as `Push-Location`; `rg -un`
+  and `rg -Ln` count like `-u` and `-L`; `tar -CDIR`, `file://` URLs, a comma in a file name and a wildcard with more
+  than 2000 matches are read as they work. A `Grep` `glob` is judged as ripgrep does: the last matching pattern
+  decides, and an exclusion in another case excludes nothing. `orch run` and the manual lane also refuse for a link to
+  a folder that holds a private path, and in a subfolder of a project that a rule from above it reaches into; the
+  prompt check reads paths with spaces, wildcards and paths on another machine; `orch handoff new|offer` refuses a
+  private `--prompt-file`. The prompt file of a `--private` run is not copied into the run's folder, and its first
+  line is no longer the task's title in the usage log. `bin/orch` checks the cached interpreter as the hooks do.
 
 ## 0.54.0
 

@@ -1354,7 +1354,7 @@ def lead_pinned(env, spec):
     session's private marks (orch gives the adapter the lead's label as ORCH_LEAD_LABEL)."""
     names = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN") + MODEL_VARS + QUIET_VARS + \
         ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "ORCH_TELEGRAM",
-         "ORCH_BALANCE")
+         "ORCH_BALANCE", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
     pinned = {k: env[k] for k in names if k in env}
     cleared = ["ALL_PROXY"] + ([] if os.name == "nt" else ["all_proxy"])
     pinned.update({k: "" for k in cleared if k not in env})
@@ -1365,16 +1365,58 @@ def lead_pinned(env, spec):
     return pinned
 
 
+LEAD_FORM = "claude-haiku-4-5"      # the Claude model whose request form the local one gets (its name goes nowhere)
+
+
+LEAD_FORM_WINDOW = 200000           # the window Claude Code takes for it, whatever CLAUDE_CODE_MAX_CONTEXT_TOKENS says
+MIN_COMPACT_WINDOW = 100000         # the smallest CLAUDE_CODE_AUTO_COMPACT_WINDOW it accepts
+COMPACT_BUFFER = 13000              # what it leaves free below a window it knows, besides the answer
+
+
+def cache_counted_twice(url, model):
+    """Does the server count a prompt's cached tokens in `input_tokens` as well as in `cache_read_input_tokens` (LM
+    Studio does)? Claude Code adds the two, so it takes the conversation for up to twice its size. Asked of the loaded
+    model with one short fixed prompt, sent twice; no clear answer is a no."""
+    body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "Reply: ok"}],
+            "system": " ".join("Line %d of a fixed text that only measures the prompt cache." % i for i in range(80))}
+    try:
+        for _ in range(2):
+            usage = S.call(url, "/v1/messages", body, timeout=60).get("usage") or {}
+        cached = S.number(usage.get("cache_read_input_tokens")) or 0
+        return cached > 0 and (S.number(usage.get("input_tokens")) or 0) >= cached
+    except (S.ServerError, S.TimedOut, S.Down, AttributeError):
+        return False
+
+
+def lead_compaction(ctx, max_output, twice=False):
+    """The variables that make a lead's conversation compact inside its real context (`ctx`): in LEAD_FORM Claude Code
+    assumes that model's window, so the point is given as a share of a window, less the answer. `twice`: the server
+    counts cached tokens twice, so the point is where that count stands when the real one is near its own: twice it,
+    less what one turn can add uncached (a tool result, an answer)."""
+    point = min(ctx, LEAD_FORM_WINDOW) - max_output - COMPACT_BUFFER
+    if twice:
+        point = max(point, 2 * point - ctx // 4 - max_output)
+    window = min(max(point + max_output + COMPACT_BUFFER, MIN_COMPACT_WINDOW), LEAD_FORM_WINDOW)
+    share = 100 * point // max(1, window - max_output)
+    return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(window),
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(max(1, min(100, share)))}
+
+
 def lead_settings(pinned=None, model=None):
-    """The bytes of the session's --settings file: `lead_deny`, the pinned variables, the one model it may use, orch's
-    status line."""
+    """The bytes of the session's --settings file: `lead_deny`, no auto mode (its classifier would be the local model,
+    approving its own commands), the pinned variables, the one model it may use, orch's status line."""
     orch = plugin_root() / "bin" / "orch"
-    data = {"permissions": {"deny": lead_deny()}, "env": dict(pinned or {}),
+    data = {"permissions": {"deny": lead_deny(), "defaultMode": "default", "disableAutoMode": "disable"},
+            "env": dict(pinned or {}),
             "statusLine": {"type": "command",
                            "command": '"%s" "%s" statusline' % (Path(sys.executable).as_posix(), orch.as_posix())}}
     if model:           # the main model, the aliases' and the subagents': none but the launched one (no cloud model)
         data["availableModels"] = [model]
-        data["availableModelsMatch"] = "exact"      # no id that extends it (<id>-cloud), where Claude Code reads this
+        # Claude Code sends an id it does not know system messages inside the conversation; many local chat templates
+        # allow one only at the start, and the server then answers 500. Requests in this older model's form have none.
+        # The label keeps the session from calling itself that model.
+        data["modelPicker"] = {"options": [{"model": model, "label": "%s (this machine)" % model,
+                                            "behavesAs": LEAD_FORM}]}
     return (json.dumps(data, indent=2) + "\n").encode("utf-8")
 
 
@@ -1591,6 +1633,8 @@ def launch_env():
             for var in [k for k in env if k not in KEY_KEEP and (KEY_PART.search(k) or KEY_VARS.fullmatch(k) or
                                                                  URL_PASSWORD.search(env[k]))]:
                 del env[var]            # no credential of any cloud: the session's tools could read it
+            twice = not check_only and cache_counted_twice(server.url, request_model)
+            env.update(lead_compaction(ctx, max_output, twice))
             settings = lead_settings(lead_pinned(env, spec), request_model)
             folder = launch_folder(settings, rules)
             args = ["--model", request_model, "--strict-mcp-config", "--setting-sources", "user",

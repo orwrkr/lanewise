@@ -238,7 +238,10 @@ lchk 'sys.path.insert(0, os.environ["FAKE_ADAPTERS"]) or __import__("_claude_hea
 lchk 'any(x.startswith("Edit(//") and x.endswith("/lead/**)") for x in s["permissions"]["deny"]) and not any(x.startswith("Write(") for x in s["permissions"]["deny"])' "settings: no Edit in the lead's folder (settings, rules, config folder), and no Write rule, which matches nothing"
 lchk 'sum(x.startswith("Read(//") and x.endswith("/.lanewise/secrets.env)") for x in s["permissions"]["deny"]) >= 1 and any(x.startswith("Read(//") and x.endswith("/" + os.path.basename(os.environ["ORCH_HOME"]) + "/secrets.env)") for x in s["permissions"]["deny"]) and {"Read(//**/secrets.env)", "Bash(*secrets.env*)", "PowerShell(*secrets.env*)"} <= set(s["permissions"]["deny"])' "settings: no Read of secrets.env, the personal folder's, the project's or any other, and no command that names one"
 lchk 'all(s["env"][k] == e[k] for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")) and s["env"]["ALL_PROXY"] == "" and s["env"]["ORCH_LEAD_PRIVATE"] == "1" and s["env"]["ORCH_LEAD"] == "local@lead" and s["env"]["ORCH_LEAD_MODEL"] == "lmstudio:vendor/small-7b"' "settings: the endpoint, models, proxies, traffic switches and private marks pinned in env, above any user settings"
-lchk 's["availableModels"] == ["inst-1"] and s["availableModelsMatch"] == "exact"' "settings: availableModels is the launched model alone (no /model or subagent model beside it), matched exactly"
+lchk 's["availableModels"] == ["inst-1"] and "availableModelsMatch" not in s' "settings: availableModels is the launched model alone (no /model or subagent model beside it), and no key Claude Code reads only from managed settings (it asks about one at every start)"
+lchk 's["permissions"]["defaultMode"] == "default" and s["permissions"]["disableAutoMode"] == "disable"' "settings: no auto mode, whose classifier would be the local model approving its own commands"
+lchk 's["modelPicker"] == {"options": [{"model": "inst-1", "label": "inst-1 (this machine)", "behavesAs": "claude-haiku-4-5"}]}' "settings: requests in the form of a model that gets no system message inside the conversation"
+lchk 'all(s["env"][k] == e[k] for k in ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")) and e["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "100000" and 65536 - 25000 < (100000 - int(e["CLAUDE_CODE_MAX_OUTPUT_TOKENS"])) * int(e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]) / 100.0 <= 65536 - 13000 - int(e["CLAUDE_CODE_MAX_OUTPUT_TOKENS"])' "…and the conversation still compacts inside lead_ctx, not that model's window"
 lchk 'same(os.path.dirname(opt("--settings")), os.path.dirname(opt("--append-system-prompt-file"))) and same(os.path.dirname(os.path.dirname(os.path.dirname(opt("--settings")))), os.path.join(os.environ["ORCH_HOME"], "lead", "launch")) and not os.path.exists(os.path.join(".lanewise", "lead"))' "settings and rules in the lead's folder in ~/.lanewise (launch/<project>/<their hash>), not in the project"
 lchk 'all(same(e[k], os.path.join(os.environ["ORCH_HOME"], "lead", "local-" + sys.platform, "tmp", os.path.basename(e["CLAUDE_CODE_TMPDIR"]))) for k in ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")) and r["tmp_there"]' "the session's temporary folder is in the lead's config folder, made for it"
 [[ ! -e "$LCFG/tmp/999999999" ]] && ok "…and the folder an ended launcher left there is emptied" || bad "the temporary folder of an ended launcher was kept"
@@ -537,8 +540,34 @@ out=$(printf '{"session_id":"s-private","cwd":"%s"}' "$LLN" | pl $ORCH hook sess
 contains "$out" "(orch launch) — private" "session-start: the lead is told it is local and private"
 contains "$out" "only \`orch run local\` runs" "…and which lane it has"
 lacks "$out" "Claude subscription" "…no Claude block"
-out=$(printf '{"session_id":"s-private","model":{"display_name":"inst-1"},"workspace":{"current_dir":"%s"}}' "$LLN" | pl $ORCH statusline)
-contains "$out" "Private · Local@lead · inst-1" "status line: private, the local lead and its model"
+out=$(printf '{"session_id":"s-private","model":{"display_name":"Haiku 4.5"},"workspace":{"current_dir":"%s"}}' "$LLN" | pl $ORCH statusline)
+contains "$out" "Private · Local@lead · vendor/small-7b" "status line: private, the local lead and its own model…"
+lacks "$out" "Haiku" "…not the Claude model whose request form it gets"
+$PY - "$PLUGIN/adapters" <<'PY' && ok "compaction: later on a server that counts cached tokens twice, always inside the real context" || bad "the compaction point of a lead"
+import importlib.machinery, importlib.util, os, sys
+sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("local_adapter", os.path.join(sys.argv[1], "local"))
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("local_adapter", loader)); loader.exec_module(m)
+def point(ctx, out, twice):
+    e = m.lead_compaction(ctx, out, twice)
+    window, share = int(e["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]), int(e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"])
+    assert 100000 <= window <= 200000 and 1 <= share <= 100, e
+    return (window - out) * share / 100.0
+for ctx, out in ((49152, 4096), (65536, 4096), (65536, 8192), (131072, 8192), (262144, 16384)):
+    once, both = point(ctx, out, False), point(ctx, out, True)
+    assert once <= min(ctx, 200000) - out - 13000, (ctx, once)
+    assert once <= both <= max(once, 2 * (ctx - out - 13000) - ctx // 4 - out), (ctx, once, both)
+answers = []
+m.S.call = lambda *a, **k: {"usage": answers.pop(0)}
+def asked(first, second):
+    answers[:] = [first, second]
+    return m.cache_counted_twice("u", "x")
+u = lambda i, c: {"input_tokens": i, "cache_read_input_tokens": c}
+assert asked(u(900, 0), u(900, 896)) is True          # LM Studio: the cached tokens are in both
+assert asked(u(900, 0), u(4, 896)) is False           # as the Claude API counts
+assert asked(u(900, 0), u(900, 0)) is False           # no cache reported (Ollama)
+assert asked({}, {}) is False
+PY
 out=$(pl env -u ORCH_TELEGRAM $ORCH telegram send "x" 2>&1); rc=$?
 [[ $rc -ne 0 ]] && ok "telegram send from a private session is refused (rc=$rc)" || bad "telegram send from a private session: rc=0"
 contains "$out" "sending to Telegram is off (a private session" "…as a private session"

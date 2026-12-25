@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.62.2
+
+The first live checks of `orch launch local` (LM Studio on Windows), and what they found:
+
+- **A local lead answers on models whose chat template takes a system message only at the start** (Qwen, for one).
+  Claude Code puts system messages inside the conversation for a model id it does not know, and the server answered
+  every request with a 500. The session now sends its requests in the form of an older Claude model.
+- **Auto mode is off in a private session.** Claude Code now starts sessions in it, and its classifier would have been
+  the local model, approving its own commands. You are asked instead.
+- **The conversation is compacted where the real context calls for it.** LM Studio counts cached tokens twice, so Claude
+  Code took the conversation for double its size and compacted it before nearly every request. A launch now finds out
+  how the server counts (a short fixed prompt, sent twice to the loaded model) and sets the point accordingly.
+- **No settings question at every start**: a key Claude Code reads only from managed settings is gone from the file.
+- The status line of a private session names the launched model, whatever Claude Code calls it.
+
 ## 0.62.1
 
 - **Plan credits the operator disabled are no longer reported as blocked by the provider.** `orch quota set

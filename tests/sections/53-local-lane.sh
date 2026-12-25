@@ -135,6 +135,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/messages":       # the Anthropic-compatible endpoint; an older LM Studio has none
             if read("lm-messages") == "old":
                 return self.reply({"error": "Unexpected endpoint or method. (POST /v1/messages)"})
+            if body.get("messages") and read("lm-messages-usage"):      # one usage per request, the last one repeated
+                left = read("lm-messages-usage")
+                if len(left) > 1:
+                    with open(os.path.join(D, "lm-messages-usage"), "w", encoding="utf-8") as f:
+                        json.dump(left[1:], f)
+                return self.reply({"type": "message", "content": [], "usage": left[0]})
             return self.reply({"type": "error", "error": {"type": "invalid_request_error", "message": "no model"}}, 400)
         if self.path == "/api/v1/models":
             loaded, top = read("lm-loaded", {}), read("lm-max-ctx")      # lm-max-ctx: vendor/small-7b's maximum

@@ -246,10 +246,16 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
     `env` sets again the endpoint, the token's placeholder, every model variable, the traffic switches, the proxies
     (`ALL_PROXY` empty) and `ORCH_LEAD`, `ORCH_LEAD_PRIVATE`, `ORCH_LEAD_MODEL`, which outranks a user settings' `env`;
     `availableModels` is the launched model alone, which holds `/model`, a subagent's `model:` and the alias variables
-    to it. Claude Code also lets through an id that extends an allowed one by a segment (`<id>-cloud`); the settings
-    set `availableModelsMatch: "exact"`, which Claude Code may read only from managed settings, so a launch on Ollama
-    still warns when Ollama lists cloud models: remove those you do not need, or sign Ollama out. The status line is
-    orch's;
+    to it. Claude Code also lets through an id that extends an allowed one by a segment (`<id>-cloud`), and takes the
+    setting against it only from managed settings, so a launch on Ollama
+    warns when Ollama lists cloud models: remove those you do not need, or sign Ollama out. Auto mode, Claude Code's default, is off
+    (`permissions.disableAutoMode`): its classifier would be the local model, approving its own commands; you are asked
+    instead. A `modelPicker` entry (`behavesAs`) gives the requests the form of an older Claude model: an id Claude Code does not know gets
+    system messages inside the conversation, which many chat templates refuse (the server answers 500). It then assumes
+    that model's 200k window (`/context` shows it), so the point where the conversation is compacted is set from
+    `lead_ctx` (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`). LM Studio counts cached tokens
+    twice, so Claude Code sees up to double the size: a launch asks the loaded model with a short fixed prompt, sent
+    twice, and then sets the point later. The entry's label keeps the real model's name on the screen;
   - no variable whose name is in `secrets.env` or a profile's `key`, or that has a KEY, TOKEN, SECRET, SECRETS, PASS,
     PWD, PAT, AUTH or CREDENTIALS part or APIKEY, PASSWORD, PASSWD or PASSPHRASE anywhere in it, or holds a URL with a
     user name or a password, nor `SSH_AUTH_SOCK` or the OpenTelemetry headers (`OTEL_EXPORTER_OTLP_.*HEADERS`)
@@ -285,16 +291,19 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
 - **Limits.** Not a sandbox, as for an agent run: a command the operator allows can open its own connection, and the
   session's tools read what the account can (Bash can write where Edit is denied). Claude Code features that
   need Anthropic's servers (web search, remote control, cloud sessions) do not work.
-- **Verified** with the self-test's fake servers and a fake `claude` only: the refusals, the environment, the arguments
-  and settings file, loading and unloading, the guard of the lead's folder, the token accounting. **Needs a live check**
+- **Verified** with the self-test's fake servers and a fake `claude`: the refusals, the environment, the arguments
+  and settings file, loading and unloading, the guard of the lead's folder, the token accounting. **Live**, on LM Studio
+  and Windows (2026-12-26): the start (one question, whether to trust the folder), the status line, a second launch,
+  answers, `Read` and Bash, no early compaction, `orch handoff list` allowed, `orch run claude …` and the `Read` of a `secrets.env` denied, `/model
+  opus` staying on the local model, the unload at the end, and connections to the model server only (sampled every few
+  seconds). Claude Code offered no PowerShell tool there. **Still needs a live check**
   on a real server and Claude Code: that the session starts without first-run questions in its new config folder; loads
   the plugin, its hooks and the status line from `--plugin-dir` and `--settings`; takes `--append-system-prompt-file`
   interactively; offers no `orch-*` subagent (which of the `Agent(lanewise:orch-…)` and `Agent(orch-…)` rules matches);
   refuses `orch run claude …`, `orch run --task t claude …` (Bash and PowerShell) and `Edit` of a file in
   `~/.lanewise/lead/` by its deny rules (the `Bash(…:*)`, wildcard and `//`-path forms, on Windows too); applies the
   settings file's `env` over a user settings' `env`; holds `/model <other id>` and a subagent's `model:` to
-  `availableModels` from a `--settings` file, and whether it reads `availableModelsMatch: "exact"` there (`/model
-  <id>-cloud`); reads a forwarded `//<root>/path` rule as the project's path, and `Read(//**/secrets.env)` as any
+  `availableModels` from a `--settings` file; reads a forwarded `//<root>/path` rule as the project's path, and `Read(//**/secrets.env)` as any
   `secrets.env` (Windows too); denies `Bash(*secrets.env*)` and `orch handoff new` but runs `orch handoff list`;
   writes its temporary files in `tmp/` of its config folder; leaves a fresh config folder without user agents,
   skills, commands or installed plugins (so a second launch is not refused); runs the plugin's two guard entries

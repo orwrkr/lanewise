@@ -611,8 +611,10 @@ def cmd_statusline(a):
         if data.get("session_id") and not api_billed:
             quietly(heartbeat, str(data["session_id"]), cwd)  # this session counts among the Claude consumers
         if private_lead():             # a model on this machine: no Claude windows, nothing that leaves it
+            # the launched model: Claude Code may name the Claude model whose request form it gets
+            local = (os.environ.get("ORCH_LEAD_MODEL") or "").split(":", 1)[-1]
             parts.append("Private · %s · %s" % (scope_name(os.environ.get("ORCH_LEAD")),
-                                                claude_status_name(model or os.environ.get("ORCH_LEAD_MODEL"))))
+                                                claude_status_name(local or model)))
         elif not api_billed:
             claude_line = claude_status_line(Path(cwd) if cwd else None, claude_status_name(model))
             if claude_line:

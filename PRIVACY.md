@@ -88,15 +88,18 @@ directories and globs, never content), and Lanewise enforces it on your machine:
 - **Enforced.** A hook denies Claude and its subagents `Read`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`,
   `NotebookRead` and `LSP` of a private path and `Grep` over one, naming the rule and never the content. `orch run`
   refuses to start Codex, DeepSeek, `claude` or `claude-sdk`, and `orch handoff` refuses to hand a manual agent a task,
-  in a folder that holds private paths (up to the project's root); `orch run` also refuses a prompt that names one, and
+  in a project that holds private paths (the whole of it, its git top level); `orch run` also refuses a prompt that names one, and
   leaves a private `@import` of the project's instructions out of what it hands a cloud executor. `orch run local
   --private --input …` is the one way to process them, with a model on this machine. An unreadable list denies instead
   of allowing.
 - **Best effort.** Bash, PowerShell and Monitor commands are checked as text: a command can still read a private file
   in a way that check does not see (a script, a variable, `git diff` or `git log -p` of a tracked private file, a bare
-  name for a file that does not exist yet, another program), and tools of other MCP servers are not checked. A search
+  name for a file that does not exist yet, another program, a file that becomes private between the check and the
+  read), and tools of other MCP servers are not checked. The answer of a private run (`output.md` in its run folder)
+  is not denied: the session is told not to read it. A private file that git ignores does not count for a search that
+  skips ignored files (`Grep`, `rg`), where it is certain that it does. A search
   for a rule that starts with `**` does not walk dependency and build folders (`node_modules`, `.venv`, `build`, …)
-  unless the rule names them, and a folder found free of private paths is trusted for 60 s. The list, its folder and
+  unless the rule names them. The list, its folder and
   the hook's interpreter and code caches are guarded against edits from a shell, and `orch private remove` is denied
   there, but this is a guard against accidents, not a sandbox against an agent that sets out to get around it. The
   hook does not reach into the headless Claude Code of the `claude`, `claude-sdk` and `deepseek` executors; the refusal

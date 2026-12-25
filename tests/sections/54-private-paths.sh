@@ -363,9 +363,10 @@ gallow "LSP on a public file" LSP operation=hover "filePath=$PPN/pub/c.txt"
 gallow "LSP workspaceSymbol names no file" LSP operation=workspaceSymbol query=x
 gdeny "Monitor: a command that reads a private file" Monitor "command=tail -f secret/a.txt"
 gallow "Monitor: one that reads a public file" Monitor "command=tail -f pub/c.txt"
-# a program that shows names may be given a private path, unless what it prints is read as files; a tree lister in a
-# substitution feeds its command; PowerShell's quoting; moving, renaming or deleting a folder that holds private paths
-# or a rule's directory; programs that copy or export a tree, and git taking one in or out
+# the two rules of a shell command. A word that names a private path is denied, except to a program that shows names
+# and whose output no program reads as files. A folder that holds a private path is denied to a program that reads,
+# copies, moves, deletes or changes what it is given (every folder it names, a destination and what a wildcard expands
+# to included), to git taking a tree in or out, and to a lister whose names go on to such a program
 mkdir -p cfg && : > cfg/x.key && echo ok > cfg/ok.txt
 $ORCH private add 'cfg/*.key' >/dev/null
 $ORCH private add --path "$OTHERN" 'zz/**' >/dev/null           # a rule directory with nothing in it yet
@@ -406,10 +407,23 @@ deny¦PowerShell¦command=rmdir /s cfg
 deny¦Bash¦command=git rm -r cfg
 deny¦Bash¦command=git clean -fdx
 deny¦Bash¦command=mv $PPN $OTHERN/moved
-deny¦Bash¦command=rm -rf $OTHERN
+allow¦Bash¦command=rm -rf $OTHERN
 allow¦Bash¦command=mv pub pub2
 allow¦Bash¦command=mv pub/c.txt pub/d.txt
-allow¦Bash¦command=mv pub/c.txt .
+allow¦Bash¦command=mv pub/c.txt ./d.txt
+deny¦Bash¦command=mv pub/c.txt .
+deny¦Bash¦command=cp pub/c.txt cfg
+deny¦Bash¦command=tar cf out.tar c*
+allow¦Bash¦command=tar cf out.tar p*
+deny¦Bash¦command=chmod -R 700 cfg
+allow¦Bash¦command=chmod -R 700 pub
+deny¦Bash¦command=ls | xargs cat
+allow¦Bash¦command=ls pub | xargs cat
+allow¦Bash¦command=ls *.md | xargs cat
+allow¦Bash¦command=git ls-files secret
+deny¦Bash¦command=git ls-files secret | xargs cat
+deny¦Bash¦command=tar czf /tmp/x.tgz $ORCH_HOME
+allow¦Bash¦command=echo $ORCH_HOME
 allow¦Bash¦command=rm -f cfg/ok.txt
 allow¦PowerShell¦command=Remove-Item -Force pub
 allow¦Bash¦command=rm -rf $OTHERN/none
@@ -430,27 +444,65 @@ allow¦Bash¦command=git commit -m x
 allow¦Bash¦command=git stash
 EOF
 $ORCH private remove 'cfg/*.key' >/dev/null; $ORCH private remove --path "$OTHERN" 'zz/**' >/dev/null; rm -rf cfg
-# what git ignores: Grep and rg skip it, git does not take it, so for them it does not count
-PPI="$T/pp-ign"; PPIN="$(native "$PPI")"; mkdir -p "$PPI/notes" "$PPI/src" "$PPI/cache" "$PPI/docs"
-(cd "$PPI" && git init -q && printf 'notes/\n*.key\ncache/*\n' > .gitignore && echo N > notes/n.md && : > src/a.key \
-  && echo C > cache/c.txt && echo code > src/main.py) || die "cannot create the repository with ignored files"
-$ORCH private add --path "$PPIN" 'notes/**' '**/*.key' 'cache/**' >/dev/null
+# a private file that git ignores does not count for a reader that skips what git ignores (Grep, rg, git itself), but
+# only where it is certain that it skips it: not with a glob that includes files (ripgrep then reads the ignored files
+# that match), not when the folder searched is itself ignored. A search with no such glob works where every private
+# file is ignored
+PPI="$T/pp-ign"; PPIN="$(native "$PPI")"; mkdir -p "$PPI/notes" "$PPI/src" "$PPI/cache" "$PPI/docs" "$PPI/out"
+(cd "$PPI" && git init -q && printf 'notes/\n*.key\ncache/*\n.env\nout/\n' > .gitignore && echo code > src/main.py && echo doc > docs/pub.md \
+  && for f in notes/n.md src/a.key cache/c.txt .env out/o.txt; do echo "PRIVATE-CONTENT-MARKER" > "$f" || exit 1; done) \
+  || die "cannot create the repository with ignored files"
+$ORCH private add --path "$PPIN" 'notes/**' '**/*.key' 'cache/**' '.env' 'out/*.txt' >/dev/null
 gbatch "$PPIN" <<EOF
 allow¦Grep¦pattern=x
-allow¦Grep¦pattern=x¦glob=*.md
+allow¦Grep¦pattern=x¦type=py
+allow¦Grep¦pattern=x¦glob=*.py
+allow¦Grep¦pattern=x¦glob=!*.md
+allow¦Grep¦pattern=x¦glob=*.md,!notes/**
+allow¦Grep¦pattern=x¦glob=*.key,!*.key
+allow¦Grep¦pattern=x¦path=$PPIN/src
+deny¦Grep¦pattern=x¦glob=*.key
+deny¦Grep¦pattern=x¦glob=*.md
+deny¦Grep¦pattern=x¦glob=*
+deny¦Grep¦pattern=x¦glob=.env
+deny¦Grep¦pattern=x¦glob=*.{py,key}
+deny¦Grep¦pattern=x¦glob=!*.md,*.key
+deny¦Grep¦pattern=x¦path=$PPIN/out
 allow¦Bash¦command=rg x
+allow¦Bash¦command=rg x src
+allow¦Bash¦command=rg -t py x
+allow¦Bash¦command=rg -g '!*.md' x
+allow¦Bash¦command=rg --glob=!*.md x
+allow¦Bash¦command=cd src && rg x
+allow¦Bash¦command=grep -r x docs
 allow¦Bash¦command=git add -A
 allow¦Bash¦command=git add .
 allow¦Bash¦command=git stash -u
 allow¦Bash¦command=git clean -fd
+deny¦Bash¦command=rg -g '*.key' x
+deny¦Bash¦command=rg -g '*.py' x
+deny¦Bash¦command=rg --iglob '*.KEY' x
+deny¦Bash¦command=rg -ig '*.key' x
+deny¦Bash¦command=rg x out
+deny¦Bash¦command=cd out && rg x
 deny¦Bash¦command=rg --no-ignore x
 deny¦Bash¦command=rg -uu x
 deny¦Bash¦command=rg --hidden x
 deny¦Bash¦command=grep -r x .
+deny¦Bash¦command=grep -r x src
 deny¦Bash¦command=git add -f .
 deny¦Bash¦command=git clean -fdx
 deny¦Bash¦command=git stash --all
 EOF
+# the same against ripgrep itself, where it is installed: what the guard allows reads no private file
+if command -v rg >/dev/null 2>&1; then
+  for c in "rg -l PRIVATE-CONTENT" "rg -l PRIVATE-CONTENT src" "rg -l -t py PRIVATE-CONTENT" "rg -l -g '!*.md' PRIVATE-CONTENT" \
+           "rg -l --glob=!*.md PRIVATE-CONTENT" "cd src && rg -l PRIVATE-CONTENT"; do
+    [[ -z "$(cd "$PPI" && eval "$c" </dev/null 2>/dev/null)" ]] && ok "ripgrep itself reads no private file: $c" || bad "ripgrep reads a private file: $c"
+  done
+else
+  ok "ripgrep is not installed here: the check against it is skipped"
+fi
 echo D > "$PPI/docs/d.md"; $ORCH private add --path "$PPIN" 'docs/**' >/dev/null
 gbatch "$PPIN" <<EOF
 deny¦Grep¦pattern=x
@@ -458,7 +510,7 @@ deny¦Bash¦command=rg x
 deny¦Bash¦command=git add -A
 allow¦Grep¦pattern=x¦path=$PPIN/src
 EOF
-$ORCH private remove --path "$PPIN" 'notes/**' '**/*.key' 'cache/**' 'docs/**' >/dev/null
+$ORCH private remove --path "$PPIN" 'notes/**' '**/*.key' 'cache/**' '.env' 'out/*.txt' 'docs/**' >/dev/null
 # a Grep through a link: its glob is read from where the walk starts
 if ln -s "$PP" "$T/pp-link" 2>/dev/null && [[ -L "$T/pp-link" ]]; then
   gbatch <<EOF
@@ -469,13 +521,11 @@ EOF
 else
   ok "symlinks are not available here: the Grep-through-a-link check is skipped"
 fi
-# the launcher's code cache and the guard's scan cache are guarded like the list
+# the launcher's code cache is guarded like the list
 gbatch <<EOF
 deny¦Write¦file_path=$ORCH_HOME/.pycache/orch_core.cpython-399.bin¦content=x
 deny¦Bash¦command=rm -rf $ORCH_HOME/.pycache
 deny¦Bash¦command=echo x > $ORCH_HOME/.pycache/orch_core.new.bin
-deny¦Write¦file_path=$ORCH_HOME/.private-scan-cache.json¦content={}
-allow¦Read¦file_path=$ORCH_HOME/.private-scan-cache.json
 EOF
 # Windows: this machine's drive share is the drive, and a quoted folder may end in a backslash
 if command -v cygpath >/dev/null 2>&1; then
@@ -551,7 +601,7 @@ calls = []
 scan = m.private_scan
 m.private_scan = lambda *a, **k: calls.append(a[0]) or scan(*a, **k)
 command = "\n".join("rg foo%d pub" % i for i in range(30))
-assert m.private_bash_decision(command, proj, rules, scans=m.PrivateScans(rules, persist=False)) is None
+assert m.private_bash_decision(command, proj, rules) is None
 assert len(calls) == 1, calls
 EOF
 
@@ -610,23 +660,20 @@ deny¦Bash¦command=rm -rf node_modules
 EOF
 $ORCH private remove '**/*.pem' '**/node_modules/**/*.pem' >/dev/null; $ORCH private remove --path "$PPN/node_modules" 'solo/**' >/dev/null
 rm -rf node_modules .git/x.pem
-# a folder a scan found clean is trusted for a moment: never once the list or the folder's own entries change
-rm -f "$PPH/.private-scan-cache.json"
-$ORCH private add 'pub/*.k2' >/dev/null
+# nothing is remembered between decisions: a private file that appears, at any depth, is seen by the next one
+$ORCH private add 'pub/**/*.k2' >/dev/null; mkdir -p pub/deep
 gallow "Grep over a clean folder" Grep pattern=x "path=$PPN/pub"
-[[ -s "$PPH/.private-scan-cache.json" ]] && ! grep -q "pub" "$PPH/.private-scan-cache.json" \
-  && ok "…its clean scan is remembered, with no path in the cache" || bad "scan cache: $(cat "$PPH/.private-scan-cache.json" 2>&1)"
-: > pub/x.k2
-gdeny "…a private file added to the folder is seen at once" Grep pattern=x "path=$PPN/pub"
-rm -f pub/x.k2; $ORCH private remove 'pub/*.k2' >/dev/null
+: > pub/deep/x.k2
+gdeny "…a private file added below it is seen at once" Grep pattern=x "path=$PPN/pub"
+rm -rf pub/deep; $ORCH private remove 'pub/**/*.k2' >/dev/null
 gallow "…clean again" Grep pattern=x "path=$PPN/pub"
 $ORCH private add 'pub/c.txt' >/dev/null
 gdeny "…and a changed list is never read as clean" Grep pattern=x "path=$PPN/pub"
 $ORCH private remove 'pub/c.txt' >/dev/null
 
-# the release review: a word is the path a search looks in only when it is not its pattern, an option's value or where its
-# output goes; `cd` with options, back and in a subshell; `>` into the cached interpreter however it is quoted; file://;
-# a comma in a name; tar -CDIR
+# where a search looks: a word is its path only when it is not its pattern, an option's value or where its output
+# goes, else it looks where it runs; where a command runs: `cd` with options, back and in a subshell; the cached
+# interpreter is not written by a redirection however it is quoted; file://; tar -CDIR
 mkdir -p words "$OTHER/pub" && echo w > words/w.txt && echo f > found.txt
 printf '%s\n' "$FAKEPY" > "$PPCACHE"
 gbatch <<EOF
@@ -686,8 +733,8 @@ EOF
   rm -f "$PPI/ln"
 fi
 $ORCH private remove --path "$PPIN" '**/*.key' >/dev/null
-# the same review, on rules of its own: ripgrep's globs (case, the last match decides), prompts, more names than one
-# wildcard is expanded to, a list directory written with `..`
+# in one process, on rules of its own: ripgrep's globs (case, the last match decides), what a prompt names, more
+# names than one wildcard is expanded to, a list directory written with `..`
 mkdir -p "$T/pp-rev"
 $PY - "$(native "$PLUGIN/bin/orch")" "$(native "$T/pp-rev")" <<'EOF' >"$T/pp-rev.out" 2>&1
 import importlib.machinery, importlib.util, json, os, sys
@@ -893,6 +940,12 @@ out=$(FAKE_CLAUDE=ok $ORCH run claude --cd "$W1N" --model sonnet "in a worktree"
 mkdir -p "$W1/secret" && echo "PRIVATE-CONTENT-MARKER" > "$W1/secret/a.txt"
 out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W1N" "x" 2>&1); expect_rc 2 $? "…a private path inside the worktree: refused again"
 rm -rf "$W1/secret"
+# the whole project is judged, wherever in it the executor starts: it can read all of it
+mkdir -p "$W1/side" && : > "$W1/side/k.pem" && $ORCH private add --path "$W1N/side" '*.pem' >/dev/null
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W1N/pub" "x" 2>&1); expect_rc 2 $? "run codex beside a folder of the same project whose rule covers a file → refused"
+contains "$out" "the working directory holds private paths: 1 file of the rules of" "…naming that rule's directory"
+$ORCH private remove --path "$W1N/side" '*.pem' >/dev/null; rm -rf "$W1/side"
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$W1N/pub" "beside"); expect_rc 0 $? "…and allowed once the file is gone"
 out=$(FAKE_CODEX=ok $ORCH run codex --cd "$OTHERN" "elsewhere"); expect_rc 0 $? "run in a folder outside every listed directory → allowed"
 # a rule of a folder above the project does not refuse the runs below it: the scan stops at the project's root
 mkdir -p "$T/pp-above" && echo "PRIVATE-CONTENT-MARKER" > "$T/pp-above/a.txt"

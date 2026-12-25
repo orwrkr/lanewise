@@ -9,9 +9,21 @@
 #
 # The guard stops a well-meaning Claude from reading private files by accident, and makes a deliberate workaround an
 # obvious, deliberate step. It is not a sandbox: Bash is judged on the text of the command alone, best effort.
+#
+# The rules, and the one place where each is decided:
+#   which rules are enforced     private_rules_in_force: the guard, `orch run` and the manual lane all ask there; an
+#                                error (a list that cannot be read) denies or refuses in each of them
+#   a path is private            private_match: a rule covers it as written or as the file system resolves it, in a
+#                                linked worktree also at the same place of the main tree
+#   what a word names            private_expand: the path, or what its wildcard expands to (a command's words, a prompt's)
+#   a folder holds a private     private_scan; for a guarded reader PrivateScans.reach, which alone says when a file
+#   path                         that git ignores counts as skipped
+#   a shell command              private_bash_decision: a word that names a private path; a folder that holds one,
+#                                given to a program that reads, copies, moves, deletes or changes what it is given
+#   an executor's reach          private_top: its whole project, wherever in it it starts (`orch run`, the manual lane)
+#   the guard's own files        private_protected
 
 PRIVATE_PATHS_FILE = ORCH_HOME / "private_paths.json"
-PRIVATE_SCAN_CACHE = ORCH_HOME / ".private-scan-cache.json"   # folders a scan found clean a moment ago (see below)
 PRIVATE_FOLD = IS_WINDOWS or sys.platform == "darwin"       # file names that differ only in case are one name here
 # dependency and build folders: a scan does not go into them for a rule that starts with `**` (unless the rule names the
 # folder), nor to look for links
@@ -22,7 +34,7 @@ PRIVATE_WALK_SECONDS = 6.0        # the hook's own timeout is 60 s
 PRIVATE_LINK_VISITS = 20000       # entries looked at for links in folders no rule can match in (best effort)
 PRIVATE_LINK_SECONDS = 1.0
 PRIVATE_BRACE_CAP = 64            # alternatives one glob may expand to
-PRIVATE_CLEAN_SECONDS = 60        # how long a scan that found nothing is trusted for the same folder and list
+PRIVATE_EXPAND_CAP = 2000         # names one wildcard word is expanded to; past it its folder is judged as a whole
 PRIVATE_GIT_SECONDS = 5.0         # one `git check-ignore` call (a decision makes at most two)
 PRIVATE_GUARDED = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "NotebookRead", "LSP", "Grep", "Glob", "LS",
                    "Bash", "PowerShell", "Monitor")
@@ -121,6 +133,15 @@ def private_is_unc(path):
     (resolve, stat, a walk, git) opens a network connection that can take as long as the hook may run, so such a path
     is judged by its text alone, against the rules whose directory is itself on a share."""
     return IS_WINDOWS and private_slashes(path).startswith("//")
+
+
+def private_exists(path):
+    """Is something there? A path on another machine counts as there: it is never looked at."""
+    return private_is_unc(path) or os.path.lexists(str(path))
+
+
+def private_isdir(path):
+    return private_is_unc(path) or os.path.isdir(str(path))
 
 
 def private_key(path):
@@ -323,6 +344,13 @@ def private_rules(data=None):
         return [PrivateRule(d, private_norm_glob(g)) for d, globs in data["paths"].items() for g in globs], None
     except (ValueError, re.error) as ex:
         return [], "%s: %s" % (PRIVATE_PATHS_FILE, ex)
+
+
+def private_rules_in_force():
+    """([PrivateRule …], error): what the guard, `orch run` and the manual lane enforce. Every one of them asks here, so
+    a rule that is not in the list has one place to join. With an error (the list cannot be read) nothing may be read
+    as public, whatever the rules."""
+    return private_rules()
 
 
 def private_save(mutate):
@@ -612,6 +640,9 @@ PRIVATE_LIST_DENIAL = ("Lanewise private paths: the private path list, the guard
                        "Lanewise folder itself are changed by the operator (`orch private add`), not from a guarded call.")
 PRIVATE_REMOVE_DENIAL = ("Lanewise private paths: only the operator removes private paths: they run `orch private "
                          "remove` in their own terminal or with `!`.")
+PRIVATE_TREE_HINT = (" Name the files, or folders that hold no private path (a search: after its pattern, or `cd` "
+                     "there first). ripgrep skips what git ignores unless it has -u, --hidden, --no-ignore or a --glob "
+                     "that includes files.")
 
 
 def private_denial(rule, what):
@@ -628,10 +659,10 @@ def private_first_line(path):
 
 
 def private_protected():
-    """{comparison key: kind} of what a guarded call must not touch: the list file, the hook's interpreter cache files
-    (`.hook-python-*`), the interpreter path they name, the launcher's code cache (`.pycache/orch_core.*.bin` and its
-    folder), the guard's own scan cache, and the personal folder as a whole; each also under the name its links resolve
-    to. Reading the folder's other files is not touched."""
+    """{comparison key: kind} of the guard's own files, which a guarded call does not change. "list": the list file, the
+    hook's interpreter cache files (`.hook-python-*`) and the launcher's code cache (`.pycache/orch_core.*.bin` and
+    its folder); "home": the personal folder itself (not every file in it); "interpreter": the
+    interpreter a cache names. Each also under the name its links resolve to. The Read tool may read them."""
     out = {}
 
     def add(path, kind):
@@ -645,8 +676,7 @@ def private_protected():
             out.setdefault(k, kind)
     add(ORCH_HOME, "home")
     add(PRIVATE_PATHS_FILE, "list")
-    add(PRIVATE_SCAN_CACHE, "cache")
-    add(ORCH_HOME / ".pycache", "cache")
+    add(ORCH_HOME / ".pycache", "list")
     for folder, prefix in ((ORCH_HOME, ".hook-python-"), (ORCH_HOME / ".pycache", "orch_core.")):
         try:
             names = os.listdir(str(folder))
@@ -654,7 +684,7 @@ def private_protected():
             names = []
         for n in names:
             if n.startswith(prefix):
-                add(folder / n, "cache")
+                add(folder / n, "list")
                 if prefix == ".hook-python-":
                     line = private_first_line(folder / n)
                     if line and "\0" not in line:
@@ -662,43 +692,20 @@ def private_protected():
     return out
 
 
-# programs that only look at the personal folder (`ls ~/.lanewise` is not a threat to the list); and the programs that
-# change a file they are given (the cached interpreter is not to be replaced)
-PRIVATE_HOME_HARMLESS = {"ls", "ll", "la", "dir", "stat", "du", "df", "tree", "cd", "pushd", "chdir", "set-location", "sl",
-                         "push-location", "echo", "test", "[", "pwd", "wc", "file", "realpath", "readlink",
-                         "basename", "dirname", "get-childitem", "gci", "get-item", "gi", "resolve-path", "test-path"}
-PRIVATE_INTERPRETER_WRITERS = {"cp", "mv", "rm", "ln", "install", "chmod", "chown", "chgrp", "truncate", "tee", "dd",
-                               "rsync", "sed", "perl", "ed", "copy", "move", "del", "erase", "ren", "rename",
-                               "copy-item", "move-item", "remove-item", "set-content", "out-file", "add-content",
-                               "new-item", "rename-item", "set-itemproperty", "icacls", "takeown", "attrib"}
-
-
-def private_protected_kind(key, protected):
-    """What `private_protected` says of a path key; a file named like the interpreter cache in the personal folder is the
-    cache even when it is not there yet."""
-    kind = protected.get(key)
-    if kind is None and ("/.hook-python-" in key or "/orch_core." in key):
-        parent, _, name = key.rpartition("/")
-        if name.startswith(".hook-python-") and protected.get(parent) == "home":
-            return "cache"
-        if name.startswith("orch_core.") and parent.endswith("/.pycache") and \
-                protected.get(parent.rpartition("/")[0]) == "home":
-            return "cache"
-    return kind
-
-
-def private_protected_denial(cands, protected, actual, written):
-    """PRIVATE_LIST_DENIAL when a path (its candidates) is one of the protected ones and this command may not touch it.
-    `written`: the path is the target of a `>` or `>>`."""
-    for key, _ in cands:
-        kind = private_protected_kind(key, protected)
-        if kind is None:
-            continue
-        if kind == "home" and actual in PRIVATE_HOME_HARMLESS:
-            continue
-        if kind == "interpreter" and actual not in PRIVATE_INTERPRETER_WRITERS and not written:
-            continue
-        return PRIVATE_LIST_DENIAL
+def private_protected_kind(cands, protected):
+    """What `private_protected` says of a path (the first of its candidates that is one of those files), or None; a file
+    named like a cache in the personal folder is one even when it is not there yet."""
+    for key, _path in cands:
+        kind = protected.get(key)
+        if kind is None and ("/.hook-python-" in key or "/orch_core." in key):
+            parent, _sep, name = key.rpartition("/")
+            if name.startswith(".hook-python-") and protected.get(parent) == "home":
+                kind = "list"
+            elif name.startswith("orch_core.") and parent.endswith("/.pycache") and \
+                    protected.get(parent.rpartition("/")[0]) == "home":
+                kind = "list"
+        if kind:
+            return kind
     return None
 
 
@@ -707,7 +714,12 @@ def private_protected_denial(cands, protected, actual, written):
 # of Grep is not used to narrow anything: ripgrep's type table is long and changes, so a private file under `path`
 # counts as reachable whatever `type` is.
 
+def private_glob_patterns(glob):
+    return [p for p in re.split(r"[\s,]+(?![^{]*})", str(glob or "").strip()) if p]
+
+
 def private_braces(pattern):
+    """ripgrep's braces, not the list's (private_expand_braces): a pair with no comma is an alternative too."""
     m = re.search(r"\{([^{}]*)\}", pattern)
     if not m:
         return [pattern]
@@ -717,23 +729,21 @@ def private_braces(pattern):
     return out
 
 
-def private_grep_includes(file_path, root, glob):
-    """Could a Grep over `root` with this `glob` read the file? True whenever it cannot be told. As in ripgrep the last
-    pattern that matches decides, and its globs tell cases apart on every system."""
+def private_grep_includes(file_path, root, patterns):
+    """Could a ripgrep over `root` with these --glob patterns read the file? True whenever it cannot be told. As in
+    ripgrep the last pattern that matches decides, a file that none matches is read only when none of them includes
+    files, and globs tell cases apart on every system."""
     name = os.path.basename(file_path)
-    if glob:
-        try:
-            rel = os.path.relpath(file_path, root).replace("\\", "/")
-        except ValueError:
-            return True
-        patterns = [p for p in re.split(r"[\s,]+(?![^{]*})", str(glob).strip()) if p]
-        included = all(p.startswith("!") for p in patterns)
-        for p in patterns:
-            out = p.startswith("!")
-            if any(private_glob_match(a, rel, name, out) for a in private_braces(p[1:] if out else p)):
-                included = not out
-        return included
-    return True
+    try:
+        rel = os.path.relpath(file_path, root).replace("\\", "/")
+    except ValueError:
+        return True
+    included = all(p.startswith("!") for p in patterns)
+    for p in patterns:
+        out = p.startswith("!")
+        if any(private_glob_match(a, rel, name, out) for a in private_braces(p[1:] if out else p)):
+            included = not out
+    return included
 
 
 def private_glob_match(pattern, rel, name, excludes=False):
@@ -772,97 +782,44 @@ def private_git_ignored(root, paths):
 
 
 class PrivateScans(object):
-    """The scans of one guard decision. Each (folder, way of reading) is walked once per decision; a scan that found
-    nothing is trusted for PRIVATE_CLEAN_SECONDS across decisions (PRIVATE_SCAN_CACHE, keyed by the folder, the whole
-    list and the folder's mtime, so a changed list is never read as clean); in `git` mode a hit that git ignores does
-    not count (Claude Code's Grep and ripgrep skip those files)."""
+    """The scans of one guard decision: does a reader of a folder reach a private path? Each (folder, way of reading)
+    is walked once per decision, and again in the next one: nothing is remembered between decisions."""
 
-    def __init__(self, rules, persist=True):
-        import hashlib
-        self.rules, self.persist, self.memo, self.cache, self.fresh = rules, persist, {}, None, {}
-        self.any_hit = False
-        self.list_hash = hashlib.sha256(json.dumps([[r.directory, r.glob] for r in rules]).encode("utf-8")).hexdigest()
+    def __init__(self, rules):
+        self.rules, self.memo = rules, {}
 
-    def _cache_key(self, key, mode, links, tag):
-        import hashlib
-        return hashlib.sha256(json.dumps([self.list_hash, key, mode, bool(links), tag]).encode("utf-8")).hexdigest()
-
-    def _load(self):
-        if self.cache is None:
-            try:
-                with open(str(PRIVATE_SCAN_CACHE), encoding="utf-8") as f:
-                    data = json.load(f)
-                self.cache = data if isinstance(data, dict) else {}
-            except (OSError, ValueError):
-                self.cache = {}
-        return self.cache
-
-    def _clean_before(self, ck, mtime):
-        entry = self._load().get(ck)
-        return (isinstance(entry, list) and len(entry) == 2 and entry[1] == mtime
-                and isinstance(entry[0], (int, float)) and time.time() < entry[0])
-
-    def flush(self):
-        """Remember the clean scans of this decision; any failure (a busy lock, a folder that cannot be written) only
-        means the next decision scans again."""
-        if not self.fresh or not self.persist:
-            return
-        try:
-            with state_lock(ORCH_HOME / ".state.lock", wait=0.2):
-                self.cache = None
-                data = dict(self._load())
-                now = time.time()
-                data = {k: v for k, v in data.items() if isinstance(v, list) and len(v) == 2
-                        and isinstance(v[0], (int, float)) and v[0] > now}
-                data.update(self.fresh)
-                if len(data) > 256:
-                    data = dict(sorted(data.items(), key=lambda kv: kv[1][0])[-256:])
-                write_json(PRIVATE_SCAN_CACHE, data, compact=True)
-        except Exception:
-            pass
-
-    def reach(self, root, mode="all", links=True, accept=None, tag=""):
-        """(rule, too large): the rule of the first private path under the folder `root` that this way of reading
-        reaches, or None; `too large` when the folder could not be checked in time."""
-        root = str(root)
+    def reach(self, root, ignored=False, links=True, globs=()):
+        """(rule, too large): the rule of the first private path under the folder `root` that a reader of it reaches, or
+        None; `too large` when the folder could not be checked in time. `links`: the reader follows them. `globs`:
+        ripgrep's --glob patterns, which narrow what it reads. `ignored`: the reader skips what git ignores (ripgrep,
+        git itself); a private file counts as skipped only where that is certain: git says it is ignored, the folder
+        searched is not itself ignored (ripgrep reads an ignored folder that it is given) and no pattern includes files
+        (in ripgrep such a --glob overrides the ignore rules)."""
         unc = private_is_unc(root)
-        key = private_key(os.path.normpath(root) if unc else os.path.realpath(root))
-        memo = (key, mode, bool(links), tag)
-        if memo in self.memo:
-            return self.memo[memo]
-        mtime = ck = None
-        if self.persist and not unc:
-            try:
-                mtime = os.stat(root).st_mtime_ns
-                ck = self._cache_key(key, mode, links, tag)
-            except OSError:
-                mtime = None
-            if mtime is not None and self._clean_before(ck, mtime):
-                self.memo[memo] = (None, False)
-                return None, False
-        self.any_hit = False
-        if mode == "git" and not unc:
-            result = self._git(root, links, accept)
+        root = os.path.normpath(str(root)) if unc else os.path.realpath(str(root))
+        globs = tuple(globs)
+        ignored = bool(ignored) and not unc and all(p.startswith("!") for p in globs)
+        way = (private_key(root), ignored, bool(links), globs)
+        if way in self.memo:
+            return self.memo[way]
+        accept = (lambda path, is_dir: private_grep_includes(path, root, globs)) if globs else None
+        hits, truncated = private_scan(root, self.rules, limit=PRIVATE_COUNT_CAP if ignored else 1, accept=accept,
+                                       links=links)
+        if hits and ignored:
+            result = self._not_ignored(root, hits, truncated, links)
         else:
-            hits, truncated = private_scan(root, self.rules, limit=1, accept=accept, links=links)
             result = (hits[0][1] if hits else None, bool(truncated and not hits))
-        # only a scan that found nothing at all is remembered: what git ignores can change without the folder's mtime
-        if result == (None, False) and not self.any_hit and mtime is not None:
-            self.fresh[ck] = [time.time() + PRIVATE_CLEAN_SECONDS, mtime]
-        self.memo[memo] = result
+        self.memo[way] = result
         return result
 
-    def _git(self, root, links, accept):
-        """`reach` for a reader that skips what git ignores: at most two `git check-ignore` calls, the second only for a
-        covered folder that git does not ignore as a whole."""
-        hits, truncated = private_scan(root, self.rules, limit=PRIVATE_COUNT_CAP, accept=accept, links=links)
-        if not hits:
-            return None, bool(truncated)
-        self.any_hit = True
+    def _not_ignored(self, root, hits, truncated, links):
+        """`reach`, given the private paths under `root`, for a reader that skips what git ignores: the first that git
+        does not ignore. All count when git cannot tell or `root` itself is ignored. At most two `git check-ignore`
+        calls, the second for the files of a covered folder that git does not ignore as a whole."""
         if truncated or len(hits) >= PRIVATE_COUNT_CAP:
             return None, True
-        ignored = private_git_ignored(root, [h[0] for h in hits])
-        if ignored is None:
+        ignored = private_git_ignored(root, [root] + [h[0] for h in hits])
+        if ignored is None or private_key(root) in ignored:
             return hits[0][1], False
         folders = []
         for path, rule, is_dir in hits:
@@ -893,30 +850,31 @@ def private_grep_decision(ti, cwd, rules, scans):
     if rule:
         return private_denial(rule, "the searched path")
     path = private_absolute(text, cwd)
-    if not private_is_unc(path):
-        if not os.path.isdir(path):
-            return None
-        path = os.path.realpath(path)       # the walk and the glob's relative paths start from the same place
-    glob = ti.get("glob")
-    # Claude Code's Grep is ripgrep: it does not follow links (links=False) and skips what git ignores (mode git)
-    rule, too_large = scans.reach(path, "git", links=False, tag=str(glob or ""),
-                                  accept=(lambda p, d: private_grep_includes(p, path, glob)) if glob else None)
+    if not private_isdir(path):
+        return None
+    # Claude Code's Grep is ripgrep: it follows no links and skips what git ignores, unless its glob includes files
+    rule, too_large = scans.reach(path, ignored=True, links=False, globs=private_glob_patterns(ti.get("glob")))
     if rule:
         return private_denial(rule, "something under the searched path") + \
-            " Narrow `path` or `glob` to leave it out."
+            " Narrow `path`, or `glob` to leave it out (a glob that includes files also reads what git ignores)."
     if too_large:
         return ("Lanewise private paths: the searched tree is too large to check for private paths (rules apply "
                 "here). Narrow `path`.")
     return None
 
 
-# a command that reads a whole tree (or the files it is given: it matters when it is given a folder): the programs, and
-# which of them search the current directory when given no path. `find` and `fd` read only with their exec options.
-PRIVATE_READERS = {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "tar", "zip", "cp", "rsync", "xargs",
-                   "select-string", "sls", "findstr", "git grep", "bsdtar", "7z", "7za",
-                   "get-content", "gc", "cat", "type", "diff", "cmp", "less", "more", "head", "tail", "sed", "awk",
-                   "sort", "strings", "xxd", "od", "base64",
-                   "copy-item", "cpi", "copy", "robocopy", "xcopy", "compress-archive", "scp"}
+# programs that read, copy, move, delete or change the files they are given, and for a folder what is in it. `find` and
+# `fd` are among them only with their exec options (private_file_programs).
+PRIVATE_FILE_PROGRAMS = {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "tar", "zip", "cp", "rsync", "xargs",
+                         "select-string", "sls", "findstr", "git grep", "bsdtar", "7z", "7za",
+                         "get-content", "gc", "cat", "type", "diff", "cmp", "less", "more", "head", "tail", "sed", "awk",
+                         "sort", "strings", "xxd", "od", "base64",
+                         "copy-item", "cpi", "copy", "robocopy", "xcopy", "compress-archive", "scp",
+                         "mv", "move", "move-item", "mi", "ren", "rename", "rename-item", "rni", "git mv",
+                         "rm", "remove-item", "ri", "del", "erase", "rd", "rmdir", "git rm",
+                         "ln", "install", "chmod", "chown", "chgrp", "truncate", "tee", "dd", "icacls", "takeown",
+                         "attrib", "set-content", "out-file", "add-content", "new-item", "set-itemproperty"}
+# those of them that search the directory they run in when they are given no path (the greps: when recursive)
 PRIVATE_IMPLICIT_ROOT = {"rg", "ag", "ack", "find", "git grep", "fd", "select-string", "sls", "findstr"}
 PRIVATE_GREPS = {"grep", "egrep", "fgrep", "zgrep"}
 # ripgrep's options that make it read what git ignores (and, conservatively, hidden files), and those that make it
@@ -938,20 +896,19 @@ PRIVATE_SEARCH_LONG = set(("--regexp --file --after-context --before-context --c
                            "--depth --file-search-regex --ignore --ignore-dir --pager --path-to-ignore --width --workers "
                            "--match --output --min-depth --exact-depth --extension --size --changed-within "
                            "--changed-before --owner --max-results --base-directory --search-path --format").split())
-# the programs that list a tree; a pipeline from one of them into a reader reads the tree
-PRIVATE_LISTERS_ALWAYS = {"find", "fd", "tree", "git ls-files"}
-PRIVATE_LISTERS_RECURSIVE = {"get-childitem", "gci", "ls", "dir"}
-# what takes the names a lister prints as the files to read (a program that only reads the names as text is not one)
+# programs that print the names in a folder: what one lists is read when its output goes on to a program that reads the
+# files it is given (PRIVATE_PIPE_SINKS after a pipe, the command a substitution is part of)
+PRIVATE_LISTERS = {"ls", "ll", "la", "dir", "get-childitem", "gci", "find", "fd", "tree", "git ls-files"}
 PRIVATE_PIPE_SINKS = {"foreach-object", "%", "foreach", "xargs", "get-content", "gc", "cat", "type", "select-string", "sls",
                       "copy-item", "cp", "copy"}
 # programs that show names, not content: naming a private path to them is allowed (names are not protected), unless
 # what they print goes on to a program that reads the files it names
-PRIVATE_NAME_ONLY = {"ls", "ll", "la", "dir", "get-childitem", "gci", "find", "fd", "du", "stat", "tree", "test", "[",
-                     "realpath", "basename", "dirname"}
-# programs that move, rename or delete what they are given (the removers only when recursive): a folder that holds
-# private paths, or is the directory of a rule or above one, is not taken away from under its rules
-PRIVATE_MOVERS = {"mv", "move", "move-item", "mi", "ren", "rename", "rename-item", "rni"}
-PRIVATE_REMOVERS = {"rm", "remove-item", "ri", "del", "erase", "rd", "rmdir"}
+PRIVATE_NAME_ONLY = PRIVATE_LISTERS | {"du", "stat", "test", "[", "realpath", "basename", "dirname"}
+# git subcommands that take a tree into the repository or out of it: the short and the long options with which it is
+# the whole working tree (None: always), then those with which it takes what git ignores too
+PRIVATE_GIT_TREES = {"add": ("A", ("--all",), "f", ("--force",)), "commit": ("a", ("--all",), "", ()),
+                     "stash": ("ua", ("--all", "--include-untracked"), "a", ("--all",)),
+                     "clean": (None, (), "xX", ()), "archive": (None, (), "", ())}
 PRIVATE_WRAPPERS = {"sudo", "env", "time", "nice", "nohup", "exec", "command", "builtin", "xargs", "stdbuf", "timeout"}
 # the options of a wrapper that take the next word as their value
 PRIVATE_WRAPPER_VALUES = {"env": ("-u", "-C", "-S", "--unset", "--chdir", "--split-string"),
@@ -1215,25 +1172,25 @@ def private_git_sub(words, chain):
 
 
 def private_programs(words, chain):
-    """The programs a command runs: its first word, what follows a wrapper (sudo, xargs, …), and `git grep`,
-    `git ls-files`."""
+    """The programs a command runs: its first word, what follows a wrapper (sudo, xargs, …), and git with its
+    subcommand (`git grep`)."""
     programs = {name for _, name in chain}
     sub = private_git_sub(words, chain)
-    if sub in ("grep", "ls-files"):
+    if sub:
         programs.add("git " + sub)
     return programs
 
 
-def private_readers(words, programs):
-    """The programs of a command that read the files of a folder they are given: PRIVATE_READERS, and `find` / `fd`
-    when they run a program on what they find (or delete it, or print it to a file)."""
-    readers = programs & PRIVATE_READERS
+def private_file_programs(words, programs):
+    """The programs of a command that read, copy, move, delete or change what they are given: PRIVATE_FILE_PROGRAMS,
+    and `find` / `fd` when they run a program on what they find (or delete it, or print it to a file)."""
+    acts = programs & PRIVATE_FILE_PROGRAMS
     if "find" in programs and any(re.match(r"^-(exec|execdir|ok|okdir|delete|fprint\w*)$", w) for w in words):
-        readers.add("find")
+        acts.add("find")
     if "fd" in programs and any(w in ("-x", "-X", "--exec", "--exec-batch") or w.startswith(("--exec=", "--exec-batch="))
                                 for w in words):
-        readers.add("fd")
-    return readers
+        acts.add("fd")
+    return acts
 
 
 def private_search_paths(words, chain, programs, existing):
@@ -1279,80 +1236,67 @@ def private_search_paths(words, chain, programs, existing):
     return any(i in existing for i in (operands if given else operands[1:]))
 
 
-def private_lists_tree(words, programs):
-    """Does this command list a whole tree (so that a pipeline from it into a reader reads the tree)?"""
-    if programs & PRIVATE_LISTERS_ALWAYS:
-        return True
-    if programs & PRIVATE_LISTERS_RECURSIVE:
-        return any(re.match(r"^-r(e(c(u(r(se?)?)?)?)?)?$|^-[a-z]*R[a-z]*$|^--recursive$|^/s$", w, re.I)
-                   for w in words[1:])
-    return False
+def private_git_tree(words, sub):
+    """(takes what git ignores too, the whole working tree) for a git command that takes a tree into the repository or
+    out of it (PRIVATE_GIT_TREES: `git add`, `commit -a`, `stash -u`, `clean`, `archive`), else None. `git add` without
+    `-A` takes the folders it names."""
+    if sub not in PRIVATE_GIT_TREES:
+        return None
+    whole_short, whole_long, all_short, all_long = PRIVATE_GIT_TREES[sub]
+
+    def has(short, long_names):
+        return any(w in long_names or bool(short and re.match(r"^-[A-Za-z]*[%s]" % short, w)) for w in words)
+    whole = whole_short is None or has(whole_short, whole_long)
+    if not whole and sub != "add":
+        return None
+    return has(all_short, all_long), whole
 
 
-def private_recursive(words, ps):
-    """Does a remover's option say it goes down a tree: `-Recurse` (or a prefix of it) in PowerShell; `-r`, `-R`, `-rf`
-    or `--recursive` elsewhere; `/s` in cmd."""
-    for w in words[1:]:
-        if re.match(r"^/s$|^--recursive$|^-r(e(c(u(r(se?)?)?)?)?)?$", w, re.I):
-            return True
-        if not ps and re.match(r"^-[A-Za-z]*[rR][A-Za-z]*$", w):
-            return True
-    return False
-
-
-def private_operands(words, chain, mover):
-    """Indexes of a mover's or remover's operands: its words after the program that are not options; for a mover, not
-    the destination (`-t DIR`, `-Destination DIR`, or the last of two or more operands)."""
-    start = (chain[-1][0] + 1) if chain else 1
-    if chain and chain[-1][1] == "git":                 # after the subcommand
-        sub = private_git_sub(words, chain)
-        while start < len(words) and words[start].lower() != sub:
-            start += 1
-        start += 1
-    out, dest, i = [], False, start
-    while i < len(words):
-        w = words[i]
-        if mover and re.match(r"^(-t|--target-directory|-d(e(s(t(i(n(a(t(i(on?)?)?)?)?)?)?)?)?)?)$", w, re.I):
-            dest, i = True, i + 2
-            continue
-        if w.startswith("--target-directory="):
-            dest = True
-        elif not (w.startswith("-") or (IS_WINDOWS and re.match(r"^/[A-Za-z?]$", w))):
-            out.append(i)
-        i += 1
-    if mover and not dest and len(out) >= 2:
-        out.pop()
-    return out
-
-
-def private_git_tree_form(words, sub):
-    """(mode, whole repository) for a git command that takes a tree into the repository or out of it — `git add` of
-    `-A`/`--all`/a folder, `git commit -a`, `git stash -u`/`-a`, `git archive` — else None. The mode is `git` (what git
-    ignores is not taken) or `all` (`-f`, `stash --all`: ignored files too)."""
-    flags = [w for w in words if w.startswith("-")]
-
-    def short(letter):
-        return any(re.match(r"^-[A-Za-z]*%s[A-Za-z]*$" % letter, w) for w in flags)
-    if sub == "add":
-        mode = "all" if short("f") or "--force" in flags else "git"
-        return mode, short("A") or "--all" in flags
-    if sub == "commit" and (short("a") or "--all" in flags):
-        return "git", True
-    if sub == "stash":
-        if short("a") or "--all" in flags:
-            return "all", True
-        if short("u") or "--include-untracked" in flags:
-            return "git", True
-    if sub == "archive":
-        return "git", True
-    return None
-
-
-def private_git_top(where):
+def private_top(where):
+    """The folder a project is judged over: the top of the git working tree that holds `where`, or `where` itself
+    outside git (and on another machine, which is never looked at)."""
     if private_is_unc(where):
-        return where
-    top, _ = git_walk(Path(os.path.realpath(where)))
-    return str(top) if top is not None else where
+        return str(where)
+    top, _ = git_walk(Path(os.path.realpath(str(where))))
+    return str(top) if top is not None else str(where)
+
+
+def private_rg_reads_ignored(words):
+    """Does this ripgrep command read what git ignores: with -u, --no-ignore or --hidden, or with a --glob that includes
+    files (it overrides the ignore rules)? A glob option that cannot be read for sure counts as one."""
+    if any(PRIVATE_RG_ALL.match(w) for w in words):
+        return True
+    for i, w in enumerate(words):
+        if re.match(r"^--i?glob|^-[A-Za-z]*g", w):
+            m = re.match(r"^(?:-g|--i?glob=)(.+)$", w)
+            value = m.group(1) if m else words[i + 1] if w in ("-g", "--glob", "--iglob") and i + 1 < len(words) else ""
+            if not value.startswith("!"):
+                return True
+    return False
+
+
+def private_expand(piece, base, rules=None):
+    """(paths, folder): the paths a word names from `base`: itself, or for a wildcard the names it expands to, at most
+    PRIVATE_EXPAND_CAP. `folder` is the wildcard's folder when its names could not all be listed (there are more, or
+    it is on another machine): the folder is then judged as a whole. With `rules`, a wildcard is expanded only where
+    one of them could match."""
+    import glob as globmod
+    from itertools import islice
+    wild = re.search(r"[*?\[]", piece)
+    if not wild:
+        return [private_absolute(piece, base)], None
+    cut = max(piece.rfind("/", 0, wild.start()), piece.rfind("\\", 0, wild.start()))
+    folder = private_absolute(piece[:cut + 1], base) if cut >= 0 else str(base)
+    if private_is_unc(folder):
+        return [], folder
+    if rules is not None and not (os.path.isdir(folder) and any(
+            private_could_hold(k, rules, private_origin(p)) for k, p in private_candidates(folder, base))):
+        return [], None
+    try:
+        found = list(islice(globmod.iglob(private_absolute(piece, globmod.escape(str(base)))), PRIVATE_EXPAND_CAP))
+    except (OSError, ValueError, re.error):
+        found = []
+    return found, folder if len(found) >= PRIVATE_EXPAND_CAP else None
 
 
 def private_exempt_words(words, orch_at):
@@ -1375,28 +1319,24 @@ def private_exempt_words(words, orch_at):
     return out
 
 
-PRIVATE_MOVE_DENIAL = ("Lanewise private paths: this command moves, renames or deletes a folder that holds private "
-                       "paths or is the directory of a rule (rule %s): the rule would no longer cover them. %s; do not "
-                       "work around this denial.")
-
-
 def private_bash_decision(command, cwd, rules, ps=False, scans=None):
-    """Best effort, on the text of the command alone: deny when a word of it (read as a path from the directory the
-    command runs in, or one it changes to) is private, a wildcard word expands to one, or a program that reads a whole
-    tree runs over a folder that holds one, also when a lister of a tree (`Get-ChildItem -Recurse`, `find`,
-    `git ls-files`) feeds it through a pipe or a substitution. A mere mention of a private path is denied too, except
-    to a program that shows names only (`ls`, `stat`, `find` without `-exec`, …). Also denied: moving, renaming or
-    deleting a folder that holds private paths or a rule's directory; a word that is the list, the hook's interpreter
-    cache or the personal folder itself; and `orch private remove`. `ps`: the command is PowerShell's."""
-    import glob as globmod
-    from itertools import islice
-    scans = scans or PrivateScans(rules, persist=False)
+    """Best effort, on the text of the command alone; nothing is expanded or run. Two rules.
+    A word is denied when, read as a path from the directory the command runs in (or one it changes to), it is a
+    private path or a wildcard that expands to one, except to a program that shows names only (PRIVATE_NAME_ONLY) and
+    whose output no program reads as files.
+    A folder that holds a private path is denied to a program that reads, copies, moves, deletes or changes what it is
+    given (PRIVATE_FILE_PROGRAMS), to git taking a tree in or out, and to a lister whose names go on to such a program:
+    the folders the command names, and the one it runs in when it searches there without naming one.
+    The guard's own files follow the same two: the list and the caches are not named; the personal folder and the
+    cached interpreter are not given to such a program, nor written by a redirection. And `orch private remove` is
+    denied. `ps`: the command is PowerShell's."""
+    scans = scans or PrivateScans(rules)
     cmds = private_commands(private_shell_tokens(command, ps=ps), ps)
     for c in cmds:
         c["chain"] = private_program_chain(c["words"])
         c["programs"] = private_programs(c["words"], c["chain"])
-        c["readers"] = private_readers(c["words"], c["programs"])
-        c["takes"] = bool(c["readers"] or c["programs"] & PRIVATE_PIPE_SINKS)
+        c["acts"] = private_file_programs(c["words"], c["programs"])
+        c["takes"] = bool(c["acts"] or c["programs"] & PRIVATE_PIPE_SINKS)
     # does what a command prints reach a program that reads the files it names (later in its pipeline, or as the
     # argument of the command it is substituted into)?
     fed = [False] * len(cmds)
@@ -1409,12 +1349,11 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
     protected = private_protected()
     wheres = {(): str(cwd)}     # scope → where its next command runs: cd moves it, for the commands after it there
     pushed, before = [], str(cwd)       # what popd and `cd -` go back to
-    pipe_roots = {}             # command → the roots of the tree listers of its pipeline, up to it
-    sub_roots = {}              # command → the roots of the tree listers in its substitutions
-    jobs = []                   # (root, mode, links, kind) to scan once every word has been looked at
+    jobs = []                   # (folder, its reader skips what git ignores, it follows links), scanned at the end
     for k, c in enumerate(cmds):
-        words, chain, programs, readers = c["words"], c["chain"], c["programs"], c["readers"]
-        actual = chain[-1][1] if chain else ""
+        words, chain, programs, acts = c["words"], c["chain"], c["programs"], c["acts"]
+        sub = private_git_sub(words, chain)
+        actual = "git " + sub if sub else chain[-1][1] if chain else ""
         scope = c["scope"]
         while scope not in wheres:              # a subshell starts where the shell around it is
             scope = scope[:-1]
@@ -1426,15 +1365,14 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
                 return PRIVATE_REMOVE_DENIAL
         bases = [where]
         for i, w in enumerate(words[:-1]):      # git -C DIR: that command's words are found there too
-            if w == "-C":
-                d = private_absolute(words[i + 1], where)
-                if private_is_unc(d) or os.path.isdir(d):
-                    bases.append(d)
+            if w == "-C" and private_isdir(private_absolute(words[i + 1], where)):
+                bases.append(private_absolute(words[i + 1], where))
         for w in words if programs & {"tar", "bsdtar"} else ():     # tar -CDIR
             if re.match(r"^-C.", w) and os.path.isdir(private_absolute(w[2:], where)):
                 bases.append(private_absolute(w[2:], where))
-        names_only = actual in PRIVATE_NAME_ONLY and not readers and not fed[k]
-        word_dirs, existing = {}, set()         # by the word's index
+        names_only = actual in PRIVATE_NAME_ONLY and not acts and not fed[k]
+        changes = actual in acts
+        dirs, existing = [], set()              # the folders it names; the indexes of its words that name something there
         exempt = private_exempt_words(words, orch_at)
         for index, tok in enumerate(words + [target for target, _ in c["redirs"]]):
             if index in exempt:
@@ -1442,62 +1380,26 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
             operand = index < len(words)        # else the target of a redirection: read or written, never searched
             written = not operand and c["redirs"][index - len(words)][1] == ">"
             for piece in private_token_pieces(tok):
-                wild = re.search(r"[*?\[]", piece)
-                pathlike = bool(re.search(r"[/\\]|^[.~]", piece)) or piece.startswith("$")
+                bare = not re.search(r"[/\\*?\[]|^[.~$]", piece)       # a path only if something of that name is there
                 for base in bases:
-                    absolute = private_absolute(piece, base)
-                    unc = private_is_unc(absolute)
-                    if wild:
-                        sep = max(piece.rfind("/", 0, wild.start()), piece.rfind("\\", 0, wild.start()))
-                        rule = None
-                        if sep >= 0 and not names_only:
-                            rule = private_match(piece[:sep] or "/", rules, base)
-                        if not rule and unc:
-                            if not names_only:
-                                folder = private_absolute(piece[:sep] or "/", base) if sep >= 0 else base
-                                hits, _ = private_scan(folder, rules, limit=1)
-                                rule = hits[0][1] if hits else None
-                        elif not rule:
-                            try:
-                                found = list(islice(globmod.iglob(absolute), 2000))
-                            except (OSError, ValueError, re.error):
-                                found = []
-                            for f in found:
-                                cands = private_candidates(f, base)
-                                if private_protected_denial(cands, protected, actual, written):
-                                    return PRIVATE_LIST_DENIAL
-                                if not names_only:
-                                    rule = private_match_candidates(cands, rules)
-                                    if rule:
-                                        break
-                            if len(found) == 2000 and not names_only:       # there may be more: look at the folder
-                                jobs.append((private_absolute(piece[:sep] or "/", base) if sep >= 0 else base,
-                                             "all", True, "read"))
+                    paths, folder = private_expand(piece, base)
+                    for path in paths:
+                        there = private_exists(path)
+                        if bare and not there:
+                            continue
+                        cands = private_candidates(path, base)
+                        kind = private_protected_kind(cands, protected)
+                        if kind == "list" or (kind and (changes or written)):
+                            return PRIVATE_LIST_DENIAL
+                        rule = None if names_only else private_match_candidates(cands, rules)
                         if rule:
                             return private_denial(rule, "a path this command names")
-                        continue
-                    if unc:                         # judged by its text: never looked at on the other machine
-                        if not names_only:
-                            rule = private_rule_for_key(private_key(os.path.normpath(absolute)), rules)
-                            if rule:
-                                return private_denial(rule, "a path this command names")
-                        if operand:
+                        if operand and there:
                             existing.add(index)
-                            word_dirs.setdefault(index, []).append(absolute)
-                        continue
-                    if not (pathlike or os.path.lexists(absolute)):
-                        continue
-                    cands = private_candidates(piece, base)
-                    if private_protected_denial(cands, protected, actual, written):
-                        return PRIVATE_LIST_DENIAL
-                    if not names_only:
-                        rule = private_match_candidates(cands, rules)
-                        if rule:
-                            return private_denial(rule, "a path this command names")
-                    if operand and os.path.lexists(absolute):
-                        existing.add(index)
-                        if os.path.isdir(absolute):
-                            word_dirs.setdefault(index, []).append(absolute)
+                            if private_isdir(path) and path not in dirs:
+                                dirs.append(path)
+                    if folder and not names_only:
+                        jobs.append((folder, False, True))
         if actual in PRIVATE_CD | PRIVATE_CD_BACK and {name for _, name in chain[:-1]} <= {"builtin", "command"}:
             args = [w for w in words[chain[-1][0] + 1:] if not re.match(r"^-.|^/d$", w, re.I)]
             target = where
@@ -1507,75 +1409,41 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
                 if actual in ("pushd", "push-location"):
                     pushed.append(where)
                 target = before if args[0] == "-" else private_absolute(os.path.expanduser(args[0]), where)
-            if private_is_unc(target) or os.path.isdir(target):
+            if private_isdir(target):
                 before, wheres[c["scope"]] = where, target
             continue
-        dirs = list(dict.fromkeys(d for i in sorted(word_dirs) for d in word_dirs[i]))
-        sub = private_git_sub(words, chain)
-        # moving, renaming or deleting a folder
-        mover = bool(programs & PRIVATE_MOVERS) or sub == "mv"
-        remover = bool(programs & PRIVATE_REMOVERS and private_recursive(words, ps)) or \
-            (sub == "rm" and private_recursive(words, False))
-        if mover or remover:
-            for i in private_operands(words, chain, mover):
-                jobs += [(d, "all", True, "move") for d in word_dirs.get(i, [])]
-        if sub == "clean":                      # removes untracked files below where it runs; -x also ignored ones
-            jobs.append((bases[-1], "all" if any(re.match(r"^-[A-Za-z]*[xX]", w) for w in words) else "git",
-                         False, "clean"))
-        # git taking a tree into the repository or out of it
-        form = private_git_tree_form(words, sub)
-        if form:
-            mode, whole = form
-            jobs += [(d, mode, False, "read") for d in ([private_git_top(bases[-1])] if whole else dirs)]
-        # programs that read a tree or the folders they are given
-        prev_roots = pipe_roots.get(c["prev"], []) if c["prev"] is not None else []
-        feeds_from = prev_roots if programs & PRIVATE_PIPE_SINKS else []
-        recursive = any(re.match(r"^-[a-z]*r|^--(dereference-)?recursive$", w, re.I) for w in words[1:])
-        roots = list(dirs)
-        if (readers & PRIVATE_IMPLICIT_ROOT or (readers & PRIVATE_GREPS and recursive)) and \
-                not private_search_paths(words, chain, programs, existing):
-            here = bases[-1] if sub else where
-            roots += [here] if here not in roots else []        # no path named: it searches where it runs
-        if readers or feeds_from:
-            mode, links = "all", True
-            if readers == {"rg"} and not feeds_from:    # ripgrep skips what git ignores and does not follow links
-                mode = "all" if any(PRIVATE_RG_ALL.match(w) for w in words) else "git"
-                links = any(PRIVATE_RG_LINKS.match(w) for w in words)
-            jobs += [(r, mode, links, "read") for r in roots + [r for r in feeds_from if r not in roots]]
-        mine = (dirs or [where]) if private_lists_tree(words, programs) else []
-        pipe_roots[k] = prev_roots + [r for r in mine if r not in prev_roots]
-        if mine and c["parent"] is not None:
-            sub_roots.setdefault(c["parent"], []).extend(mine)
-    for p, roots in sub_roots.items():
-        if cmds[p]["takes"]:
-            jobs += [(r, "all", True, "read") for r in roots]
-    for root, mode, links, kind in jobs:
-        if kind == "move":
-            keys = {private_key(os.path.normpath(root))}
-            if not private_is_unc(root):
-                keys.add(private_key(os.path.realpath(root)))
-            rule = next((r for r in rules for k in keys if private_near(r.dk, k)), None)
-            if not rule:
-                rule, too_large = scans.reach(root, mode, links)
-                if not rule and too_large:
-                    return ("Lanewise private paths: a folder this command moves or deletes is too large to check for "
-                            "private paths. Name what to move or delete inside it instead.")
-            if rule:
-                return PRIVATE_MOVE_DENIAL % (rule.label(), PRIVATE_LOCAL_HINT)
+        tree = private_git_tree(words, sub)
+        lister = fed[k] and bool(programs & PRIVATE_LISTERS)
+        if not (acts or tree or lister):
             continue
-        rule, too_large = scans.reach(root, mode, links)
+        roots, ignored, links = dirs, False, True
+        if tree:
+            ignored, links = not tree[0], False
+            if tree[1]:
+                roots = [private_top(bases[-1])]
+        elif (acts & PRIVATE_IMPLICIT_ROOT or lister or (acts & PRIVATE_GREPS and any(
+                re.match(r"^-[a-z]*r|^--(dereference-)?recursive$", w, re.I) for w in words[1:]))) \
+                and not private_search_paths(words, chain, programs, existing):
+            here = bases[-1] if sub else where      # no path of its own: it searches where it runs
+            roots = dirs + [here] if here not in dirs else dirs
+        if acts == {"rg"} and not lister:           # ripgrep alone skips what git ignores and follows no links
+            ignored = not private_rg_reads_ignored(words)
+            links = any(PRIVATE_RG_LINKS.match(w) for w in words)
+        jobs += [(root, ignored, links) for root in roots]
+    for root, ignored, links in jobs:
+        rule, too_large = scans.reach(root, ignored, links)
         if rule:
-            return private_denial(rule, "a folder this command searches, copies or deletes holds a path that") + \
-                " Name the files you may read instead."
+            return private_denial(rule, "something in a folder this command reads, copies, moves or deletes") + \
+                PRIVATE_TREE_HINT
         if too_large:
-            return ("Lanewise private paths: a folder this command searches is too large to check for private "
-                    "paths. Name the files you may read instead.")
+            return ("Lanewise private paths: a folder this command reads, copies, moves or deletes is too large to "
+                    "check for private paths." + PRIVATE_TREE_HINT)
     return None
 
 
 def private_guard_decision(raw):
     """The reason to deny this PreToolUse call, or None to allow it. Raises on an internal error (the caller denies)."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err is None and not rules:
         return None
     try:
@@ -1597,23 +1465,16 @@ def private_guard_decision(raw):
         if not isinstance(target, str) or not target:
             return None                 # LSP's workspaceSymbol names no file (a documented gap)
         cands = private_candidates(target, cwd)
-        if tool not in PRIVATE_READ_TOOLS:
-            protected = private_protected()
-            if any(private_protected_kind(k, protected) in ("list", "cache", "interpreter") for k, _ in cands):
-                return PRIVATE_LIST_DENIAL
+        if tool not in PRIVATE_READ_TOOLS and \
+                private_protected_kind(cands, private_protected()) in ("list", "interpreter"):
+            return PRIVATE_LIST_DENIAL
         rule = private_match_candidates(cands, rules)
         return private_denial(rule, "this path") if rule else None
-    scans = PrivateScans(rules)
-    try:
-        if tool == "Grep":
-            return private_grep_decision(ti, cwd, rules, scans)
-        if tool in PRIVATE_SHELL_TOOLS:
-            command = ti.get("command")
-            if not isinstance(command, str) or not command:
-                return None
-            return private_bash_decision(command, cwd, rules, ps=tool == "PowerShell", scans=scans)
-    finally:
-        scans.flush()
+    if tool == "Grep":
+        return private_grep_decision(ti, cwd, rules, PrivateScans(rules))
+    command = ti.get("command")
+    if tool in PRIVATE_SHELL_TOOLS and isinstance(command, str) and command:
+        return private_bash_decision(command, cwd, rules, ps=tool == "PowerShell")
     return None          # Glob and LS list names only: names are not protected
 
 
@@ -1640,49 +1501,20 @@ def private_guard_main():
 
 # ── orch run, the manual lane, the status line ───────────────────────────────────────────────────────────────────────
 
-def private_widen(cwd, rules):
-    """The folder to scan for an executor that works in `cwd`: the outermost directory of a rule that holds it (for a
-    linked worktree, the same place in the worktree), up to the project's root (the git top level of `cwd`; `cwd`
-    itself outside git; the root itself for a rule from above that can match in it), else `cwd` itself. The executor
-    reads its whole project, not only its own subfolder; a rule of a folder above the project (`~`: `.ssh/**`) does
-    not make every project below it a place where none may run."""
-    if private_is_unc(cwd):
-        return Path(str(cwd))
-    real = Path(os.path.realpath(str(cwd)))
-    origin = private_origin(real)
-    top, _ = git_walk(real)
-    bound = private_key(top if top is not None else real)
-    if top is not None and any(k.startswith(r.prefix) and r.inside([s for s in k[len(r.prefix):].split("/") if s])
-                               for k in private_mapped_keys(bound, origin) for r in rules):
-        return Path(str(top))
-    targets = set()
-    for r in rules:
-        targets.add(r.dk)
-        if origin:
-            wtop, main = origin
-            mp = main.rstrip("/")
-            if r.dk == mp or r.dk.startswith(mp + "/"):
-                targets.add(wtop.rstrip("/") + r.dk[len(mp):])
-    best = None
-    for p in (real,) + tuple(real.parents):
-        k = private_key(p)
-        if not private_near(k, bound):
-            break
-        if k in targets:
-            best = p                    # the parents go outward: the last one is the outermost
-    return best or real
+PRIVATE_UNREADABLE = "the private path list cannot be read (orch private list): "
 
 
 def private_run_refusal(cwd):
-    """Why an executor must not start in `cwd`, or None: its folder, or the folder of the rule that holds it within its
-    project, holds private paths (or the list cannot be read). The reason names the rules' directories and how many
-    files they cover there, never a file."""
-    rules, err = private_rules()
+    """Why an executor must not start in `cwd`, or None: its project (private_top: it reads the whole of it, not only
+    the subfolder it starts in; a rule of a folder above the project counts only for what it covers in the project)
+    holds private paths, or a link to one, or the list cannot be read. The reason names the rules' directories and how
+    many files they cover there, never a file."""
+    rules, err = private_rules_in_force()
     if err:
-        return "the private path list cannot be read (orch private list): no executor starts until it is fixed"
+        return PRIVATE_UNREADABLE + "no executor starts until it is fixed"
     if not rules:
         return None
-    where = private_widen(cwd, rules)
+    where = private_top(cwd)
     hits, truncated = private_scan(where, rules, limit=PRIVATE_COUNT_CAP, count=True, links="deep")
     if hits:
         n = private_count(hits, truncated)
@@ -1703,34 +1535,22 @@ def private_prompt_text_refusal(prompt, cwd):
     read as the guard reads a command's (from the executor's working directory; a path on another machine by its text
     alone): one that names a private path that exists, or a wildcard that reaches one, refuses the run,
     naming the rule, not the path. A cloud executor would read a file its prompt points to."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
-        return "the private path list cannot be read (orch private list): the prompt cannot be checked"
+        return PRIVATE_UNREADABLE + "the prompt cannot be checked"
     if not rules:
         return None
-    import glob as globmod
     from itertools import islice
 
-    def judge(piece):
+    def named(piece):
         """The rule of the private path this names, or None."""
-        absolute = private_absolute(piece, cwd)
-        wild = re.search(r"[*?\[]", absolute)
-        if not wild:
-            return private_match(piece, rules, cwd) if private_is_unc(absolute) or os.path.lexists(absolute) else None
-        folder = re.sub(r"[^/\\]*$", "", absolute[:wild.start()])
-        if private_is_unc(absolute):
-            hits, _ = private_scan(folder, rules, limit=1)
-            return hits[0][1] if hits else None
-        places = private_candidates(folder, cwd)
-        if not os.path.isdir(folder) or not any(private_could_hold(k, rules, private_origin(p)) for k, p in places):
-            return None
-        try:
-            found = list(islice(globmod.iglob(absolute), 2000))
-        except (OSError, ValueError, re.error):
-            found = []
-        if len(found) == 2000:              # there may be more: look at the folder
-            found += [h[0] for h in private_scan(folder, rules, limit=1)[0]]
-        return next((r for r in (private_match(f, rules, cwd) for f in found) if r), None)
+        paths, folder = private_expand(piece, cwd, rules)
+        for path in paths:
+            rule = private_match(path, rules, cwd) if private_exists(path) else None
+            if rule:
+                return rule
+        hits = private_scan(folder, rules, limit=1)[0] if folder else []
+        return hits[0][1] if hits else None
 
     def names():
         seen = set()
@@ -1748,14 +1568,14 @@ def private_prompt_text_refusal(prompt, cwd):
             if not ends or (line.startswith("//") and prompt[:m.start()].endswith(":")):
                 continue                    # one word only (seen above), or a URL
             first = private_absolute(line.split()[0], cwd)
-            if private_is_unc(first) or os.path.isdir(os.path.dirname(first)):
+            if private_isdir(os.path.dirname(first)):
                 for end in ends:
                     piece = line[:end].rstrip(" \t\r.,;:!?'\"`)]}>")
                     if piece not in seen:
                         seen.add(piece)
                         yield piece
     for piece in names():
-        rule = judge(piece)
+        rule = named(piece)
         if rule:
             return ("the prompt names a private path (rule %s): a cloud executor would read it. Leave the path out "
                     "of the prompt, or use orch run local --private" % rule.label())
@@ -1765,7 +1585,7 @@ def private_prompt_text_refusal(prompt, cwd):
 def private_context_filter(cwd, left_out):
     """For the project instructions of a cloud executor: f(path) → True for a file that must be left out (a private
     path; every file while the list cannot be read). Each one left out is added to `left_out`."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
 
     def private(path):
         if err or (rules and private_match(str(path), rules, cwd)):
@@ -1818,9 +1638,9 @@ def private_imports(where, rules):
 
 def private_input_refusal(inputs, cwd):
     """For a local run without --private: the first input that is private, as a message, else None."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
-        return "the private path list cannot be read (orch private list): no input can be checked"
+        return PRIVATE_UNREADABLE + "no input can be checked"
     for path in inputs:
         rule = private_match(path, rules, cwd)
         if rule:
@@ -1831,9 +1651,9 @@ def private_input_refusal(inputs, cwd):
 def private_prompt_refusal(path, provider, private):
     """For `--prompt-file`: why the file must not be read, or None. A private one goes only to `orch run local
     --private`; any other executor sends its prompt to its provider."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
-        return "the private path list cannot be read (orch private list): the prompt file cannot be checked"
+        return PRIVATE_UNREADABLE + "the prompt file cannot be checked"
     rule = private_match(path, rules, os.getcwd())
     if not rule:
         return None
@@ -1848,12 +1668,12 @@ def private_manual_refusal(writes=False, base=None):
     """Why a manual agent must not be given a task, or None: the project folder holds private paths. The manual agent
     is not sandboxed and reads what is in its folder; a task that changes files gets a worktree inside the project
     (`.lanewise/wt`), which reaches the private paths in the folder above it, tracked or not."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
-        return "the private path list cannot be read (orch private list): no manual task is handed out until it is fixed"
+        return PRIVATE_UNREADABLE + "no manual task is handed out until it is fixed"
     if not rules:
         return None
-    hits, truncated = private_scan(private_widen(project_dir(), rules), rules, limit=1, links="deep")
+    hits, truncated = private_scan(private_top(project_dir()), rules, limit=1, links="deep")
     if not hits and not truncated:
         return None
     where = "the project folder, which holds private paths" if hits else "the project folder, too large to check for private paths"
@@ -1901,7 +1721,7 @@ def cmd_private(a):
         raise SystemExit("orch: you are an executor (ORCH_WORKER) — only the orchestrator's operator changes the "
                          "private path list")
     if a.action == "check":
-        rules, err = private_rules()
+        rules, err = private_rules_in_force()
         if err:
             print("orch: %s" % err, file=sys.stderr)
             return 2
@@ -1975,7 +1795,7 @@ def cmd_private(a):
                       directory, ", ".join(new), n, "" if n == 1 else "s"))
         if known:
             print("Already listed: %s" % ", ".join(known))
-        for name, imported in private_imports(real, private_rules()[0]):
+        for name, imported in private_imports(real, private_rules_in_force()[0]):
             print("orch: warning: %s imports %s, which is private: Claude Code loads @imports itself, for the session "
                   "and the claude executor, past the guard. Remove the import (orch run leaves it out of other "
                   "executors' instructions)." % (name, imported), file=sys.stderr)

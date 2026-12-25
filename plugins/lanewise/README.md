@@ -259,49 +259,59 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
 - **Claude and its subagents** (a PreToolUse hook; Claude Code runs it for a subagent's calls too): `Read`, `Edit`,
   `Write`, `MultiEdit`, `NotebookEdit` and `NotebookRead` of a private path are denied, and so is `Grep` over a private
   path or over a tree that holds one, unless its `path` or `glob` leaves them all out (its `type` is never trusted to).
-  The reason names the rule, never the content. A `Grep` counts only files git does not ignore (it skips those, and
-  follows no links). `LSP` on a private file is denied too (`workspaceSymbol`, which names no file, is not checked).
+  The reason names the rule, never the content. A `Grep` follows no links and skips what git ignores, so a private file
+  that git ignores does not count, but only where that is certain: not when its `glob` includes files (`*.key`, `*`:
+  ripgrep then reads ignored files that match; a `glob` of exclusions only, `!*.md`, changes nothing), and not when the
+  folder searched is itself ignored. An ordinary search of a project whose `.env` is private and git-ignored works.
+  `LSP` on a private file is denied too (`workspaceSymbol`, which names no file, is not checked).
   `Glob` and `LS` show file names only and are allowed: **names are not protected.**
 - **Folders a scan skips.** For a rule that starts with `**` (`**/*.key`), a search does not walk `node_modules`, `.venv`,
   `venv`, `__pycache__`, `.git`, `dist`, `build`, `target`, `.gradle` and `.tox` unless the rule names the folder
   (`**/node_modules/**/*.key`); a path there still matches it, only a search over the parent, and the check before
-  `orch run` or a manual task, does not look (a certificate bundle in `.venv` would refuse every run). A folder a
-  scan found free of private paths is trusted for 60 s (until its own entries or the list change).
+  `orch run` or a manual task, does not look (a certificate bundle in `.venv` would refuse every run). Nothing is
+  remembered between two checks: each one looks at the folder again.
 - **Bash, PowerShell and Monitor are best effort.** The command is only read, never run or expanded (PowerShell by its
-  own quoting: a backslash is a plain character, the backtick escapes): it is denied when a word is a private path
-  (after `~`, `..`, quotes, `=`, `$(…)` and `cd`), when a wildcard in it expands to one, or when a program that reads
-  whole trees or folders (`grep -r`, `rg`, `git grep`, `find -exec`, `tar`, `zip`, `cp -r`, `Copy-Item`, `robocopy`,
-  `xcopy`, `Compress-Archive`, `scp`, `rsync`, `diff -r`, `cat`, `Get-Content`, `sed`, …) runs over a folder that holds
-  one, also through a pipe or a substitution from a tree lister (`Get-ChildItem -Recurse | Get-Content`,
-  `git ls-files | xargs cat`, `cat $(git ls-files)`, `Get-Content (Get-ChildItem -Recurse -File)`). `rg` without
-  `--no-ignore`, `-u` or `--hidden` counts only files git does not ignore; `git add -A`/`.`/a folder, `git commit -a`,
-  `git stash -u` and `git archive` count those too (with `-f` or `stash --all`, every file). Moving, renaming or
-  deleting a folder that holds private paths, or a rule's directory or a folder above one (`mv`, `git mv`,
-  `Move-Item`, `Rename-Item`, `rm -r`, `Remove-Item -Recurse`, `rmdir /s`, `git rm -r`, `git clean`), is denied: the
-  rule would no longer cover them. A mere mention is denied too (`echo secret.txt`), except to a program that shows
+  own quoting: a backslash is a plain character, the backtick escapes), by two rules. **A word** that is a private
+  path (after `~`, `..`, quotes, `=`, `$(…)` and `cd`), or a wildcard that expands to one, is denied. **A folder that
+  holds a private path** is denied to a program that reads, copies, moves, deletes or changes what it is given
+  (`grep`, `rg`, `git grep`, `find -exec`, `tar`, `zip`, `cp`, `mv`, `rm`, `chmod`, `Copy-Item`, `Move-Item`,
+  `Remove-Item`, `robocopy`, `xcopy`, `Compress-Archive`, `scp`, `rsync`, `diff`, `cat`, `Get-Content`, `sed`, `git mv`,
+  `git rm`, …): every folder the command names, the destination of a copy or a move included (write
+  `mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`), the folders a wildcard expands to, and for a search that names no
+  path the folder it runs in. A program that lists names counts the same when its output goes on to one that reads
+  the files it is given
+  (`ls | xargs cat`, `Get-ChildItem -Recurse | Get-Content`, `git ls-files | xargs cat`, `cat $(git ls-files)`).
+  `rg` counts only files git does not ignore, unless it has `--no-ignore`, `-u`, `--hidden` or a `--glob` that
+  includes files (then every private file under the folder counts: the Grep tool's `glob` is read exactly, a shell
+  command's is not), or is given an ignored folder; `git add -A`/`.`/a folder, `git commit -a`, `git stash -u`,
+  `git clean` and `git archive` count the same files (with `add -f`, `stash --all` or `clean -x`, every file). The
+  denial says how to rephrase: name the files, or folders that hold no private path. A mere mention is denied too
+  (`echo secret.txt`), except to a program that shows
   names only (`ls`, `dir`, `Get-ChildItem`, `stat`, `du`, `tree`, `test`, `find` without `-exec`, `fd` without `-x`,
-  …) and whose output goes to no program that reads the files it names; the `--input` values of an
+  `git ls-files`, …) and whose output goes to no program that reads the files it names; the `--input` values of an
   `orch run local --private` command, and the operands of `orch private add|check`, are not read as paths, and only
   when `orch` itself is the program of the command. A URL (`https://host/…`) or `user@host:path` is not read as a
   path, and a path on another machine (`\\server\share\…`) is judged by its text alone: the guard never connects to
   a host a command names. **Left open on purpose:** a script, a variable, `git diff` / `git log -p` of a tracked
   private file, a bare name for a file that does not exist yet (`echo x > secret.key`: writing, not reading), links
-  that a recursive reader follows, and other MCP servers' tools.
+  that a recursive reader follows, a file that becomes private between the check and the read, a file name with a
+  backslash in it on Linux and macOS, a Windows volume path (`\\?\Volume{…}\…`), and other MCP servers' tools.
 - **The list and its surroundings are guarded.** `Edit`/`Write` of `private_paths.json`, of the hook's interpreter
-  cache, of the launcher's code cache (`.pycache/orch_core.*.bin`) or of the guard's scan cache is denied; so is a
-  shell command with a word that resolves (quotes, wildcards and `..` undone) to one of them, to the folder
-  `~/.lanewise` itself (`mv`, `rm -r`, `chmod`, `chown`; looking with `ls`
-  is fine) or, as the operand of a program that changes files, to the cached interpreter. `orch private remove` from
+  cache or of the launcher's code cache (`.pycache/orch_core.*.bin`) is denied; so is a
+  shell command with a word that resolves (quotes, wildcards and `..` undone) to one of them, or that gives the
+  folder `~/.lanewise` itself or the cached interpreter to a program that reads, copies, moves, deletes or changes
+  what it is given (`mv`, `rm -r`, `chmod`, `chown`, `cp`; looking with `ls` is fine, and so is running the
+  interpreter) or writes it with a redirection. `orch private remove` from
   a guarded shell is denied: only the operator removes a rule, in their own terminal or with `!` (`orch private add`
   stays open to the orchestrator). The launcher runs the cached interpreter only if it is an absolute path to a file
   named `python*` or `py*`. Anyone who can already run arbitrary code as you is not stopped: this is a guard against
   accidents, not a sandbox.
 - **Executors and the manual lane** read their working folder themselves. `orch run` refuses (exit 2) to start any
-  executor except `local` in a folder that holds private paths, or whose project holds them where a rule's directory
-  includes the folder (it scans up to the project's root, the git top level, and names the rules' directories and how
-  many files they cover), or that holds a link to one
-  or to a folder that holds one; a rule of a folder above the project (`~`: `.ssh/**`) does not
-  stop runs in the projects below it. `orch handoff new|offer|take` refuses whenever the project folder holds any (the
+  executor except `local` in a project that holds private paths, wherever in it the executor would start: it scans the
+  whole project (the git top level of the working folder; outside git, the working folder itself) and names the
+  rules' directories and how many files they cover. A link to a private path, or to a folder that holds one, counts
+  too; a rule of a folder above the project (`~`: `.ssh/**`) does not
+  stop runs in the projects below it. `orch handoff new|offer|take` refuses by the same scan of the project folder (the
   manual worktree sits inside it), and `new|offer` a private `--prompt-file`.
   Run an executor in a worktree (`orch worktree add`), which holds tracked files only;
   a private path that git tracks is in it too, and then only the local lane can work on it. The refusal keeps private
@@ -789,7 +799,6 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/secrets.env` | API keys (`DEEPSEEK_API_KEY=…`, `DEEPSEEK_API_KEY_WORK=…`), only for the adapters that declare them |
 | `~/.lanewise/profiles.json` | executor profiles, defaults and project bindings (`orch profile …`) |
 | `~/.lanewise/private_paths.json` | the private paths: per directory, globs of files Claude and cloud executors cannot read (`orch private …`); only paths and globs, never file contents |
-| `~/.lanewise/.private-scan-cache.json` | for the private-path guard: hashes of folders (with the list and the folder's modification time) that a scan found free of private paths, each trusted for 60 s so a repeated search is not walked again; no paths, names or contents |
 | `~/.lanewise/usage.jsonl` | usage log: runs, manual tasks, session snapshots (`orch usage`) |
 | `~/.lanewise/daily_usage.json` | daily token totals per project, provider, model and account, the subscription limit points used and each day's first and last account balance, kept for 60 days (`orch usage --daily`) |
 | `~/.lanewise/claude_usage.json` | the Claude subscription's last known window usage and its recent history, for the budget mode (`orch budget`) |

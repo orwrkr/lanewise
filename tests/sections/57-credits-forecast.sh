@@ -892,6 +892,24 @@ def reserve_states():
     assert f["cause"] == "blocked" and f["ask"] is None and m.credits_tag(f) == "blocked until " + D1, f
     assert "🔴 Claude plan credits — TIGHT (blocked)" in text and "left none: blocked until " + D1 in text, text
     assert "3.41" not in text.replace("spent $96.59", ""), "an estimate is no money while blocked: " + text
+    # who blocked them and until when: the operator's disabling leaves the money there and ends on its own day
+    def blocked(status, days, source):
+        until = m.iso(m.now() + dt.timedelta(days=days)) if days else None
+        with mock.patch.object(m, "_blocked_now", lambda scope: {"status": status, "until": until, "source": source}):
+            f = m.credits_forecast(SCOPE, PROJ)
+            return m.credits_tag(f), flat(m.status_text(m.credits_blocks(PROJ), width=None))
+    day = lambda n: (m.now() + dt.timedelta(days=n)).strftime("%b %d")
+    tag, text = fixed(lambda: blocked("disabled", 2, "manual"), [record(240, 40.0)])
+    assert tag == "disabled until " + fixed(lambda: day(2)), tag
+    assert "TIGHT (disabled)" in text and "left $60.00 of $100 until " + D1 in text, text
+    assert "state disabled by the operator until " + fixed(lambda: day(2)) in text and "provider (" not in text, text
+    tag, text = fixed(lambda: blocked("disabled", None, "manual"), [record(240, 40.0)])
+    assert tag == "disabled until cleared" and "disabled by the operator until cleared" in text, (tag, text)
+    tag, text = fixed(lambda: blocked("exhausted", 2, "auto"), [record(240, 40.0)])
+    assert tag == "blocked until " + fixed(lambda: day(2)) and "left none: blocked until " + fixed(lambda: day(2)) in text \
+        and "state blocked by the provider" in text, (tag, text)
+    tag, text = fixed(lambda: blocked("exhausted", None, "manual"), [record(240, 40.0)])
+    assert tag == "blocked until " + D1 and "state reported as used up by the operator" in text, (tag, text)
     f = fixed(lambda: m.credits_forecast(SCOPE, PROJ), [record(240, 87.0)])
     assert f["state"] == "tight" and f["ask"] == "under 15% left by orch's estimate", f     # $13 at $8.70 a day
 
@@ -1716,7 +1734,7 @@ def run_refusals():
            "run", "claude-sdk", "--model", "sonnet", "--max-usd", "1", "--force", "x")      # --force is no money
     expect(0, "all of it the $3 reserve", "status")
     expect(0, "", "quota", "set", SCOPE, "exhausted", "--until", "+3h")
-    expect(75, "CREDITS_RESERVE Claude SDK@credits — blocked by the provider", "run", "claude-sdk", "--model", "sonnet",
+    expect(75, "CREDITS_RESERVE Claude SDK@credits — reported as used up by the operator", "run", "claude-sdk", "--model", "sonnet",
            "--max-usd", "1", "--force", "x")
     expect(0, "", "quota", "clear", SCOPE)
     expect(0, "Saved", "balance", SCOPE, "--set", "6")

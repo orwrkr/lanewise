@@ -336,7 +336,9 @@ shared counter. The states:
 - neither (`keep them for the TIGHT Claude week expected from …`) — use them only while Claude is `TIGHT`; then they
   come before Codex and DeepSeek, and the Claude `TIGHT` advice names them.
 - `🔴 … — TIGHT (exhausted)` (`at the reserve`, `used up`) / `🔴 … — TIGHT (blocked)` — nothing until the next
-  period; the `left` row says `none: blocked until Dec 27`, never an estimate.
+  period, or until the block ends; the `left` row says `none: blocked until Dec 27`, never an estimate.
+- `🔴 … — TIGHT (disabled)` — the operator set them aside (`orch quota set … disabled`): what is left is still shown,
+  and the `state` row says until when. Do not use them before that without asking.
 - At 80% of the limit (the credits, or a lower spend limit) the block adds `→ <scope> is at 85% of its limit: orch
   spend`; its verdict stays the forecast's. A scope whose forecast cannot be computed still shows its spend, without a
   verdict, and a credits profile that stands in for another says so (`fallback   for … (at its limit)`).

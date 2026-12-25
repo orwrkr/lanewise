@@ -130,7 +130,7 @@ def credits_reserve(scope):
 
 
 def _blocked_now(scope):
-    """True when availability.json blocks the scope now. A plain read, without the home lock or pruning: the status
+    """The entry of availability.json that blocks the scope now, or False. A plain read, without the home lock or pruning: the status
     line calls this on every update and must neither wait for a lock nor write."""
     try:
         entries = (read_json(AVAIL_FILE, {"entries": {}}) or {}).get("entries") or {}
@@ -139,7 +139,7 @@ def _blocked_now(scope):
             if isinstance(e, dict):
                 until = parse_iso(e.get("until"))
                 if until is None or until > now():
-                    return e.get("status") not in ("low", "ok")
+                    return e if e.get("status") not in ("low", "ok") else False
     except Exception:
         pass
     return False
@@ -151,7 +151,7 @@ def credits_forecast(scope, where, records=None, spent=None, past=True, own=None
     progress, state, cause, gone, tight_at, blocked, console, ask}. What the runs in progress of every session have
     spent so far counts as spent (scope_runs, each run once: `live` USD, `runs` of them, `running` alive, `progress`
     the runs themselves). State and cause:
-      used — blocked (the provider refuses) · exhausted (nothing left) · reserve (only the reserve is left: no run
+      used — blocked (credits_block: the provider refuses, or the operator said so) · exhausted (nothing left) · reserve (only the reserve is left: no run
              starts, running ones stop); `gone` is the money's own part of it, exhausted or reserve, whatever blocks;
       tight — at this pace they come down to the reserve before the period ends;
       surplus — past (the Claude week is not expected TIGHT before they expire, so after its reset they have no use
@@ -287,6 +287,27 @@ def credits_ask(f, t=None):
     return None
 
 
+def credits_block(f):
+    """(word, state, until) of a block on plan credits, `f["blocked"]` being its entry (_blocked_now): 'disabled' is the
+    operator's own choice, which leaves the money there; an entry orch wrote is the provider's refusal. `until` is the
+    entry's own end, None for a disabling that has none (it is cleared by hand), else the end of the period."""
+    entry = f["blocked"] if isinstance(f.get("blocked"), dict) else {}
+    until = parse_iso(str(entry.get("until") or ""))
+    if entry.get("status") == "disabled":
+        return "disabled", "disabled by the operator", until
+    by_hand = entry.get("source") == "manual"
+    return "blocked", "reported as used up by the operator" if by_hand else "blocked by the provider", until or f["end"]
+
+
+def credits_day(until):
+    """'until Jan 18', with the time instead of the date within 24 hours; 'until cleared' without an end."""
+    if until is None:
+        return "until cleared"
+    until = until.astimezone()
+    soon = dt.timedelta(0) <= until - now() < dt.timedelta(hours=24)
+    return "until " + until.strftime("%H:%M" if soon else "%b %d")
+
+
 CREDITS_USED_WORDS = {"blocked": "blocked", "exhausted": "exhausted", "reserve": "at the reserve"}
 
 
@@ -296,6 +317,9 @@ def credits_tag(f):
     ask = ", Console figure?" if f.get("ask") else ""
     if f["state"] == "used":
         cause = f.get("cause") or ("blocked" if f.get("blocked") else "exhausted")
+        if cause == "blocked":
+            word, _, ends = credits_block(f)
+            return word + " " + credits_day(ends) + ask
         return CREDITS_USED_WORDS.get(cause, cause) + " until " + until + ask
     if f["state"] == "surplus":
         if f.get("cause") == "past":
@@ -362,10 +386,11 @@ def credits_blocks(where):
             status_row(block, "left", "≈$%.2f of %s, all of it the %s reserve: no new run until %s" % (
                 cents_down(f["left"]), limit_text(f["limit"]), reserve, until),
                 phone="only the reserve, until %s" % end.strftime("%b %d"), phone_note=note)
-        elif f["state"] == "used":
+        elif f["state"] == "used" and (cause != "blocked" or credits_block(f)[0] != "disabled"):
+            ends = credits_block(f)[2].astimezone() if cause == "blocked" else end
             word = "blocked" if cause == "blocked" else "exhausted"
-            status_row(block, "left", "none: %s until %s" % (word, until),
-                       phone="none: %s until %s" % (word, end.strftime("%b %d")), phone_note=note)
+            status_row(block, "left", "none: %s until %s (%s)" % (word, ends.strftime("%b %d %H:%M"), human_delta(ends)),
+                       phone="none: %s %s" % (word, credits_day(ends)), phone_note=note)
         else:
             left = "$%.2f of %s" % (cents_down(f["left"]), limit_text(f["limit"]))
             status_row(block, "left", "%s until %s" % (left, until),
@@ -378,11 +403,18 @@ def credits_blocks(where):
                 money(f["console"][0], "USD"), manual_at_text(f["console"][1])), detail=True, phone=False)
         pace = "$%.2f/day" % f["pace"]
         if f["state"] == "used":
-            status_tight(block, exhausted="blocked" if cause == "blocked" else True)
-            state = {"blocked": "blocked by the provider (orch quota show)", "reserve":
-                     "at the reserve: no run starts on them, running ones stop"}.get(cause, "used up by orch's estimate")
-            status_row(block, "state", state, phone={"blocked": "blocked", "reserve": "at the reserve"}.get(
-                cause, "used up"))
+            word, state, ends = credits_block(f) if cause == "blocked" else (True, None, None)
+            status_tight(block, exhausted=word)
+            if word == "disabled":
+                state += (" until %s (%s)" % (ends.astimezone().strftime("%b %d %H:%M"), human_delta(ends))
+                          if ends else " until cleared") + ": orch quota show"
+            elif state:
+                state += " (orch quota show)"
+            else:
+                state = "at the reserve: no run starts on them, running ones stop" if cause == "reserve" else \
+                    "used up by orch's estimate"
+            status_row(block, "state", state, phone="disabled " + credits_day(ends) if word == "disabled" else
+                       {"blocked": "blocked", "reserve": "at the reserve"}.get(cause, "used up"))
             status_advice(block, "Claude work goes to the subscription or other providers",
                           phone="use the subscription or other providers")
         elif f["state"] == "tight":
@@ -564,7 +596,7 @@ def credits_start(scope, where, likely=None):
         f["end"].astimezone().strftime("%b %d %H:%M"), scope)
     if f["state"] == "used":
         if f.get("cause") == "blocked":
-            why = "blocked by the provider (orch quota show)"
+            why = "%s (orch quota show)" % credits_block(f)[1]
         else:
             why = "%s, the reserve is %s: no run starts on them %s" % (left, limit_text(f["reserve"]), way)
         return "CREDITS_RESERVE %s — %s.%s" % (scope_name(scope), why, scope_fallback_note(scope) if f["gone"] else "")

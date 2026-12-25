@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.62.1
+
+- **Plan credits the operator disabled are no longer reported as blocked by the provider.** `orch quota set
+  claude-sdk@<profile> disabled --until …` showed `none: blocked until <the period's end>`, `blocked by the provider`.
+  The block now reads `TIGHT (disabled)`, keeps showing what is left and names the day the operator chose, as do the
+  status line and Telegram. A block that ends before the period does (a rate limit) shows its own end too, and one
+  reported by hand says so.
+
 ## 0.62.0
 
 - **Old week readings after a limit reset no longer count.** An idle session kept sending the week from before a limit

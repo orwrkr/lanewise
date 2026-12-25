@@ -226,7 +226,8 @@ average of the model's last ten runs on the key in 30 days, else twice the reser
 themselves one at a time, and a run that cannot list itself does not start. A run in progress stops (exit 75
 `SPEND_LIMIT`) when the runs on the key, from every session, bring the credits down to the reserve, or (exit 75
 `RUN_CAP`) when it reaches its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the
-period's end (`left  none: blocked until Dec 27`) instead of an estimate. With under 15% left, or runs spending on an
+period's end (`left  none: blocked until Dec 27`) instead of an estimate. Credits you disabled yourself
+(`orch quota set … disabled --until …`) keep their figure, with `disabled by the operator until …`. With under 15% left, or runs spending on an
 old or missing Console figure, the status line, `orch status` and Telegram ask for a fresh one (`Console figure?`).
 The provider's "credit balance is too low" stays the last line of defence.
 

@@ -82,6 +82,20 @@ def scope_credits(scope):
     return credits, (day if day and 1 <= day <= 31 else None)
 
 
+def credits_period(scope, where, config=None):
+    """(start, end) of the current period of a scope's plan credits, or None for a scope without them. The one
+    definition of it, for the forecast and for the block after the provider refused a run for them: from the cycle
+    day's 00:00 UTC to the next one's; without a cycle day, or with the counter set to reset by month, the calendar
+    month, local, as the counter counts it."""
+    credits, day = scope_credits(scope)
+    if credits is None:
+        return None
+    if day and resolve_reset(load_spend_limits()[0] if config is None else config, scope, where) != "month":
+        return cycle_start(day), next_cycle_start(day)
+    m = month_start(now())
+    return m, dt.datetime(m.year + (m.month == 12), m.month % 12 + 1, 1).astimezone()
+
+
 def spend_where(where):
     """Canonical project path of a directory; an already-canonical ledger path passes through unchanged."""
     if isinstance(where, str) and re.match(r"^[A-Za-z]:", where.replace("\\", "/")):

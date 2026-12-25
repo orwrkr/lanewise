@@ -27,7 +27,9 @@
   clock ticks, recorded at launch, in the same pid namespace and WSL distro, is stopped, never one found by name; where
   nothing was recorded (macOS, an older `orch`) the process is left and its run logged once quiet, and a run of another
   WSL distro is left to that distro. A zombie `orch` counts as gone. Every dollar counts once: a run stays listed
-  until its ledger line is written, and one found in both is the ledger's. With a Console figure, a run already going
+  until its ledger line is written, and one found in both is the ledger's. The ledger line comes first, at a run's end
+  and in the sweep, and the mark that the run is over after it: a line that cannot be written leaves the run listed,
+  counted by its final usage, for a later sweep to log. With a Console figure, a run already going
   when it was read counts only what it has spent since, the run checking itself included: what it had spent by then is
   kept with the figure (exact for a figure typed in as it is read; for one dated back with `--at`, estimated once, its
   cost spread over its time). The recent pace of both expiring spreads a run's cost over its time.
@@ -40,7 +42,8 @@
   does not start; a `runs_live.json` that cannot be read refuses the start, a corrupt one (not UTF-8 included) is moved
   aside and that start refused, and a run whose `meta.json` cannot be read counts at its likely cost. `--force` bypasses
   none of it, nor a provider block of the credits: it is money. Credits with no money for a run (at the reserve or
-  used up by orch's count, or refused by the provider, which blocks them until the period ends) or blocked by hand
+  used up by orch's count, or refused by the provider: the adapter reports the refusal and orch blocks them until their
+  period ends as the forecast counts it, with or without a cycle day or a month reset) or blocked by hand
   count as exhausted for the profile's `fallback`, which takes over; a block that passes by itself (a rate limit, a
   model at capacity) does not. A running one stops
   (`SPEND_LIMIT`) when the key's runs from all sessions, its own cost included, reach it, or (`RUN_CAP`, a status of its

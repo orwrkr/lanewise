@@ -171,18 +171,13 @@ def credits_forecast(scope, where, records=None, spent=None, past=True, own=None
     that decides a start, the runs in progress are read failing closed (LiveRunsError); one whose spend cannot be read
     is in `progress` as 'unknown', with no cost (the start counts it at its likely cost: live_pending)."""
     config = load_spend_limits()[0]
-    credits, day = scope_credits(scope)
+    credits = scope_credits(scope)[0]
     limit = _limit_number(resolve_spend(config, scope, where))
     limit = credits if limit is None else min(limit, credits)
     t = now()
     counter = counter_start(config, scope, where)
     start = counter or t
-    if day and resolve_reset(config, scope, where) != "month":    # a month override counts by calendar month
-        period = cycle_start(day)
-        end = next_cycle_start(day)
-    else:
-        period = m = month_start(t)
-        end = dt.datetime(m.year + (m.month == 12), m.month % 12 + 1, 1).astimezone()
+    period, end = credits_period(scope, where, config)
     reserve = credits_reserve(scope)
     # every run once: the ledger's records, the runs in progress it does not have yet, the caller's own cost
     records, progress, mine = scope_runs(scope, where, records, own, strict, config)

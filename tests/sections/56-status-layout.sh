@@ -297,13 +297,24 @@ def fallback_non_api():
     assert items[1][1:] == ("Codex@backup", "fallback: Codex@work disabled"), items
 
 
+def spend_logged(usd):
+    """The ledger holds one run of Claude SDK@credits that cost `usd`, or nothing for 0: orch's own counter, as the
+    runs check it (scope_spent), counts it for real."""
+    for path in (m.USAGE_FILE, m.SPEND_CACHE_FILE):
+        if path.exists():
+            path.unlink()
+    if usd:
+        assert m.ledger_append({"kind": "run", "id": "run-spent", "provider": "claude-sdk", "label": "claude-sdk@credits",
+                                "billing": "api", "project": m.canon_path(PROJ), "cost_usd": usd, "status": "OK"})
+
+
 def credits_warning():
     # the 80% warning follows orch's own counter against the spend limit, as the runs and the 💡 events do
     def blocks(f, spent):
+        spend_logged(spent)
         with mock.patch.object(m, "credit_scopes", lambda where: ["claude-sdk@credits"]), \
                 mock.patch.object(m, "credits_forecast", lambda *a, **k: dict(f)), \
                 mock.patch.object(m, "active_profiles", lambda where: []), \
-                mock.patch.object(m, "current_spend", lambda *a, **k: spent), \
                 mock.patch.object(m, "resolve_spend", lambda *a, **k: {"limit": 100.0}), \
                 mock.patch.object(m, "counter_cover", lambda *a: "credit period Dec 27 – Jan 27"):
             return m.credits_blocks(PROJ)
@@ -312,6 +323,7 @@ def credits_warning():
     assert "of its limit: orch spend" not in text, "a Console figure alone is not the spend warning: " + text
     console_50 = dict(CREDITS, left=50.0, spent=50.0, state="keep", expire=10.0, pace=1.0, console=(50.0, NOW))
     text = flat(m.status_text(blocks(console_50, 85.0)))
+    spend_logged(0)
     assert "Claude SDK@credits is at 85% of its limit: orch spend" in text, text
 
 
@@ -392,15 +404,16 @@ def credits_extra():
     configured = mock.MagicMock(label="claude-sdk@main", provider="claude-sdk", data={})
     fb = mock.MagicMock(label="claude-sdk@credits", provider="claude-sdk", fallback_from="main", fallback_cause="limit",
                         data={})
+    spend_logged(85.0)
     with mock.patch.object(m, "credit_scopes", lambda where: ["claude-sdk@credits"]), \
             mock.patch.object(m, "credits_forecast", lambda *a, **k: dict(keep)), \
             mock.patch.object(m, "active_profiles", lambda where: [(fb, "claude-sdk@credits")]), \
             mock.patch.object(m, "resolve_profile", lambda *a, **k: configured), \
             mock.patch.object(m, "has_session_budget", lambda p: p is configured), \
             mock.patch.object(m, "session_budget_text", lambda p, *a: "soft 20%"), \
-            mock.patch.object(m, "current_spend", lambda *a, **k: 85.0), \
             mock.patch.object(m, "resolve_spend", lambda *a, **k: {"limit": 100.0}):
         credits = m.credits_blocks(PROJ)
+    spend_logged(0)
     text, short = m.status_text(credits), m.status_text(credits, brief=True)
     assert credits[0]["verdict"] == "OK" and text.startswith("🟢 Claude plan credits — OK"), text
     for t in (text, short):

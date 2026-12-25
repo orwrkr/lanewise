@@ -857,8 +857,8 @@ def cmd_run(a):
             return 2
     # private paths: only the local lane may read them, and only on request (--private); any other executor reads its
     # working directory itself, so it does not start where one is
-    if provider == "local":
-        problem = private_input_refusal(inputs, cwd) if inputs and not a.private else None
+    if provider == "local":             # also with nothing to check: a list that cannot be read starts no executor
+        problem = private_input_refusal([] if a.private else inputs, cwd)
     else:
         problem = private_run_refusal(cwd)
     if not problem and a.prompt_file:       # read below: a private prompt file is an input like --input

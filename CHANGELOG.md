@@ -27,23 +27,26 @@
   the profile error), and kept in `~/.lanewise/models.json`. Without a list a family runs the newest version this
   release knows, and the output says it is unchecked. `ORCH_MODEL_LISTS=off` reads no list and uses none stored, nor
   does a private session (`orch launch local`, which says so); a list withheld from a profile (another endpoint) is
-  not used from storage either, also by `orch launch` and `orch quota check`. A run without a list in use records
-  no version, so a notice already shown does not come again when lists are back.
+  not used from storage either, also by `orch launch` and `orch quota check`. A run that does not start, or runs
+  without a list in use, records no version, so a notice already shown does not come again when lists are back.
 - **Visible, not silent**: `orch registry show` gives a family slot as `sol→gpt-6.2-sol` (at the slot's effort,
   lowered to the profile's `max_effort` as a run's); `orch registry models`
   shows every family's version now, the version it replaced and when the list was read. When a family moves to a
-  newer version, `orch run` says so in one line and `orch status` shows it once; only a run records it, so the query
-  commands take nothing of that notice. The usage log records the version that ran.
+  newer version and a run takes it, `orch run` says so in one line and `orch status` shows it once; a run held to
+  an older version (profile `models`, effort) says only that the newest is now. Only a run that starts records it, so
+  the query commands take nothing of that notice. The usage log records the version that ran.
 - **Quota keys**: a block on a version (`codex/gpt-6.2-sol`) stops a family run that resolves to it, and one on the
   family (`codex/sol`) stops every version of it, each also for its `[1m]` variant; `orch quota check codex/sol` also
   sees the block on the version it resolves to under the project's bound profile (or the one named,
-  `codex@work/sol`), with the versions its `models` allow, as a run resolves it. A check takes the worst restriction
+  `codex@work/sol`), at the newest version its `models` allow (the check names no effort), and the version this plugin
+  knows when that profile is off, unreadable or missing (no stored list). A check takes the worst restriction
   along the key chain (a `low` on `codex/sol` no longer hides `codex` exhausted). A profile's `--models sol` allows
   every Sol version; `--models gpt-6.2-sol` makes a `sol` slot run gpt-6.2-sol, and one that allows no Sol refuses it.
   A version the profile names with a variant (`deepseek-v4-pro[1m]`) runs with it once, also under a plain slot.
 - **Prices**: estimates use the version that ran. One that `prices.json` does not price yet is priced like the newest
-  version of its family with a price in force, of the same major version; a newer major version at the higher of that
-  and the default rate, rate by rate, and then without the family's off-peak discount; never $0, so spend limits
+  version of its family with a price in force, of the same major version (a family's own name, `terra`, too); a newer
+  major version at the higher of that and the default rate, rate by rate, and then without the family's off-peak
+  discount; never $0, so spend limits
   hold. The order is the exact id, the family, the
   existing prefix rule (now only at a boundary: `gpt-6.1` prices `gpt-6.1-sol`, not `gpt-6.10-sol`), the default. The
   run says `price assumed from <id>` and the usage log keeps it as `price_from`. The DeepSeek executor treats every

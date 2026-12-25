@@ -173,8 +173,9 @@ newest Sol the provider lists (`codex debug models`, DeepSeek's `GET /models`; r
 version. The brief view shows a family slot as `sol→gpt-6.2-sol`; `orch registry models [--refresh]` lists every
 family's version now, the one it replaced and when the list was read; without a list it is the newest version the
 plugin knows, marked unchecked. A dated id (`deepseek-v4.1-pro-1214`) is no member: the family stays on the newest
-plain id. A move to a newer version: one line in `orch run`, once in `orch status` (also the status at session start).
-A version not priced yet is estimated like its family's newest priced one (`price assumed from <id>`). A profile's
+plain id. A move to a newer version that a run takes: one line in `orch run`, once in `orch status` (also the status
+at session start); a run held to an older version says only that the newest is now. A version not priced yet is
+estimated like its family's newest priced one, its own name included (`price assumed from <id>`). A profile's
 `models` naming a family allow every version of it; naming versions, a family slot runs the newest of them.
 `orch registry update` keeps a version you set in a copy where the built-in moved to a family.
 `ORCH_MODEL_LISTS=off` reads no list and uses none stored; nor does a private session.

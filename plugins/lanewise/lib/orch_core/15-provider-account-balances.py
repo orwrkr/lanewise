@@ -30,7 +30,7 @@ def balance_get(url, key, label):
                                                "User-Agent": "orch"})
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=BALANCE_TIMEOUT) as r:
-            raw = r.read(65536)
+            raw = r.read()
     except urllib.error.HTTPError as ex:
         if ex.code in (401, 403):
             raise BalanceError("%s rejected the key (HTTP %d)" % (label, ex.code), rejected=True)

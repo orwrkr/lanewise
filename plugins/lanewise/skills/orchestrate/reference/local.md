@@ -144,6 +144,11 @@ run puts into files is in those files: do not read a diff that may hold private 
 
 - `orch` prints only the outcome line, the STATUS word the answer starts with, the token counts and the path of
   `output.md`. Do not read that file: it is for the operator. The answer goes into no log, message or summary.
+- The run's folder (prompt, answer, log) is not in the project: `orch` keeps it in `~/.lanewise/lead/runs/<id>/`,
+  wherever the run is started, and says so. That folder is a private path for every session but a private one, with
+  or without a private path list ([A local lead](#a-local-lead-orch-launch-local), Its conversations), so the guard
+  denies your `Read` of the answer and a command that names it, as it does for a file of the list. The run's title in
+  the usage log is `--task`, else `private run`: never the prompt's first line.
 - No other lane and no fallback: if the run cannot happen, wait or ask the operator.
 - A cloud model is refused. On LM Studio a private run goes on only when the address it uses is the server `lms`
   manages (the port `lms server status` reports while it runs, or the one this run started) and `lms link status`
@@ -175,8 +180,10 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   check says it is left to the launch, which refuses before the session starts if it is below `lead_ctx`.
 - **Loading**: the launch loads the model with `lead_ctx` unless an instance with enough context is there, and unloads
   what it loaded when the session ends, or when the session cannot start, if it is still as the launch left it (the
-  same LM Studio instance, or the Ollama model with the same context; when LM Studio is busy, or another local run is
-  in progress, the next local run unloads it, and Ollama's idle time does there).
+  same LM Studio instance, or the Ollama model with the same context). That release is an unload like a run's, under
+  the run lock: beside a local run in progress, or on a busy server, it unloads nothing and says so; the LM Studio
+  instance is then unloaded by the next local run after the launcher has ended (a window that stays open after a
+  failed session: once it is closed), the Ollama model by Ollama's own idle time.
   On POSIX a launcher that gets SIGHUP (its terminal closed) or SIGTERM unloads it too, once the session has
   ended: after SIGTERM it ends the session (and waits up to 10 s), after SIGHUP it gives the session 10 s to end by its
   own hangup, then ends it the same way. While the session runs, the LM Studio instance's entry in
@@ -195,10 +202,11 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   included) and `--setting-sources user` (no project settings, so the project's hooks do not run). Besides:
   - its own config folder `~/.lanewise/lead/local-<platform>/`: its conversations and trust answers, no login, plugin or
     setting of yours; the plugin comes from `--plugin-dir`. Its user settings there (`settings.json`,
-    `settings.local.json`) are checked like managed settings, and also for `availableModels`, `enabledPlugins`,
-    `extraKnownMarketplaces`, a `permissions.defaultMode` other than `default` or `plan`,
-    `permissions.additionalDirectories`, and an allow rule of a whole tool (`Bash`, `Bash(*)`, `Monitor`, `Read`, `Edit`,
-    `Write(//**)`, `WebFetch(domain:*)`, …) or MCP server (`mcp__server`, `mcp__server__*`); a specific allow rule
+    `settings.local.json`) are judged by the check of managed settings (the same keys, a `permissions.defaultMode`
+    other than `default`, `plan` or `dontAsk`, `permissions.additionalDirectories`), with two differences:
+    `availableModels`, `enabledPlugins` and `extraKnownMarketplaces` count too, and of the allow rules only one of a
+    whole tool (`Bash`, `Bash(*)`, `Monitor`, `Read`, `Edit`, `Write(//**)`, `WebFetch(domain:*)`, …) or MCP server
+    (`mcp__server`, `mcp__server__*`): a specific allow rule
     you approved stays. A launch is also refused while the folder holds files in `agents/`, `skills/` or `commands/`,
     or a plugin in `plugins/installed_plugins.json` (an empty record, as a first run leaves, is fine). The refusal
     names the file and the key. An allow rule of a file tool for a filesystem or drive root (`Edit(//c/**)`,
@@ -206,14 +214,16 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
     a link (to a file or a folder) or a junction there is refused like a file;
   - its temporary files (`CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP`, `TEMP`) in `tmp/<the launcher's pid>/` of that folder,
     never the shared temporary folder; a launch empties its own folder there (an earlier launcher may have had its
-    pid) and removes those of launchers that have ended;
+    pid) and removes everything else there but the folders of launchers that still run. A link or junction in the
+    place of one of these folders is removed itself, never what it leads to, and a launch whose temporary folder
+    cannot be made a folder of its own is refused;
   - its settings file (`--settings`) and the project rules (`--append-system-prompt-file`: the project's `CLAUDE.md` and
-    `AGENTS.md`, which user settings alone do not load; orch assembles them in that folder, not in the shared temporary
-    one) in `~/.lanewise/lead/launch/<project>/<hash of both>/`, out of the project, written once every check has
+    `AGENTS.md`, which user settings alone do not load; orch hands them to the adapter as text, so no file of them
+    exists before that) in `~/.lanewise/lead/launch/<project>/<hash of both>/`, out of the project, written by the
+    one step of a launch that writes, once every check has
     passed, through a rename: a launch on another model, context or profile gets another folder and never rewrites the
     files a running session uses, and launches that would write the same files share one. Each launch removes the
-    project's other launch folders in which nothing was written for 30 days, and rules files (`.rules-<pid>.md`) older
-    than a day whose launcher has ended. The settings deny
+    project's other launch folders in which nothing was written for 30 days (not through a link). The settings deny
     `WebFetch` and `WebSearch`; the `orch-*` subagents, by their scoped and bare names (`Agent(lanewise:orch-…)`,
     `Agent(orch-…)`: they would run on the local model anyway); in `Bash` and `PowerShell`, `orch run claude:*`,
     `claude-sdk`, `codex`, `deepseek`, `orch handoff new`, `offer` and `take` (each by prefix, as
@@ -249,7 +259,8 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   local, at $0 (frozen in its own counter file, so a fold of other sessions' counters from inside it keeps theirs). The
   private-path guard holds for this session as for any other: work on those files with `orch run local --private`.
 - **Its conversations** (transcripts, `history.jsonl`, file history) are plain files under `~/.lanewise/lead/`, and so
-  are the folders of its `orch run local` runs, `--private` or not (`runs/<id>/`, an agent run's Claude Code folder
+  are the folders of its `orch run local` runs, `--private` or not, and of every `--private` run of any session
+  (`runs/<id>/`, an agent run's Claude Code folder
   inside; the sweep of runs killed with their `orch` looks there too). Every other Claude Code session that loads this
   plugin's hooks treats that folder as a private path, list or not, by its real path too; the private sessions
   themselves (both `ORCH_LEAD` and `ORCH_LEAD_PRIVATE=1`) are not kept from it. For the reading tools (`Read`,
@@ -318,8 +329,9 @@ What is enforced, and where:
   only (`ls`, `dir`, `stat`, `du`, `find` without `-exec`, …); the `--input` values of `orch run local --private` are
   not read as paths. For a rule that starts with `**`, a search skips `node_modules`, `.venv`, `build`, `dist`,
   `target` and the like unless the rule names them. Left open: a script, a variable, `git diff` / `git log -p` of a
-  tracked private file, a bare name for a file that does not exist yet, other MCP tools, `LSP`'s `workspaceSymbol`,
-  and the `output.md` of a private run, which is not denied: do not read it.
+  tracked private file, a bare name for a file that does not exist yet, other MCP tools, `LSP`'s `workspaceSymbol`.
+  The folder of a private run, with its `output.md`, is in `~/.lanewise/lead/runs/`, private by the built-in rule
+  (above): do not read it.
   The list, its folder and the hook's caches are not changed from a shell (denied), and only the operator runs
   `orch private remove`; you may `orch private add` at their word.
 - **Cloud executors** (`codex`, `deepseek`, `claude`, `claude-sdk`) and **manual agents** read their working folder
@@ -353,9 +365,11 @@ What is enforced, and where:
   (`# orch-stop-grace`) to unload and stop what it loaded and started. `orch local scan` waits up to 60 s after Ctrl-C
   for the adapter to do the same. Windows ends the adapter at once with its job object; LM Studio's load endpoint takes
   no time-to-live, so while a run holds an instance it loaded, it notes it in `~/.lanewise/.local-loaded.json` (one
-  entry per instance; a run writes, sweeps and forgets only its own, under a short lock of its own,
-  `.local-loaded.lock`), and the next local run unloads that instance if the model still has one of that id and
-  context (then drops the entry). An entry whose holder, a local lead's launcher, still runs is left.
+  entry per instance; a run or a launch changes the file only under the run lock, which it holds to load and unload
+  anyway), and the next local run unloads that instance if the model still has one of that id and
+  context (then drops the entry). An entry whose holder, a local lead's launcher, still runs is left. One rule for a
+  single request, an agent run and a lead: only what the process itself loaded is unloaded, by that process when it is
+  done, else by the next run.
 - Numbers from a server (sizes, contexts, token counts) must be finite, not negative and bounded, else they count as
   missing; a model with no usable size is not loaded.
 - Ollama: a server orch starts gets the desktop app's model folder (its "Model location"), which plain `ollama serve`

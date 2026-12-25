@@ -689,7 +689,7 @@ lacks "$out" "ANSWER-MARKER" "private: no answer text on stdout"
 lacks "$out" "CLIENT-SECRET" "private: no input text on stdout"
 RD="$(rundir "$out")"
 grep -q ANSWER-MARKER "${RD}output.md" && ok "private: output.md has the answer" || bad "private output.md"
-[[ "$(grep -rlE 'ANSWER-MARKER|CLIENT-SECRET' "$RD" "$ORCH_HOME" | sed 's|.*/||')" == "output.md" ]] \
+[[ "$(grep -rlE 'ANSWER-MARKER|CLIENT-SECRET' "$RD" "$ORCH_HOME" | sed 's|.*/||' | sort -u)" == "output.md" ]] \
   && ok "private: the answer and the input are in no log, state, usage log or Telegram outbox" \
   || { bad "private content outside output.md"; grep -rlE 'ANSWER-MARKER|CLIENT-SECRET' "$RD" "$ORCH_HOME"; }
 [[ $(grep -c . "$ORCH_HOME/usage.jsonl") -gt $before && ! -e "${RD}response.json" && ! -e "${RD}usage_live.json" ]] \
@@ -875,6 +875,7 @@ fi
 $ORCH profile use local inherit --default >/dev/null
 $ORCH profile rm local box --force >/dev/null
 rm -f secret.log big.txt
+rm -rf "$ORCH_HOME/lead"            # the folders of this section's private runs: a private path for later sections
 for port in "$OPORT" "$LPORT" "$L2PORT"; do lget "$port" __shutdown; done        # only the fake servers of this section
 for p in $LSERVERS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done        # …reaped
 $PY "$FAKE_PY" kill "$FAKE_SURVIVOR_PID"

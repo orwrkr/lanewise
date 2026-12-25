@@ -104,7 +104,7 @@ def trim_ids(state, keep):
 def local_transcript(path):
     """Is this a transcript of a private session (orch launch local)? Those live in the local lead's config folder."""
     try:
-        Path(path).resolve().relative_to((ORCH_HOME / "lead").resolve())
+        Path(path).resolve().relative_to(lead_home().resolve())
         return True
     except (ValueError, OSError, RuntimeError):
         return False

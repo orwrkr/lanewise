@@ -72,7 +72,9 @@ and `orch migrate` moves it to the new name.
 - **What reaches your session.** The prompt, the file names and the label of a run are written by the session, so its
   model provider has them. Without `--private` the answer is printed into the session too, and so reaches that
   provider. With `--private` the session gets only the outcome, the STATUS word, token counts and the path of
-  `output.md`; the answer stays in the run's folder, and is in no usage log, status, digest or Telegram message.
+  `output.md`; the answer stays in the run's folder, and is in no usage log, status, digest or Telegram message. That
+  folder is kept in `~/.lanewise/lead/runs/`, not in the project, and is a private path for Claude Code sessions that
+  load this plugin's hooks (the local lead's folder, below).
 - **Agent runs** (`--mode write`, or analysis without `--input`) run the `claude` CLI on your machine with its API
   address set to the local server, so the prompt, the project rules, the files the model reads and its answer go to
   that server and nowhere else. No Anthropic account, key or setting of yours is passed to it, Claude Code's telemetry,
@@ -107,8 +109,9 @@ and `orch migrate` moves it to the new name.
   work there. The plugin's checks of this were made with stand-ins for Claude Code and the servers; `orch guide local`
   (A local lead) lists what to verify on your own machine.
 - **The local lead's conversations are plain files** in `~/.lanewise/lead/` (transcripts, prompt history, file
-  history), and so are the folders of every `orch run local` started from such a session (`~/.lanewise/lead/runs/`,
-  with or without `--private`). Every other Claude Code session that loads this plugin's hooks treats that folder as a
+  history), and so are the folders of every `orch run local` started from such a session, with or without
+  `--private`, and of every `--private` run of any session (`~/.lanewise/lead/runs/`: prompt, answer, log). Every
+  other Claude Code session that loads this plugin's hooks treats that folder as a
   private path (its tools are denied it, as for `orch private add`; a reading tool that reaches it through a link or
   alias of it made outside the guard is not caught). Codex, manual agents, Claude Code without the plugin and other programs of your account
   read it freely. Delete a conversation with its files under `~/.lanewise/lead/local-<platform>/projects/`, or all of
@@ -141,8 +144,9 @@ directories and globs, never content), and Lanewise enforces it on your machine:
 - **Best effort.** Bash, PowerShell and Monitor commands are checked as text: a command can still read a private file
   in a way that check does not see (a script, a variable, `git diff` or `git log -p` of a tracked private file, a bare
   name for a file that does not exist yet, another program, a file that becomes private between the check and the
-  read), and tools of other MCP servers are not checked. The answer of a private run (`output.md` in its run folder)
-  is not denied: the session is told not to read it. A private file that git ignores does not count for a search that
+  read), and tools of other MCP servers are not checked. The answer of a private run (`output.md`) is in its run
+  folder in `~/.lanewise/lead/runs/`, which the guard denies like a listed path, with the same limits. A private file
+  that git ignores does not count for a search that
   skips ignored files (`Grep`, `rg`), where it is certain that it does. A search
   for a rule that starts with `**` does not walk dependency and build folders (`node_modules`, `.venv`, `build`, …)
   unless the rule names them. The list, its folder and

@@ -13,16 +13,20 @@
   (none of your `ANTHROPIC_*`/`CLAUDE_*` variables), Claude Code's background traffic off, the dead proxy for all but
   loopback, `--strict-mcp-config` and `--setting-sources user` (so the project's hooks do not run). Also: its own config
   folder `~/.lanewise/lead/local-<platform>/`, its temporary files in `tmp/` there (no login, plugin or setting of
-  yours; a launch is refused while its own user settings hold a key the managed settings check refuses,
-  `availableModels`, plugins or marketplaces, a permission mode other than `default` or `plan`, more folders, an allow
+  yours; a launch is refused while its own user settings hold what the managed settings check refuses (one judge for
+  both: its keys, a permission mode other than `default`, `plan` or `dontAsk`, more folders), `availableModels`,
+  plugins or marketplaces, or an allow
   rule of a whole tool or MCP server (a file tool's rule for a filesystem or drive root, `Edit(//c/**)`,
-  `Edit(C:/**)`, `Edit(~/**)`, counts as one), or while the folder holds user agents, skills, commands (anything in
+  `Edit(C:/**)`, `Edit(~/**)`, counts as one; a specific allow rule stays, where managed settings may hold none), or
+  while the folder holds user agents, skills, commands (anything in
   `agents/`, `skills/`, `commands/` but empty folders: a file, a link, a junction) or installed plugins; the launch
-  empties its own temporary folder and removes those of launchers that have ended),
+  empties its own temporary folder and removes everything else in `tmp/` but the folders of launchers that still run),
   the plugin loaded with `--plugin-dir`, and a settings file and the project rules (`CLAUDE.md`, `AGENTS.md`) in
   `~/.lanewise/lead/launch/<project>/<hash>/` (one folder per content: launches on other models never rewrite each
   other's; a launch removes the project's other folders in which nothing was written for 30 days), out of the project
-  and of the shared temporary folder, written only once every check has passed. The
+  and of the shared temporary folder. A launch checks first and writes last, in one step: `orch` hands the adapter the
+  project rules as text, so a dry run, the check before a window and a refused launch leave no file at all; and
+  nothing is removed through a link (a link or junction in the place of a folder is removed itself). The
   settings deny
   `WebFetch`, `WebSearch`, the `orch-*` subagents by their scoped and bare names (they would run on the local model
   anyway), the commands that start another lane, a manual task or another lead (`orch run claude|claude-sdk|codex
@@ -50,12 +54,25 @@
   start, if it is still as the launch left it, also when the launcher gets SIGHUP (its terminal closed) or SIGTERM on
   POSIX, once the session has ended (SIGTERM ends it; after SIGHUP it gets 10 s to end by its own hangup first). While
   the session runs, the LM Studio instance's entry names its launcher, so no local run unloads it, and a local run
-  after a killed launcher does. A session that ends while another local run is in progress unloads nothing: the next
-  local run does, or Ollama's idle time.
+  after a killed launcher does.
   `~/.lanewise/.local-loaded.json` now holds one entry per instance: a local run beside a
   lead's session notes, sweeps and forgets only its own, and the release removes only the lead's (a note of the old
   format is read as one entry). Two leads on one model share its instance, and the first one's end unloads
   it: `orch guide local` says what to do.
+- **One rule for what a process loads**, for a single request, an agent run and a lead: only what it loaded itself is
+  unloaded, by that process when it is done, else by the next local run, and only if it is still as it was left; the
+  load, the unload and every change of the notes happen under the run lock. So a lead's release is an unload like a
+  run's: beside another local run in progress, or on a busy server, it unloads nothing and says so (exit 75). The LM
+  Studio instance is then unloaded by the next local run after the launcher has ended (in a window that stays open
+  after a failed session: once it is closed), the Ollama model by Ollama's own idle time.
+- **A private run's folder is guarded like the lead's.** Every `--private` run, asked for or forced by a private
+  path, keeps its run folder (prompt, answer, log) in `~/.lanewise/lead/runs/<id>/`, wherever it is started, and
+  `orch` says so. The folder is under the built-in rule below, so the guard denies the session that started the run
+  a read of `output.md`, and a cloud executor a prompt, an input or a working folder that holds it; 0.55.0 left that
+  open (the session was only told not to read it). The run's title in the usage log is `--task`, else `private run`,
+  never the prompt's first line (a run that became private by its prompt kept that line). What it costs: once such a
+  folder exists, every guarded session has that one rule, list or not (the hook launcher's quick exit for the
+  reading tools, below), and a cloud executor is refused a working folder that holds `~/.lanewise`.
 - **Inside the session** `orch run` refuses every lane but `local`, and `orch handoff new|offer|take` and `orch launch`
   of another provider refuse too (exit 75, `PRIVATE_LEAD`); every `orch run local` there gets all the checks of a
   `--private` run, with or without `--private`. These refusals keep the model's own routing on this machine; the
@@ -71,6 +88,10 @@
   `/proc/` pass with no Python, so other sessions pay little for it; such a call can reach the folder only through a
   link or alias of it made outside the guard. Every other tool goes to Python unread. This holds in Claude Code
   sessions that load this plugin; Codex, manual agents and other programs read the folder freely.
+- Agent runs (0.56.0), from its cross-check: an answer that begins with a STATUS word `orch` does not know is marked
+  PARTIAL like one with none, when the run's context was reached; a run that timed out or failed goes straight to
+  the unload, without asking Ollama for the model's context first; a run in which the context was reached and Ollama
+  loaded the model again says both.
 - **What a private session leaves outside `~/.lanewise/lead/` is numbers only**: its usage snapshot has no title and
   no subagent's task (`private session` in their place), its activity file times and classes but no description,
   command words, note or error; every `orch run local` from it, `--private` or not, keeps its run folder in
@@ -307,7 +328,8 @@
     at any depth. A file of that name left by an earlier build can be deleted.
   - *Still open, by decision:* a file that becomes private between the check and the read; on Linux and macOS a file
     name with a backslash in it; a Windows volume path (`\\?\Volume{…}\…`); and the answer of a private run
-    (`output.md` in its run folder), which the session is told not to read but is not denied.
+    (`output.md` in its run folder), which the session is told not to read but is not denied (denied since 0.59.0,
+    which keeps that folder under a built-in private path).
 
 ## 0.54.0
 

@@ -6,8 +6,8 @@
 # The servers and the machine's memory: _local_servers.py beside this file. Details: orch guide local.
 # Models: ollama:<id> | lmstudio:<id> | small | medium (the last two from the profile).
 # Also: `local --scan [--json] [--start]` (orch local scan) and `local --binaries` (orch doctor).
-# And the lead of a private session (`orch launch local`): `--launch-env` makes the server and the model ready with
-# lead_ctx and prints the session's environment and arguments as JSON; `--launch-release` unloads what it loaded.
+# And the lead of a private session (`orch launch local`): `--launch-env`, with the project rules on its stdin, readies
+# the model with lead_ctx and prints the session's environment and arguments as JSON; `--launch-release` unloads it.
 #
 # orch-limit-detect: exit-code
 # orch-stop-grace: 45
@@ -91,15 +91,23 @@ LEAD_SHELL_TOOLS = ("Bash", "PowerShell")
 TURN_TIMEOUT_RANGE = (300, 1800)
 MAX_RETRIES = 2                     # a failing request (a chat template's 500, say) is retried twice, not for minutes
 CTX_TOLERANCE = 1 / 16.0            # Ollama: a loaded context this much above what the memory check covered still passes
-# An organization's managed Claude Code settings outrank all an agent run sets: these keys can send a request off the
-# machine, or run a program that may (Claude Code's docs: "Deploy managed settings", "All settings").
+# Settings a run or a lead does not write itself join or outrank what it sets: an organization's managed Claude Code
+# settings, and a lead's own user settings (risky_keys judges both). These keys can send a request off the machine, or
+# run a program that may (Claude Code's docs: "Deploy managed settings", "All settings")…
 MANAGED_RISKY = ("env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper",
                  "customHeadersHelper", "policyHelper", "processWrapper", "hooks", "forceLoginMethod",
                  "forceLoginGatewayUrl", "inferenceIdpOidc", "modelOverrides", "managedMcpServers")
-# …and these, under `permissions`, add to what the run may do (a command allowed there can open its own connection);
-# the modes in MANAGED_MODES add nothing
-MANAGED_PERMISSIONS = ("allow", "additionalDirectories", "defaultMode")
+# …these, in a lead's own user settings, would add a model, or code of someone else's…
+LEAD_USER_RISKY = ("availableModels", "enabledPlugins", "extraKnownMarketplaces")
+# …and so would a file in these folders of its config folder (user-level additions: not Claude Code's first run)…
+LEAD_USER_FOLDERS = ("agents", "skills", "commands")
+# …and `permissions` may add nothing to what the run may do (a command allowed there can open its own connection): no
+# allow rule, no more folders, no mode but these. A lead's own user settings may keep an allow rule the operator
+# approved, but none of a whole tool (whole_tool_rule), which would let the model act unasked or outside the project
 MANAGED_MODES = ("default", "plan", "dontAsk")
+LEAD_PATH_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "NotebookRead", "Grep", "Glob",
+                   "LS")            # their rules name paths: a root is every path
+LEAD_ALLOW_WHOLE = LEAD_PATH_TOOLS + ("Bash", "PowerShell", "Monitor", "WebFetch", "WebSearch", "Agent", "Task")
 MANAGED_POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
 MANAGED_PLIST = "com.anthropic.claudecode.plist"
 UNREADABLE = object()
@@ -284,36 +292,17 @@ def unload(server, what):
 # On Windows a stop ends the adapter at once (orch's job object), so the instance a run loaded may stay. LM Studio's load
 # endpoint takes no time-to-live (LM Studio's REST docs, "Load a model"): the run notes the instance in the
 # personal folder while it holds it, and the next local run unloads it if it is still loaded as the run left it.
-# The file holds one entry per instance (key: backend and instance id), so a local run beside a lead's session notes,
-# sweeps and forgets only its own; every read-modify-write holds the notes' short lock, never across a request.
-
-NOTE_LOCK_WAIT = 10                 # seconds to wait for the notes' lock (held for a read and a write, no request)
-
+#
+# One rule for a single request, an agent run and a lead. What a process loads is its own only if it was not there
+# before, and only that is ever unloaded. It is noted before it is used (one entry per instance) and unloaded by the
+# process that holds it, which drops the note: a run, as soon as it is done (unload); a lead's launcher, named in the
+# entry as its holder, after the session (--launch-release), if it is still as the launch left it (release). Whatever
+# is still noted when its holder is gone, the next run or launch unloads the same way (sweep_left_loaded).
+# Loading, unloading and every change of the notes happen under the run lock, so no two processes write the file at
+# once, and a run's entry found there is of a run that has ended. A session runs without the lock: hence its holder.
 
 def left_file():
     return orch_home() / ".local-loaded.json"
-
-
-class NoteLock(object):
-    """The lock around the loaded-instance notes: taken with a short wait, held only for a read-modify-write."""
-
-    def __enter__(self):
-        end = time.time() + NOTE_LOCK_WAIT
-        while True:
-            lock = S.RunLock(orch_home() / ".local-loaded.lock")
-            try:
-                lock.__enter__()
-            except S.Unavailable:
-                if time.time() >= end:
-                    raise
-                time.sleep(0.05)
-                continue
-            self.lock = lock
-            return self
-
-    def __exit__(self, *exc):
-        self.lock.__exit__(*exc)
-        return False
 
 
 def note_key(backend, instance):
@@ -321,185 +310,132 @@ def note_key(backend, instance):
 
 
 def read_notes():
-    """{key: entry} of the notes file, {} when there is none, None when it is not a notes file. One that cannot be
-    read now raises OSError: it is kept, not written over. A note of the old format (one instance, no backend) is read
-    as one LM Studio entry."""
+    """{key: entry} of the notes file; {} when there is none, or it is not a notes file (the next note replaces it). One
+    that cannot be read now raises OSError: it is kept, not written over. A note of 0.54.0's format (one instance, no
+    backend) is read as one LM Studio entry."""
     try:
         doc = json.loads(left_file().read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
         return {}
-    except ValueError:
-        return None
     if isinstance(doc, dict) and isinstance(doc.get("loaded"), dict):
         return {k: v for k, v in doc["loaded"].items() if isinstance(k, str) and isinstance(v, dict)}
     if isinstance(doc, dict) and isinstance(doc.get("instance"), str):
-        return {note_key(doc.get("backend") or "lmstudio", doc["instance"]): doc}
-    return None
+        return {note_key("lmstudio", doc["instance"]): doc}
+    return {}
 
 
 def write_notes(entries):
-    """Write the notes (under the lock); none left: no file."""
+    """Write the notes; none left: no file."""
     path = left_file()
-    if not entries:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        return
-    tmp = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
-    try:
-        tmp.write_bytes(json.dumps({"loaded": entries}).encode("utf-8"))
-        os.replace(str(tmp), str(path))
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-
-
-def change_notes(change):
-    """Read the notes, apply `change` ({key: entry} → whether to write) and write them, under the lock. → whether done
-    (False: the lock or the file could not be had: said, never raised)."""
-    try:
-        with NoteLock():
-            entries = read_notes()
-            entries = {} if entries is None else entries        # not a notes file: replaced by what is written
-            if change(entries):
-                write_notes(entries)
-            return True
-    except (S.Unavailable, OSError):
-        say("could not update the loaded-instance notes in %s" % left_file().name)
-        return False
+    if entries:
+        write_atomic(path, json.dumps({"loaded": entries}).encode("utf-8"))
+    elif os.path.lexists(str(path)):
+        path.unlink()
 
 
 def remember_loaded(url, model_id, instance, ctx, holder=None):
-    """Note the LM Studio instance this process loaded. `holder` ([pid, start token]): the process that holds it now (a
-    lead session's launcher); while that one runs, no local run unloads the instance. → whether it is noted."""
+    """Note the LM Studio instance this process loaded. `holder` ([pid, start token]): the process that unloads it when
+    that is not this one (a lead's launcher); while it runs, no local run unloads the instance. → whether it is noted."""
     note = {"backend": "lmstudio", "url": url, "model": model_id, "instance": instance, "context": ctx,
-            "pid": os.getpid(), "at": round(time.time())}
+            "at": round(time.time())}
     if holder:
         note["holder"] = holder
-
-    def change(entries):
-        entries[note_key("lmstudio", instance)] = note
-        return True
-    return change_notes(change)
-
-
-def forget_loaded(backend, instance, entry=None):
-    """Drop the entry of an instance once it is unloaded: this process's own (`entry` None), or the one given, if it is
-    still as it was read (another process may have noted the same id since)."""
-    key = note_key(backend, instance)
-
-    def change(entries):
-        got = entries.get(key)
-        if got is None or (got != entry if entry is not None else got.get("pid") != os.getpid()):
-            return False
-        del entries[key]
-        return True
-    change_notes(change)
-
-
-def noted(backend, instance):
-    """The entry of an instance, or None (also when the notes cannot be read)."""
     try:
-        with NoteLock():
-            entries = read_notes()
-    except (S.Unavailable, OSError):
-        return None
-    return (entries or {}).get(note_key(backend, instance))
+        write_notes(dict(read_notes(), **{note_key("lmstudio", instance): note}))
+    except OSError:
+        say("could not note the loaded instance in %s" % left_file().name)
+        return False
+    return True
 
 
-def hold_loaded(url, model_id, instance, ctx):
-    """A lead's launch hands the instance it loaded to the session: the entry names the launcher (ORCH_LAUNCH_PID),
-    which unloads it when the session ends (--launch-release, which drops the entry once it is unloaded); if the
-    launcher is killed, the first local run after it unloads it. Without a launcher to name, no entry: a local run
-    meanwhile would unload the session's model. → False when the entry could not be written, so still names none."""
+def forget_loaded(backend, instance):
+    """Drop the note of an instance once it is unloaded, or found gone."""
     try:
-        pid = int(os.environ.get("ORCH_LAUNCH_PID") or 0)
-    except ValueError:
-        pid = 0
-    ident = S.process_identity(pid) if pid > 0 else None
+        entries = read_notes()
+        if entries.pop(note_key(backend, instance), None) is not None:
+            write_notes(entries)
+    except OSError:
+        say("could not update the loaded-instance notes in %s" % left_file().name)
+
+
+def process_runs(pid, token=None):
+    """Is a process of this id running; with `token` (its start, as S.process_identity names it), that very one? Without
+    one a reused id counts as running, which keeps what is its a while longer."""
+    ident = S.process_identity(pid) if isinstance(pid, int) and pid > 0 else None
     if ident is None:
-        forget_loaded("lmstudio", instance)
-        return True
+        return False
     try:
-        return remember_loaded(url, model_id, instance, ctx, [pid, ident.token])
+        return token is None or ident.token == token
+    finally:
+        ident.close()
+
+
+def launcher():
+    """[pid, start token] of the process that holds a lead's session and unloads its model after it: orch's own
+    (ORCH_LAUNCH_PID). None when it cannot be told."""
+    pid = os.environ.get("ORCH_LAUNCH_PID") or ""
+    ident = S.process_identity(int(pid)) if pid.isdigit() and int(pid) else None
+    if ident is None:
+        return None
+    try:
+        return [int(pid), ident.token]
     finally:
         ident.close()
 
 
 def holder_alive(holder):
     """Is the process a note names as its holder ([pid, start token]) still running?"""
-    if not (isinstance(holder, list) and len(holder) == 2 and isinstance(holder[0], int)) or holder[0] <= 0:
-        return False
-    ident = S.process_identity(holder[0])
-    if ident is None:
-        return False
+    return isinstance(holder, list) and len(holder) == 2 and process_runs(holder[0], holder[1])
+
+
+def release(mark, why):
+    """Unload what was loaded earlier ({backend, url, model, instance, context}: what a launch loaded, a note) if it is
+    still as it was left: the LM Studio instance of that id, or the Ollama model, with that context (a note without a
+    context: the id decides). Gone, loaded again by someone else, or nothing that can be told: left alone. → False when
+    the server was busy, so it may still be loaded (worth another try), else True. Another lead on the same model is
+    not seen (orch guide local)."""
+    lm = mark.get("backend") != "ollama"
+    what = mark.get("instance" if lm else "model")
+    if not all(isinstance(v, str) for v in (mark.get("url"), mark.get("model"), what)):
+        return True
     try:
-        return ident.token == holder[1]
-    finally:
-        ident.close()
-
-
-def holder_alive_pid(pid):
-    """Is a process of this id running (no start time to compare: a reused id keeps a folder a while longer)?"""
-    ident = S.process_identity(pid) if pid > 0 else None
-    if ident is None:
-        return False
-    ident.close()
-    return True
-
-
-def sweep_left_loaded():
-    """Unload each instance an earlier run noted and did not unload, if the model still has an instance of that id and
-    context. Called under the run lock, so those runs have ended; an entry whose holder (a lead session's launcher)
-    runs is left. Each entry is read under the notes' lock, unloaded without it, and dropped under it if unchanged.
-    Nothing answers there: it went with its server."""
-    try:
-        with NoteLock():
-            entries = read_notes()
-            if entries is None:                 # not a notes file: nothing in it can be unloaded
-                write_notes({})
-                return
-    except (S.Unavailable, OSError):            # it cannot be read now: kept, the next run tries again
-        say("could not read the loaded-instance notes in %s" % left_file().name)
-        return
-    for key, mark in sorted(entries.items()):
-        if holder_alive(mark.get("holder")):
-            continue
-        if not unload_noted(mark, "an earlier run loaded and could not unload"):
-            continue                            # busy: the next run tries again
-
-        def change(now, key=key, mark=mark):
-            if now.get(key) != mark:
-                return False
-            del now[key]
+        if lm:          # by its address alone: LMStudio() would ask `lms` about a server that may be gone
+            url = S.loopback_url(mark["url"], "the noted LM Studio address", S.LMSTUDIO_PORT)
+            now = {i.get("id"): S.ctx_number(S._dict(i.get("config")).get("context_length"))
+                   for m in S._dicts(S.call(url, "/api/v1/models", timeout=10).get("models"))
+                   if str(m.get("key") or "") == mark["model"] for i in S._dicts(m.get("loaded_instances"))}
+        else:
+            server = S.backend("ollama", mark["url"])
+            now = server.loaded() or {}
+        if what not in now:
             return True
-        change_notes(change)
-
-
-def unload_noted(mark, why):
-    """Unload the LM Studio instance a note names ({url, model, instance, context}) if the model still has an instance
-    of that id and context. → False when the server was busy (worth another try), else True: done, gone or unusable."""
-    try:
-        if not isinstance(mark, dict) or not all(isinstance(mark.get(k), str) for k in ("url", "model", "instance")):
+        if mark.get("context") not in (None, now[what]):
+            say("%s is loaded with a context of %s now, not the %s that %s: it is left loaded" % (
+                what, now[what] or "its own", mark["context"], why))
             return True
-        url = S.loopback_url(mark["url"], "the noted LM Studio address", S.LMSTUDIO_PORT)
-        for m in S._dicts(S.call(url, "/api/v1/models", timeout=10).get("models")):
-            if str(m.get("key") or "") != mark["model"]:
-                continue
-            for inst in S._dicts(m.get("loaded_instances")):
-                ctx = S.ctx_number(S._dict(inst.get("config")).get("context_length"))
-                if inst.get("id") == mark["instance"] and mark.get("context") in (None, ctx):
-                    say("unloading %s, which %s" % (mark["instance"], why))
-                    S.call(url, "/api/v1/models/unload", {"instance_id": mark["instance"]}, timeout=15)
-    except (S.Refused, S.Down):
+        say("unloading %s, which %s" % (what, why))
+        if lm:
+            S.call(url, "/api/v1/models/unload", {"instance_id": what}, timeout=15)
+        else:
+            server.unload(what, 15)
+    except (S.Refused, S.Down):             # it went with its server
         pass
     except (S.TimedOut, S.ServerError):
         return False
     return True
+
+
+def sweep_left_loaded():
+    """Before a run or a launch loads anything, under the run lock: release each noted instance whose holder is gone
+    (a run's own entry names none: it held the lock) and drop its note. A busy server keeps the note for the next run."""
+    try:
+        entries = read_notes()
+        left = {key: mark for key, mark in sorted(entries.items())
+                if holder_alive(mark.get("holder")) or not release(mark, "an earlier run loaded and could not unload")}
+        if left != entries:
+            write_notes(left)
+    except OSError:                         # they cannot be read or written now: kept, the next run tries again
+        say("could not read or update the loaded-instance notes in %s" % left_file().name)
 
 
 def chat_ollama(server, model, job, ctx):
@@ -627,10 +563,10 @@ def check_not_cut(result, max_output):
 
 
 def private_checks(private):
-    """Whether this run gets every check of a private run: a --private run, a lead, and any run started from a private
-    session (orch launch local), whose content is as private whether or not --private was given."""
-    return bool(private or launching or os.environ.get("ORCH_PRIVATE_CHECKS") == "1" or
-                (os.environ.get("ORCH_LEAD") and os.environ.get("ORCH_LEAD_PRIVATE") == "1"))
+    """Whether this run gets every check of a private run and keeps what Claude Code writes in its run folder: a
+    --private run, a lead, and any run from a private session, whose content is as private with or without --private.
+    orch decides that (ORCH_PRIVATE_CHECKS) and keeps the folder of such a run in ~/.lanewise/lead/runs."""
+    return bool(private or os.environ.get("ORCH_PRIVATE_CHECKS") == "1")
 
 
 def checked_model(server, model_id, private):
@@ -734,7 +670,7 @@ def agent_tools():
     return [t for t in tools if t.lower() in [w.lower() for w in wanted]]
 
 
-# ───────── managed Claude Code settings ─────────
+# ───────── settings a run does not write: managed ones, a lead's own ─────────
 
 def read_document(path):
     """A JSON settings file → its value; None when there is none; UNREADABLE when it is there but cannot be read."""
@@ -746,22 +682,53 @@ def read_document(path):
         return UNREADABLE
 
 
-def risky_keys(doc):
-    """The keys of a managed settings document that can send a request off the machine. Variables of `env` that only
+def whole_tool_rule(rule):
+    """Does an allow rule cover a whole tool: a bare name or a pattern of wildcards only (`Bash`, `Bash(*)`,
+    `Edit(//**)`, `WebFetch(domain:*)`), a path tool's rule of a filesystem or drive root and wildcards (`Edit(~/**)`,
+    `Edit(//c/**)`, `Edit(C:/**)`, `Edit(C:\\**)`), or a whole MCP server (`mcp__server`, `mcp__server__*`,
+    `mcp__*`)?"""
+    rule = rule.strip()
+    if rule.startswith("mcp__"):
+        name = rule[len("mcp__"):]
+        return "__" not in name or name.endswith("*")
+    m = re.match(r"^([A-Za-z]+)(?:\((.*)\))?$", rule, re.S)
+    if not m or m.group(1) not in LEAD_ALLOW_WHOLE:
+        return False
+    inner = (m.group(2) or "").strip()
+    if inner.lower().startswith("domain:"):
+        inner = inner[len("domain:"):]
+    if m.group(1) in LEAD_PATH_TOOLS:   # a filesystem or drive root (//c/, C:/, C:\) followed by wildcards only
+        inner = re.sub(r"^(?://[A-Za-z](?=[/\\]|$)|[A-Za-z]:(?=[/\\]))", "", inner)
+    return re.fullmatch(r"[*/\\~.:\s]*", inner) is not None
+
+
+def risky_keys(doc, own=False):
+    """The keys of a settings document that can send a request off the machine or add to what the run may do, as `key`
+    or `key: value`; ["unreadable"] for one that is no settings document. Managed settings, or with `own` a lead's own
+    user settings, which the operator may have written: there a list of models, plugins and marketplaces count too, but
+    of the allow rules only one of a whole tool (a specific rule that was approved stays). Variables of `env` that only
     switch Claude Code's own traffic off are no risk."""
     if doc is UNREADABLE or not isinstance(doc, dict):
         return ["unreadable"]
     found = []
-    for key in MANAGED_RISKY:
+    for key in MANAGED_RISKY + (LEAD_USER_RISKY if own else ()):
         value = doc.get(key)
         if key == "env" and isinstance(value, dict):
             value = {k: v for k, v in value.items() if not (k in QUIET_VARS and str(v).strip().lower() in ("1", "true"))}
         if value is not None and value not in ({}, [], ""):
             found.append(key)
     rules = doc.get("permissions")
-    for key in MANAGED_PERMISSIONS if isinstance(rules, dict) else ():
-        if rules.get(key) and not (key == "defaultMode" and rules[key] in MANAGED_MODES):
-            found.append("permissions." + key)
+    if not isinstance(rules, dict):
+        return found + (["permissions"] if rules else [])
+    if rules.get("defaultMode") and rules["defaultMode"] not in MANAGED_MODES:
+        found.append("permissions.defaultMode")
+    if rules.get("additionalDirectories"):
+        found.append("permissions.additionalDirectories")
+    allow = rules.get("allow")
+    if own and isinstance(allow, list):
+        found += ["permissions.allow: %s" % r for r in allow if not isinstance(r, str) or whole_tool_rule(r)]
+    elif allow:
+        found.append("permissions.allow")
     return found
 
 
@@ -1118,13 +1085,13 @@ def agent_usage(run_dir, spec, result, load_time):
 
 
 def mark_partial(text):
-    """A report that says DONE, or no STATUS at all, made PARTIAL: orch takes the first line that has one, and of a
-    private run only what the answer begins with."""
+    """A report that says DONE, or no STATUS that orch knows, made PARTIAL: orch takes the first line that has one, and
+    of a private run only what the answer begins with."""
     first = re.search(r"^[ \t]*STATUS:[ \t]*(DONE|PARTIAL|BLOCKED)\b", text, re.M)
     word = first.group(1) if first and first.group(1) != "DONE" else "PARTIAL"
     if first:
         text = text[:first.start(1)] + word + text[first.end(1):]
-    return text if re.match(r"\s*STATUS:", text) else "STATUS: %s\n%s" % (word, text)
+    return text if re.match(r"\s*STATUS:[ \t]*%s\b" % word, text) else "STATUS: %s\n%s" % (word, text)
 
 
 def context_now(server, model):
@@ -1165,8 +1132,8 @@ def run_agent(run_dir, private, name, model_id):
     spec = "%s:%s" % (name, model_id)
     left = time_left(10.0)
     # a private run's Claude Code, and any started from a private session, writes what it keeps (its transcript, a long
-    # tool result) and its temporary files inside the run folder, and only there (orch keeps a private session's run
-    # folders in ~/.lanewise/lead/runs)
+    # tool result) and its temporary files inside the run folder, and only there (orch keeps such a run's folder in
+    # ~/.lanewise/lead/runs)
     kept = private_checks(private)
     config_dir = run_dir / "claude-config" if kept else orch_home() / "workers" / ("local-" + sys.platform)
     tmp_dir = run_dir / "tmp" if kept else None
@@ -1201,10 +1168,13 @@ def run_agent(run_dir, private, name, model_id):
                 cmd = H.command(claude, request_model, run_dir, isolation, "", say, tools=",".join(tools))
                 env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir, tmp_dir)
                 result, rc, used, timed_out = run_claude(run_dir, private, cmd, env, request_model, left, on_usage)
+                succeeded = not timed_out and result is not None and not result.get("is_error") and \
+                    result.get("subtype") == "success"
                 server_up = server.up()
                 # a model that someone else loaded with a context of its own gets the server's default when Ollama
-                # loads it again (it went idle, or a request asked for other options)
-                ctx_after = context_now(server, model) if name == "ollama" else None
+                # loads it again (it went idle, or a request asked for other options); asked only of a run with an
+                # answer to judge: one whose time is up goes straight to the unload
+                ctx_after = context_now(server, model) if name == "ollama" and succeeded else None
             finally:
                 if kept:
                     for folder in (config_dir, tmp_dir):
@@ -1222,17 +1192,18 @@ def run_agent(run_dir, private, name, model_id):
     if result is None:
         raise S.Failed("Claude Code exited without a result (exit code %s): see the run's %s" % (
             rc, "stderr.txt" if private else "log"))
-    if result.get("is_error") or result.get("subtype") != "success":
+    if not succeeded:
         agent_error(server_up, server.url, result, private)
-    cut = None
+    cuts = []
     if seen["input"] and seen["input"] + max_output >= loaded_ctx:
-        cut = ("a request reached the model's context: %d input tokens + %d for the answer, in a context of %d, so the "
-               "server may have cut the conversation and the result may miss a part of it: split the task or raise "
-               "agent_ctx" % (seen["input"], max_output, loaded_ctx))
+        cuts.append("a request reached the model's context: %d input tokens + %d for the answer, in a context of %d, so "
+                    "the server may have cut the conversation and the result may miss a part of it: split the task or "
+                    "raise agent_ctx" % (seen["input"], max_output, loaded_ctx))
     if ctx_after and ctx_after < ctx:
-        cut = ("the Ollama server loaded the model again during the run, with a context of %d, below agent_ctx=%d, so it "
-               "may have cut the conversation and the result may miss a part of it: set OLLAMA_CONTEXT_LENGTH for that "
-               "server, or quit it so that orch starts its own" % (ctx_after, ctx))
+        cuts.append("the Ollama server loaded the model again during the run, with a context of %d, below agent_ctx=%d, "
+                    "so it may have cut the conversation and the result may miss a part of it: set "
+                    "OLLAMA_CONTEXT_LENGTH for that server, or quit it so that orch starts its own" % (ctx_after, ctx))
+    cut = "; and ".join(cuts)
     written = tool_call_as_text(str(result.get("result") or ""), used)
     if cut:
         result["result"] = mark_partial(str(result.get("result") or ""))
@@ -1256,6 +1227,9 @@ def run_agent(run_dir, private, name, model_id):
 # settings check, LM Link and cloud refusals, environment, dead proxy and --strict-mcp-config), with lead_ctx for its
 # context. It loads the operator's plugin (--plugin-dir) and nothing else of theirs: its own config folder, user
 # settings only, and a settings file of its own (no web tools, no orch-* subagents, orch's status line).
+#
+# A launch checks first and writes last, in one place (lead_write): a dry run, the check before a window and a refused
+# launch write nothing. The project rules come from orch on stdin, so no file of them exists before that either.
 
 class NotForLead(Exception):
     """The model or the profile cannot carry a lead: exit 75, said in the adapter's own words."""
@@ -1273,20 +1247,16 @@ def plugin_name():
     return name if isinstance(name, str) and name else "lanewise"
 
 
-def file_chars(path):
-    try:
-        return len(Path(path).read_text(encoding="utf-8")) if path else 0
-    except OSError:
-        return 0
-
-
-def lead_need(max_output):
+def lead_need(max_output, rules):
     """(tokens of context a lead needs, what they are as text): Claude Code's full prompt and tools, the plugin's skill
-    and lists, the project rules, one answer, and room for the conversation itself."""
-    skill = int(math.ceil(file_chars(plugin_root() / "skills" / "orchestrate" / "SKILL.md") / CHARS_PER_TOKEN))
-    rules = int(math.ceil(file_chars(os.environ.get("ORCH_CONTEXT_FILE")) / CHARS_PER_TOKEN))
+    and lists, the project rules (`rules`: their text), one answer, and room for the conversation itself."""
+    try:
+        skill = len((plugin_root() / "skills" / "orchestrate" / "SKILL.md").read_text(encoding="utf-8"))
+    except OSError:
+        skill = 0
     parts = [("Claude Code's prompt and tools ≈", CLAUDE_PROMPT_TOKENS["full"]),
-             ("the plugin's skill and lists ≈", skill + LEAD_PLUGIN_TOKENS), ("the project rules ≈", rules),
+             ("the plugin's skill and lists ≈", int(math.ceil(skill / CHARS_PER_TOKEN)) + LEAD_PLUGIN_TOKENS),
+             ("the project rules ≈", int(math.ceil(len(rules) / CHARS_PER_TOKEN))),
              ("an answer (max_output) ", max_output), ("room to work ", LEAD_ROOM_TOKENS)]
     return sum(n for _, n in parts), ", ".join("%s%d" % (what, n) for what, n in parts if n)
 
@@ -1300,24 +1270,12 @@ def lead_model():
 
 
 def lead_folder():
-    """Everything of the local lead in the personal folder: its Claude Code config folder (`local-<platform>`) and the
-    launches' settings and rules (`launch/<project>`); orch keeps the session's runs in `runs/`. The session's Edit
-    tool (every tool that writes a file) is denied all of it, and the private-path guard keeps it from every other
-    session."""
+    """Everything that is kept as privately as a private session, in the personal folder: the lead's own Claude Code
+    config folder (`local-<platform>`: its conversations and trust answers; no login, plugin or setting of the
+    operator's), the launches' settings and rules (`launch/<project>/<hash>`), and the run folders orch keeps there
+    (`runs/`). The session's Edit tool (every tool that writes a file) is denied all of it, and the private-path guard
+    keeps it from every other session."""
     return orch_home() / "lead"
-
-
-def lead_config_dir(create):
-    """The session's own Claude Code folder: its conversations, its trust answers; no login, plugin or setting of the
-    operator's. A new one is marked as set up, so the session does not start with the first-run questions. `create`:
-    False for a check that writes nothing."""
-    folder = lead_folder() / ("local-" + sys.platform)
-    if create:
-        folder.mkdir(parents=True, exist_ok=True)
-        state = folder / ".claude.json"
-        if not state.exists():
-            write_atomic(state, json.dumps({"hasCompletedOnboarding": True}).encode("utf-8"))
-    return folder
 
 
 def write_atomic(path, data):
@@ -1414,152 +1372,16 @@ def lead_settings(pinned=None, model=None):
     return (json.dumps(data, indent=2) + "\n").encode("utf-8")
 
 
-def lead_files(settings, write):
-    """(--settings path, --append-system-prompt-file path or None): the settings bytes and the project rules (CLAUDE.md
-    and AGENTS.md, which user settings do not load; orch assembles them as ORCH_CONTEXT_FILE) in a folder of the
-    project's launches (ORCH_LEAD_DIR) named by a hash of both. Launches on other models, contexts or profiles get
-    folders of their own, so one never rewrites the files another session runs on; launches that would write the same
-    files share one. `write`: False for a check that writes nothing (the paths are still given)."""
-    import hashlib
-    source = os.environ.get("ORCH_CONTEXT_FILE")
-    rules = Path(source).read_bytes() if source and Path(source).is_file() else None
-    digest = hashlib.sha256(settings + b"\0" + (rules if rules is not None else b"-")).hexdigest()[:16]
-    folder = Path(os.environ.get("ORCH_LEAD_DIR") or lead_folder() / "launch" / "default") / digest
-    if write:
-        write_atomic(folder / "settings.json", settings)
-        if rules is not None:
-            write_atomic(folder / "rules.md", rules)
-        prune_launches(folder)
-    return folder / "settings.json", (folder / "rules.md" if rules is not None else None)
-
-
 LAUNCH_KEEP_DAYS = 30               # a launch folder no launch has written for this long is removed
-RULES_KEEP_HOURS = 24               # a launcher's rules file (.rules-<pid>.md) whose launcher is gone, after this long
 
 
-def prune_launches(in_use):
-    """Best effort, never failing the launch: remove the project's other launch folders (`in_use` is this launch's) in
-    which nothing was written for LAUNCH_KEEP_DAYS, and the rules files of launchers that ended more than
-    RULES_KEEP_HOURS ago."""
-    project = in_use.parent
-    now = time.time()
-    try:
-        if linked(os.lstat(str(project))):      # what is behind a link is not the lead's to remove
-            return
-    except OSError:
-        return
-
-    def stale(path, age):
-        for top, dirs, files in os.walk(str(path)):
-            for name in [top] + [os.path.join(top, f) for f in files]:
-                if now - os.lstat(name).st_mtime < age:
-                    return False
-        return True
-
-    try:
-        entries = list(os.scandir(str(project)))
-    except OSError:
-        return
-    for e in entries:
-        try:
-            if e.is_dir(follow_symlinks=False) and not linked(e.stat(follow_symlinks=False)):
-                if e.name != in_use.name and stale(e.path, LAUNCH_KEEP_DAYS * 86400):
-                    shutil.rmtree(e.path, ignore_errors=True)
-            else:
-                m = re.fullmatch(r"\.rules-(\d+)\.md", e.name)
-                if m and now - e.stat(follow_symlinks=False).st_mtime > RULES_KEEP_HOURS * 3600 and \
-                        not holder_alive_pid(int(m.group(1))):
-                    os.unlink(e.path)
-        except OSError:
-            pass
-
-
-def lead_tmp(config_dir, create):
-    """The session's temporary folder, in its config folder (`tmp/<the launcher's pid>`), never the shared one. The
-    folders there of launchers that have ended are emptied first, and so is the launcher's own (an earlier launcher may
-    have had its pid). A link there, or in the place of `tmp`, is removed as a link, never what it leads to. `create`:
-    False for a check that writes nothing."""
-    root = config_dir / "tmp"
-    holder = os.environ.get("ORCH_LAUNCH_PID") or str(os.getppid())
-    if create:
-        try:
-            if linked(os.lstat(str(root))):
-                os.unlink(str(root))
-        except FileNotFoundError:
-            pass
-        except OSError as ex:
-            raise S.Unavailable("%s is a link, or cannot be looked at (%s): remove it, then launch again" % (root, ex))
-        try:
-            entries = list(os.scandir(str(root)))
-        except OSError:
-            entries = []
-        for e in entries:
-            if e.name == holder or not (e.name.isdigit() and holder_alive_pid(int(e.name))):
-                if e.is_dir(follow_symlinks=False) and not linked(e.stat(follow_symlinks=False)):
-                    shutil.rmtree(e.path, ignore_errors=True)
-                else:
-                    try:
-                        os.unlink(e.path)
-                    except OSError:
-                        pass
-        (root / holder).mkdir(parents=True, exist_ok=True)
-    return root / holder
-
-
-# what a lead's own user settings (its config folder's settings.json, which --setting-sources user loads) may not hold:
-# the managed settings' risky keys, a list of models that would add to the one the launch allows (a `model` there,
-# which /model saves, is held to that list), plugins and marketplaces, and the permissions that would let the model act
-# unasked or outside the project: a mode other than asking, more folders, an allow rule of a whole tool
-LEAD_USER_RISKY = ("availableModels", "enabledPlugins", "extraKnownMarketplaces")
-LEAD_PATH_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "NotebookRead", "Grep", "Glob",
-                   "LS")            # their rules name paths: a root is every path
-LEAD_ALLOW_WHOLE = LEAD_PATH_TOOLS + ("Bash", "PowerShell", "Monitor", "WebFetch", "WebSearch", "Agent", "Task")
-# the folders of user-level additions in a config folder: a file there is the operator's, not Claude Code's first run
-LEAD_USER_FOLDERS = ("agents", "skills", "commands")
-
-
-def whole_tool_rule(rule):
-    """Does an allow rule cover a whole tool: a bare name or a pattern of wildcards only (`Bash`, `Bash(*)`,
-    `Edit(//**)`, `WebFetch(domain:*)`), a path tool's rule of a filesystem or drive root and wildcards (`Edit(~/**)`,
-    `Edit(//c/**)`, `Edit(C:/**)`, `Edit(C:\\**)`), or a whole MCP server (`mcp__server`, `mcp__server__*`,
-    `mcp__*`)?"""
-    rule = rule.strip()
-    if rule.startswith("mcp__"):
-        name = rule[len("mcp__"):]
-        return "__" not in name or name.endswith("*")
-    m = re.match(r"^([A-Za-z]+)(?:\((.*)\))?$", rule, re.S)
-    if not m or m.group(1) not in LEAD_ALLOW_WHOLE:
-        return False
-    inner = (m.group(2) or "").strip()
-    if inner.lower().startswith("domain:"):
-        inner = inner[len("domain:"):]
-    if m.group(1) in LEAD_PATH_TOOLS:   # a filesystem or drive root (//c/, C:/, C:\) followed by wildcards only
-        inner = re.sub(r"^(?://[A-Za-z](?=[/\\]|$)|[A-Za-z]:(?=[/\\]))", "", inner)
-    return re.fullmatch(r"[*/\\~.:\s]*", inner) is not None
-
-
-def lead_settings_risks(doc):
-    """The keys of a lead's user settings document it may not hold (see LEAD_USER_RISKY), as `key` or `key: value`."""
-    keys = risky_keys(doc)
-    if not isinstance(doc, dict):
-        return keys
-    keys = [k for k in keys if not k.startswith("permissions.")]    # judged below: a specific allow rule stays
-    keys += [k for k in LEAD_USER_RISKY if doc.get(k) not in (None, [], {}, "")]
-    perms = doc.get("permissions")
-    if perms is not None and not isinstance(perms, dict):
-        return keys + ["permissions"]
-    perms = perms or {}
-    mode = perms.get("defaultMode")
-    if mode is not None and mode not in ("default", "plan"):
-        keys.append("permissions.defaultMode")
-    if perms.get("additionalDirectories") not in (None, [], ""):
-        keys.append("permissions.additionalDirectories")
-    allow = perms.get("allow")
-    if allow is not None and not isinstance(allow, list):
-        keys.append("permissions.allow")
-    else:
-        keys += ["permissions.allow: %s" % r for r in allow or [] if not isinstance(r, str) or whole_tool_rule(r)]
-    return keys
+def launch_folder(settings, rules):
+    """Where a launch's settings file and project rules go: a folder of the project's launches (ORCH_LEAD_DIR) named by
+    a hash of both. Launches on other models, contexts or profiles get folders of their own, so one never rewrites the
+    files another session runs on; launches that would write the same files share one."""
+    import hashlib
+    digest = hashlib.sha256(settings + b"\0" + (rules or b"-")).hexdigest()[:16]
+    return Path(os.environ.get("ORCH_LEAD_DIR") or lead_folder() / "launch" / "default") / digest
 
 
 def linked(st):
@@ -1567,6 +1389,83 @@ def linked(st):
     is_symlink() before Python 3.12)?"""
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) &
                                             getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def real_dir(path):
+    """Is this a folder of its own: there, and not a link of any kind?"""
+    try:
+        st = os.lstat(str(path))
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not linked(st)
+
+
+def remove(path):
+    """Remove what is at this path, never what a link there leads to: a folder of its own with all in it, anything
+    else (a file, a link, a junction) by its own name. Best effort."""
+    if real_dir(path):
+        shutil.rmtree(str(path), ignore_errors=True)
+        return
+    try:
+        os.unlink(str(path))
+    except OSError:
+        pass
+
+
+def names_in(folder):
+    """The names in a folder of its own; none for a link, or what cannot be listed."""
+    try:
+        return sorted(os.listdir(str(folder))) if real_dir(folder) else []
+    except OSError:
+        return []
+
+
+def prune_launches(in_use):
+    """Best effort, never failing the launch: remove the project's other launch folders (`in_use` is this launch's) in
+    which nothing was written for LAUNCH_KEEP_DAYS. What is behind a link is not the lead's to remove."""
+    project, old = in_use.parent, time.time() - LAUNCH_KEEP_DAYS * 86400
+
+    def written(path):                      # the newest change of the folder, a folder in it or a file in it
+        try:
+            return max([os.lstat(name).st_mtime for top, _, files in os.walk(str(path))
+                        for name in [top] + [os.path.join(top, f) for f in files]] or [old])
+        except OSError:
+            return old
+
+    for name in names_in(project):
+        if name != in_use.name and real_dir(project / name) and written(project / name) < old:
+            shutil.rmtree(str(project / name), ignore_errors=True)
+
+
+def lead_write(config_dir, tmp_dir, folder, settings, rules):
+    """All a launch writes, once every check has passed and the model is ready: the session's config folder, marked as
+    set up so that it does not start with the first-run questions; its temporary folder (`tmp/<the launcher's pid>`
+    there, never the shared one), emptied, since an earlier launcher may have had the pid, with those of launchers that
+    have ended removed; the settings file and the project rules in `folder`, each through a rename (two launches in one
+    project may write the same files). Nothing is removed through a link, and a temporary folder that is not the
+    lead's own refuses the launch."""
+    state = config_dir / ".claude.json"
+    if not state.exists():
+        write_atomic(state, json.dumps({"hasCompletedOnboarding": True}).encode("utf-8"))
+    tmp = tmp_dir.parent
+    if not real_dir(tmp):
+        remove(tmp)                         # a link, or a file, in its place
+    for name in names_in(tmp):
+        if name == tmp_dir.name or not (name.isdigit() and process_runs(int(name))):
+            remove(tmp / name)
+    try:
+        if not os.path.lexists(str(tmp)):
+            os.mkdir(str(tmp))
+        if real_dir(tmp) and not os.path.lexists(str(tmp_dir)):     # nothing is made through a link that is left
+            os.mkdir(str(tmp_dir))
+    except OSError:
+        pass
+    if not (real_dir(tmp) and real_dir(tmp_dir)):
+        raise S.Unavailable("%s is a link, or cannot be made: remove it, then launch again" % tmp_dir)
+    write_atomic(folder / "settings.json", settings)
+    if rules:
+        write_atomic(folder / "rules.md", rules)
+    prune_launches(folder)
 
 
 def folder_files(folder):
@@ -1602,15 +1501,14 @@ def installed_plugins(config_dir):
 
 def check_lead_user_settings(config_dir):
     """The lead's config folder holds nothing that could send a request away, change the model or let the model act
-    unasked: its user settings files (an `env`, `hooks`, a helper, another model, a plugin or marketplace, a permission
-    mode other than asking, more folders, an allow rule of a whole tool), user agents, skills or commands, installed
-    plugins. Else the launch is refused (exit 75), naming the files and keys."""
+    unasked: its user settings files, which --setting-sources user loads (risky_keys: an `env`, `hooks`, a helper,
+    another model, a plugin or marketplace, a permission mode that does not ask, more folders, an allow rule of a whole
+    tool), user agents, skills or commands, installed plugins. Else the launch is refused (exit 75), naming the files
+    and keys."""
     found = []
     for name in ("settings.json", "settings.local.json"):
         doc = read_document(config_dir / name)
-        if doc is None:
-            continue
-        keys = lead_settings_risks(doc)
+        keys = [] if doc is None else risky_keys(doc, own=True)
         if keys:
             found.append("%s (%s)" % (config_dir / name, ", ".join(keys)))
     for name in LEAD_USER_FOLDERS:
@@ -1626,53 +1524,14 @@ def check_lead_user_settings(config_dir):
                             % "; ".join(found))
 
 
-def lead_ready(server, model, ctx, reserve, check_only):
-    """(model id to ask for, its context, what --launch-release unloads or None). `check_only`: every check but the
-    load (a dry run, or the check before a window opens: the window's own launch loads it)."""
-    ready = ready_ollama if server.name == "ollama" else ready_lmstudio
-    request_model, loaded_ctx, ours, _ = ready(server, model, ctx, reserve, time_left(), "lead_ctx", check_only)
-    if not ours:
-        return request_model, loaded_ctx, None
-    return request_model, loaded_ctx, {"backend": server.name, "url": server.url, "model": model["id"],
-                                       "instance": request_model, "context": loaded_ctx}
-
-
-def release_loaded(mark, why):
-    """Unload what a launch loaded ({backend, url, model, instance, context}) if it is still as the launch left it: the
-    same LM Studio instance with the same context, or the Ollama model loaded with the same context. → False when the
-    server was busy, else True. Another lead on the same model is not seen (orch guide local)."""
-    if mark.get("backend") == "lmstudio":
-        instance = mark.get("instance")
-        entry = noted("lmstudio", instance) if isinstance(instance, str) else None     # read under the notes' lock
-        done = unload_noted(mark, why)                  # without it: a request to the server
-        if done and entry is not None:
-            forget_loaded("lmstudio", instance, entry)  # under it again, if no one changed the entry meanwhile
-        return done
-    server = S.backend("ollama", mark["url"])
-    try:
-        now = server.loaded()
-    except (S.Refused, S.Down):
-        return True                         # it went with its server
-    except (S.TimedOut, S.ServerError):
-        return False
-    got = None if now is None else now.get(mark["model"])
-    if got is None:
-        say("%s is %s: nothing is unloaded" % (mark["model"], "no longer loaded" if now is not None else
-                                                "not reported as loaded or not (Ollama's /api/ps)"))
-        return True
-    if got != mark.get("context"):
-        say("%s is loaded with a context of %d now, not as %s: it is left loaded" % (mark["model"], got, why))
-        return True
-    say("unloading %s, which %s" % (mark["model"], why))
-    unload(server, mark["model"])
-    return True
-
-
 def launch_env():
     """`orch launch local`: make the server and the model ready, then print the session's environment changes and
-    Claude Code arguments as JSON. The server must be up already: it would have to outlive this command. Nothing is
-    written before every check has passed, and nothing at all by a check (a dry run, the check before a window)."""
+    Claude Code arguments as JSON. The server must be up already: it would have to outlive this command. Every check
+    comes before the load, and the one step that writes (lead_write) after it; a check alone (ORCH_LAUNCH_CHECK_ONLY: a
+    dry run, the check before a window) neither loads nor writes."""
     check_only = os.environ.get("ORCH_LAUNCH_CHECK_ONLY") == "1"
+    # the project rules (CLAUDE.md and AGENTS.md, which user settings do not load), as orch assembled them
+    rules = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
     name, model_id = lead_model()
     spec = "%s:%s" % (name, model_id)
     ctx, max_output = setting("lead_ctx"), setting("max_output")
@@ -1681,7 +1540,7 @@ def launch_env():
     if not low <= turn_timeout <= high:
         raise S.NotConfigured("the profile's agent_turn_timeout=%d is outside %d–%d seconds, the range Claude Code takes "
                               "for a stream's idle time" % (turn_timeout, low, high))
-    need, parts = lead_need(max_output)
+    need, parts = lead_need(max_output, rules.decode("utf-8", "replace"))
     if need > ctx:
         raise NotForLead("a lead needs ≈%d tokens of context (%s), over the profile's lead_ctx=%d: raise it if the model "
                          "and the memory allow (orch profile set local <name> --opt lead_ctx=%d)"
@@ -1689,7 +1548,9 @@ def launch_env():
     if not H.find_claude():
         raise S.Failed("claude CLI not found: the lead is an interactive Claude Code (or set ORCH_CLAUDE_BIN)")
     check_managed(True)
-    check_lead_user_settings(lead_config_dir(False))
+    config_dir = lead_folder() / ("local-" + sys.platform)
+    tmp_dir = config_dir / "tmp" / (os.environ.get("ORCH_LAUNCH_PID") or str(os.getppid()))
+    check_lead_user_settings(config_dir)
     with run_lock():                    # not while a local run loads or unloads
         sweep_left_loaded()
         server = S.backend(name, server_url(name))
@@ -1712,35 +1573,39 @@ def launch_env():
                     "model but %s (availableModels), yet Claude Code also allows an id that extends it (%s-cloud): "
                     "remove the cloud models you do not need (ollama rm), or sign Ollama out (ollama signout)"
                     % (", ".join(clouds), model["id"], model["id"]))
-        request_model, loaded_ctx, release = lead_ready(server, model, ctx, reserve, check_only)
-        try:                            # what the launch loaded is released, or stays noted, if anything below fails
+        ready = ready_ollama if name == "ollama" else ready_lmstudio
+        request_model, loaded_ctx, ours, _ = ready(server, model, ctx, reserve, time_left(), "lead_ctx", check_only)
+        try:                            # what the launch loaded is unloaded again if anything below fails
             say("lead: %s with a context of %d%s" % (spec, loaded_ctx, " (checked, not loaded)" if check_only else ""))
-            config_dir = lead_config_dir(not check_only)
-            env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir,
-                            lead_tmp(config_dir, not check_only))
+            env = agent_env(server.url, request_model, ctx, max_output, turn_timeout, config_dir, tmp_dir)
             env.update({"ORCH_TELEGRAM": "off", "ORCH_BALANCE": "off"})        # the plugin's own requests
             for var in [k for k in env if k not in KEY_KEEP and (KEY_PART.search(k) or KEY_VARS.fullmatch(k) or
                                                                  URL_PASSWORD.search(env[k]))]:
                 del env[var]            # no credential of any cloud: the session's tools could read it
-            settings, rules = lead_files(lead_settings(lead_pinned(env, spec), request_model), not check_only)
+            settings = lead_settings(lead_pinned(env, spec), request_model)
+            folder = launch_folder(settings, rules)
             args = ["--model", request_model, "--strict-mcp-config", "--setting-sources", "user",
-                    "--plugin-dir", str(plugin_root()), "--settings", str(settings)]
+                    "--plugin-dir", str(plugin_root()), "--settings", str(folder / "settings.json")]
             if rules:
-                args += ["--append-system-prompt-file", str(rules)]
+                args += ["--append-system-prompt-file", str(folder / "rules.md")]
             out = {"set": {k: v for k, v in env.items() if os.environ.get(k) != v},
                    "unset": sorted(k for k in os.environ if k not in env),
                    "args": args, "model": spec, "fast_model": spec, "endpoint": server.url, "context": loaded_ctx,
                    "private": True}
-            if release:
-                out["release"] = release
-                if name == "lmstudio":  # the session holds it now: --launch-release unloads it, not the next local run
-                    if not hold_loaded(server.url, model["id"], request_model, loaded_ctx):
-                        raise S.Unavailable("%s could not be noted as this session's, so the next local run would "
-                                            "unload it: launch again" % request_model)
+            if ours:                    # what orch hands back to --launch-release after the session
+                out["release"] = {"backend": name, "url": server.url, "model": model["id"],
+                                  "instance": request_model, "context": loaded_ctx}
+                # the session holds the instance now: its entry names the launcher, else the next local run unloads it
+                holder = launcher() if name == "lmstudio" else None
+                if name == "lmstudio" and not (holder and remember_loaded(server.url, model["id"], request_model,
+                                                                         loaded_ctx, holder)):
+                    raise S.Unavailable("%s could not be noted as this session's, so the next local run would "
+                                        "unload it: launch again" % request_model)
+            if not check_only:
+                lead_write(config_dir, tmp_dir, folder, settings, rules)
         except BaseException:
-            if release:
-                with Shielded():
-                    release_loaded(release, "this launch loaded and could not start its session with")
+            if ours:
+                unload(server, request_model)
             raise
     print(json.dumps(out))
     return 0
@@ -1748,7 +1613,9 @@ def launch_env():
 
 def launch_release():
     """After the session, or when orch could not start it: unload the model its launch loaded (ORCH_LAUNCH_RELEASE), if
-    it is still as the launch left it."""
+    it is still as the launch left it. Under the run lock, as every unload: beside a local run in progress, which may
+    be using the model, nothing is unloaded. What stays loaded then, or on a busy server, is for the next local run (the
+    LM Studio instance's entry names a launcher that ends now) or for Ollama's own idle time."""
     try:
         mark = json.loads(os.environ.get("ORCH_LAUNCH_RELEASE") or "")
     except ValueError:
@@ -1756,24 +1623,18 @@ def launch_release():
     if not isinstance(mark, dict) or not isinstance(mark.get("url"), str) or not isinstance(mark.get("model"), str):
         say("nothing to unload: ORCH_LAUNCH_RELEASE is not a note of a launch")
         return 1
-    lock, busy = run_lock(), "the server is busy"
-    try:                                # a local run in progress may be using the same model
-        lock.__enter__()
-    except (S.Unavailable, OSError):
-        lock, busy = None, "another local run is in progress"
+    lm = mark.get("backend") == "lmstudio"
+    busy = "the server is busy"
     try:
-        if lock is not None and release_loaded(mark, "this session's launch loaded"):
-            return 0
-    finally:
-        if lock is not None:
-            lock.__exit__()
-    if mark.get("backend") != "lmstudio":
-        say("%s: %s is left to Ollama's own idle time" % (busy, mark["model"]))
-    if mark.get("backend") == "lmstudio" and isinstance(mark.get("instance"), str):
-        # the entry the launch left names the launcher, which ends now: the next local run unloads it; none: one is made
-        say("%s: the next local run unloads %s" % (busy, mark["instance"]))
-        if noted("lmstudio", mark["instance"]) is None:
-            remember_loaded(mark["url"], mark["model"], mark["instance"], mark.get("context"))
+        with run_lock():
+            if release(mark, "this session's launch loaded"):
+                if lm:
+                    forget_loaded("lmstudio", mark.get("instance"))
+                return 0
+    except (S.Unavailable, OSError):
+        busy = "another local run is in progress"
+    say("%s: %s" % (busy, "the next local run after this launch has ended unloads %s" % mark.get("instance") if lm
+                    else "%s is left to Ollama's own idle time" % mark["model"]))
     return 75
 
 

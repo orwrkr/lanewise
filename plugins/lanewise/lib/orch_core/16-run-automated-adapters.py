@@ -766,8 +766,8 @@ def live_run_dirs():
 
 def sweep_orphan_runs():
     """Log the runs killed together with their `orch run` (see above): the current project's, those of every project
-    with a run in the ledger in the last 14 days, those runs_live.json lists, and the private sessions' runs in
-    ~/.lanewise/lead/runs (a neutral task in their meta.json). → [(run id, cost USD)] of the runs
+    with a run in the ledger in the last 14 days, those runs_live.json lists, and the private runs and private
+    sessions' runs in ~/.lanewise/lead/runs. → [(run id, cost USD)] of the runs
     logged now. Never raises (a hook must not crash), takes the lock only for a run it is about to log, and is not
     called from the status line."""
     logged = []
@@ -777,7 +777,7 @@ def sweep_orphan_runs():
         t_now = time.time()
         here = project_dir()
         dirs = [here / state_dir_name(here), project_root(here) / state_dir_name(project_root(here))]
-        dirs.append(ORCH_HOME / "lead")         # the runs of private sessions (orch launch local): lead/runs/<id>
+        dirs.append(lead_home())                # private runs, and those of private sessions: lead/runs/<id>
         dirs += live_run_dirs()
         for p in orphan_ledger_projects():
             try:
@@ -960,17 +960,19 @@ def cmd_run(a):
         elif problem:
             print("orch: %s" % problem, file=sys.stderr)
             return 2
-    if a.private and not a.prompt and not a.task:       # a private run's prompt file: its first line is no title
+    if a.private and not a.task:        # a private run's title is never taken from its prompt, or its prompt file
         a.task = "private run"
 
     handoff = a.handoff.upper() if a.handoff else None
     if handoff:
         load_meta(handoff)                 # a reclaimed pooled task this run executes: must exist
     run_id = "%s-%s-%s" % (provider[:3], now().strftime("%m%d-%H%M%S"), rand_suffix())
-    # a run from a private session (orch launch local) is kept as privately as the session, --private or not: its
-    # folder in the local lead's folder (which the guard keeps from every other session), a neutral task in the ledger
-    kept_private = private_lead()
-    run_dir = (ORCH_HOME / "lead" / "runs" if kept_private else state_dir(create=True) / "runs") / run_id
+    # a private run, and any run from a private session (orch launch local), is kept as privately as such a session:
+    # its folder, with the answer, in the local lead's folder, which the guard keeps from every other session; and it
+    # gets every check of a private run (LM Link off, the server `lms` manages, the managed settings refusal). Only
+    # --private keeps the answer from the session that started it; only a private session's task is left out of the log
+    guarded = a.private or private_lead()
+    run_dir = (lead_home() / "runs" if guarded else state_dir(create=True) / "runs") / run_id
     run_dir.mkdir(parents=True)
     prompt_file = run_dir / "prompt.md"
     if a.private and a.prompt_file:     # the adapter reads the file itself: no copy of it in the project folder
@@ -979,7 +981,7 @@ def cmd_run(a):
         prompt_file.write_text(prompt, encoding="utf-8")
     out_file = run_dir / "output.md"
     log_file = run_dir / "log.txt"
-    task = PRIVATE_SESSION_LABEL if kept_private else task_title(prompt, a.task)
+    task = PRIVATE_SESSION_LABEL if private_lead() else task_title(prompt, a.task)
     meta = {"id": run_id, "provider": provider, "profile": prof.name if prof.explicit else None,
             "profile_source": prof.source, "model": model, "effort": effort, "mode": a.mode, "task": task,
             "session": session_id(), "cwd": str(cwd), "started": iso(now()), "adapter": str(adapter),
@@ -1034,10 +1036,8 @@ def cmd_run(a):
     timeout = parse_duration(a.timeout) if a.timeout else None
     extra["ORCH_TIMEOUT"] = str(timeout or "")
     if takes_inputs:
-        # a run from a private session (orch launch local) gets every check of a private one (LM Link off, the server
-        # `lms` manages, the managed settings refusal), --private or not; only --private keeps the answer from it
         extra.update({"ORCH_INPUTS": json.dumps(inputs), "ORCH_PRIVATE": "1" if a.private else "",
-                      "ORCH_PRIVATE_CHECKS": "1" if a.private or private_lead() else ""})
+                      "ORCH_PRIVATE_CHECKS": "1" if guarded else ""})
     env = worker_env(extra, secrets=secret_names, where=cwd)
     # own process group (POSIX) / kill-on-close job (Windows, started suspended until it is in the job):
     # on timeout or stop the whole tree goes, not just the adapter
@@ -1254,7 +1254,8 @@ def cmd_run(a):
         note_file = run_dir / "note.txt"
         if rc and status not in ("CAPACITY", "PROFILE_OFF") and note_file.exists():
             print(note_file.read_text(encoding="utf-8", errors="replace").strip())
-        print("Private run: the answer is not shown; do not read it into this session.")
+        print("Private run: the answer is not shown; do not read it into this session. Its folder is in orch's "
+              "personal folder (lead/runs), which the private-path guard keeps from every session but a private one.")
         print("\n-- files: %s (output)" % out_file)
     else:
         body = output if output.strip() else log_text

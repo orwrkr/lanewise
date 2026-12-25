@@ -376,7 +376,7 @@ grep -q '^→ Read$' <(tr -d '\r' < "${RD}log.txt") && grep -q '^→ Edit$' <(tr
   && grep -q '^→ (another tool)$' <(tr -d '\r' < "${RD}log.txt") && ok "private: the log names the tools only" || { bad "private log"; cat "${RD}log.txt"; }
 [[ "$(grep -rl PRIVATE-AGENT-55 "$RD" | sed 's|.*/||' | sort | tr '\n' ' ')" == "output.md stderr.txt stream.jsonl " ]] \
   && ok "private: the marker is in output.md, stream.jsonl and stderr.txt only" || { bad "private run files"; grep -rl PRIVATE-AGENT-55 "$RD"; }
-! grep -rqF PRIVATE-AGENT-55 "$ORCH_HOME" && ok "private: nothing in the personal folder: no usage log, state or config" || { bad "private content in the home"; grep -rlF PRIVATE-AGENT-55 "$ORCH_HOME"; }
+[[ -z "$(grep -rlF PRIVATE-AGENT-55 "$ORCH_HOME" | grep -vF "/lead/runs/")" ]] && ok "private: nothing in the personal folder outside the run's own: no usage log, state or config" || { bad "private content in the home"; grep -rlF PRIVATE-AGENT-55 "$ORCH_HOME"; }
 acheck 'e["CLAUDE_CONFIG_DIR"].replace("\\", "/").split("/")[-3:-2] == ["runs"] and os.path.basename(e["CLAUDE_CONFIG_DIR"]) == "claude-config"' "private: its config folder is in the run folder"
 [[ ! -e "${RD}claude-config" ]] && ok "…and removed after the run" || bad "the private config folder is left"
 acheck 'same(e["CLAUDE_CODE_TMPDIR"], os.path.join(os.path.dirname(e["CLAUDE_CONFIG_DIR"]), "tmp")) and e["TMPDIR"] == e["TMP"] == e["TEMP"] == e["CLAUDE_CODE_TMPDIR"] and r["tmp_there"]' "private: temporary files in the run folder"
@@ -385,8 +385,8 @@ out=$(FAKE_AGENT=500 FAKE_AGENT_MARK=PRIVATE-AGENT-56 $ORCH run local --model me
 contains "$out" "the server answered 500" "…says why"
 lacks "$out" "PRIVATE-AGENT-56" "…without the server's text"
 RD="$(rundir "$out")"
-! grep -qF PRIVATE-AGENT-56 "${RD}log.txt" "${RD}note.txt" && ! grep -rqF PRIVATE-AGENT-56 "$ORCH_HOME" \
-  && ok "…nor in the log, the note or the personal folder" || bad "the error text leaked"
+! grep -qF PRIVATE-AGENT-56 "${RD}log.txt" "${RD}note.txt" && [[ -z "$(grep -rlF PRIVATE-AGENT-56 "$ORCH_HOME" | grep -vF "/lead/runs/")" ]] \
+  && ok "…nor in the log, the note or the personal folder outside the run's own" || bad "the error text leaked"
 areset
 out=$(FAKE_LINK=on $ORCH run local --model medium --private --task t "x"); expect_rc 2 $? "private with LM Link on → refused"
 not_run "…claude is not started"
@@ -421,7 +421,7 @@ contains "$out" "managed-mcp.json (managedMcpServers)" "…named"
 rm -f "$T/managed/managed-mcp.json"
 printf '{"permissions": {"allow": ["Bash"], "additionalDirectories": ["/srv/other"], "defaultMode": "bypassPermissions"}}' > "$T/managed/managed-settings.json"
 out=$($ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "managed permissions that allow more than the run does → 75"
-contains "$out" "managed-settings.json (permissions.allow, permissions.additionalDirectories, permissions.defaultMode)" "…named"
+contains "$out" "managed-settings.json (permissions.defaultMode, permissions.additionalDirectories, permissions.allow)" "…named"
 printf '{"permissions": {"deny": ["Bash"], "ask": ["Read"], "allow": [], "defaultMode": "plan"}}' > "$T/managed/managed-settings.json"
 out=$($ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "…permissions that only take away do not refuse it"
 rm -f "$T/managed/managed-settings.json"
@@ -536,6 +536,7 @@ lacks "$out" "is treated as --private" "a single request opens no file, so its p
 cd "$REPO" || die "cannot return to the test repository"
 $ORCH profile use local inherit --default >/dev/null
 $ORCH profile rm local box --force >/dev/null
+rm -rf "$ORCH_HOME/lead"            # the folders of this section's private runs: a private path for later sections
 for port in "$OPORT" "$LPORT"; do lget "$port" __shutdown; done
 for p in $LSERVERS; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
 export ORCH_CLAUDE_BIN="$LA_CLAUDE"

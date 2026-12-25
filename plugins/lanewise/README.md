@@ -201,7 +201,8 @@ The forecast looks past the Claude week's next reset: when no `TIGHT` Claude wee
 (the week's own pace, carried over the following weeks), they are `SURPLUS` now and Claude work goes to them (`why  no
 TIGHT Claude expected before Dec 27`); when one is, they are kept for what it can use (its hours × the burn of a
 Claude task, else the credits' own pace) and the rest is `SURPLUS` now, or all of them are kept and the block says from
-when. The week's measurement holds until that week's reset, however old (the used share only grows within a week).
+when. The forecast and the Claude block go by one rule of `TIGHT`: a week that would run out is expected `TIGHT` from
+its 24th hour. The week's measurement holds until that week's reset, however old (the used share only grows within a week).
 Without a week forecast (no status line, a measurement of a week that has reset since, a short history, Claude on a
 key) the old rule holds: `SURPLUS` only within the period's last week. The status line shows the same state next to
 the key's spend, the Telegram status the same block as `orch status`.
@@ -218,7 +219,7 @@ WSL keep separate homes, and a Codex run on a key counts $0 until it ends.
 The credits never go below zero: a **reserve** (default $3, `--credits-reserve 5` on the profile) stays untouched. A
 run that would not fit above it, beside what the runs in progress likely still spend, is refused (exit 75
 `CREDITS_RESERVE`; `--force` does not bypass it): its likely cost is the cap `orch run --max-usd 2` gives it, else the
-average of the model's last ten runs on the key in 30 days, else twice the reserve. Runs started together check and list
+average of the model's last ten runs on the key in 30 days, else twice the reserve (at least $6). Runs started together check and list
 themselves one at a time, and a run that cannot list itself does not start. A run in progress stops (exit 75
 `SPEND_LIMIT`) when the runs on the key, from every session, bring the credits down to the reserve, or (exit 75
 `RUN_CAP`) when it reaches its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the
@@ -869,7 +870,7 @@ Model names and effort levels change. Check against `/model` in Claude Code, `/m
 | `~/.lanewise/runs_live.json` | the `orch run` runs in progress on this machine, from every session: run ID, run folder, provider, label, model, project, session, start and `--max-usd` cap; a run leaves it when it ends, so spend lines count the cost its `usage_live.json` reports |
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
 | `~/.lanewise/promotions.json` | the limit promotions you recorded (`orch promo`): windows in which usage counts at a factor, free limit resets with their deadline, when you plan to use one, when one was used and which reminders were given; local only, nothing is fetched or sent for it |
-| `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`); and, for a Claude plan's API credits, the figure you typed in from the Console (`orch balance SCOPE --set`) |
+| `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`); and, for a Claude plan's API credits, the figure you typed in from the Console (`orch balance SCOPE --set`), with what each run going at that time had spent by then |
 | `~/.lanewise/telegram.json` | Telegram settings per project (`orch telegram`): on/off, the variable name holding the bot token or the channel plugin's folder (`key` / `channel_dir`), chat, label, digest size, and the `waiting` and `status` modes |
 | `~/.lanewise/telegram_state.json` | the Telegram outbox: messages the hooks queued until the detached sender sends them, the last send result and error per project, and the pinned status message's ID |
 | `~/.lanewise/spend_limits.json` | spend limits, their mode and reset, per scope (`orch spend`) |

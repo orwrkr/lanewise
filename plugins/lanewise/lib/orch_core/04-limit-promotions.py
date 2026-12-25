@@ -88,10 +88,11 @@ def promo_windows(provider):
 
 # ───────────── the arithmetic of the forecast ─────────────
 
-def promo_seconds(a, b, provider=None):
-    """∫ f dt from a to b in seconds, f being the provider's usage factor: b − a when no window lies between them."""
+def promo_seconds(a, b, provider=None, windows=None):
+    """∫ f dt from a to b in seconds, f being the provider's usage factor: b − a when no window lies between them.
+    `windows`: the provider's windows (promo_windows) when the caller has read them, for many calls in a row."""
     plain, counted = (b - a).total_seconds(), 0.0
-    for start, end, factor in promo_windows(provider):
+    for start, end, factor in promo_windows(provider) if windows is None else windows:
         inside = (min(b, end) - max(a, start)).total_seconds()
         if inside > 0:
             plain -= inside
@@ -153,20 +154,17 @@ def promo_planned(provider):
 
 
 def promo_planned_passed(provider, since, until=None):
-    """The latest planned use of a free limit reset of the provider (`orch promo reset --plan`) that has passed after
-    `since` (a measurement taken before it) and before `until` (the natural reset): the forecast assumes the reset was
-    used then. A reset marked used at or before `since` is left out: the measurement already shows it. None without
-    one."""
+    """The latest moment after `since` (a measurement taken before it), up to now and before `until` (the natural
+    reset), at which a free limit reset of the provider counts as used: the time it is marked used (`--used`, or the
+    week seen to drop), else, while it is not, the time its use was planned for (`orch promo reset --plan`). The
+    forecast counts the week from 0% then. A reset used at or before `since` is left out: the measurement already
+    shows it. None without one."""
     base, t, out = promo_base(provider), now(), None
     for p, _, e in promo_data()[1]:
-        planned = parse_iso(str(e.get("planned") or ""))
-        used = parse_iso(str(e.get("used") or ""))
-        if p != base or planned is None or not since < planned <= t or (until is not None and planned >= until):
-            continue
-        if used is not None and used <= since:
-            continue
-        if out is None or planned > out:
-            out = planned
+        moment = parse_iso(str(e.get("used") or e.get("planned") or ""))
+        if p == base and moment is not None and since < moment <= t and (until is None or moment < until) \
+                and (out is None or moment > out):
+            out = moment
     return out
 
 
@@ -284,7 +282,7 @@ def promo_mark_used(provider, old, new, at):
         ready = usable([promo_reset_of(e) + (e,) for e in data["resets"]])
         if not ready:
             return False
-        min(ready, key=lambda r: r[0])[1].update(used=promo_iso(at), auto=True)
+        min(ready, key=lambda r: r[0])[1].update(used=promo_iso(at), auto=True, planned=None)
         promo_save(data)
     return True
 
@@ -472,8 +470,12 @@ def promo_remove(a):
 
 
 def promo_plan(a, provider, by):
-    """--plan WHEN / --unplan: when the operator means to use a free reset (the earliest unused one, or the one --by
-    names; --by with --plan records it first if it is new). Until then the Claude forecast ends the week there."""
+    """--plan WHEN / --unplan: when the operator means to use a free reset of Claude (the earliest unused one, or the
+    one --by names; --by with --plan records it first if it is new). Until then the Claude forecast ends the week there;
+    marking the reset used ends the plan."""
+    if provider != "claude":
+        raise SystemExit("orch: a planned free reset counts in the forecast of the Claude week only: orch promo reset "
+                         "claude --plan WHEN")
     planned = parse_iso(promo_iso(promo_when(a.plan, "--plan"))) if a.plan is not None else None
     if planned is not None and planned <= now():
         raise SystemExit("orch: the planned moment %s has already passed" % promo_stamp(planned))
@@ -547,7 +549,7 @@ def promo_reset(a):
             if not picked:
                 raise SystemExit("orch: no unused free reset of %s has a deadline after %s%s" % (
                     provider, promo_stamp(at), " that is %s" % promo_stamp(by) if by else ""))
-            picked[0][1].update(used=promo_iso(at), auto=False)
+            picked[0][1].update(used=promo_iso(at), auto=False, planned=None)      # used: no longer a plan
             message = "%s: the free limit reset (until %s) is marked used at %s." % (
                 display_name(provider), promo_stamp(picked[0][0]), promo_stamp(at))
         else:

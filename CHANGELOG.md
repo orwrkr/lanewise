@@ -5,13 +5,17 @@
 - **Plan credits: a forecast past the Claude week's reset.** The credits were `SURPLUS` only in their period's last
   week. Now the forecast asks whether a `TIGHT` Claude week is expected before they expire (the week's own pace carried
   over the following weeks): if not, they have no use after the reset and are `SURPLUS` now, and the block, the status
-  line and Telegram say why (`no TIGHT Claude expected before Dec 27`). A `TIGHT` stretch expected before they expire
-  keeps only what it can use (its hours × the burn of a Claude task, else the credits' own pace): the rest is `SURPLUS`
-  now (`why  the TIGHT Claude expected from Thu 03:00 (≈5 h of it before Dec 27) can use ≈$10.00 of them`; the pace
-  row reads `≈$48.00 would expire beyond what a TIGHT Claude can use`), priced by a kept burn of a task only within a
-  day of its estimate. A week's measurement holds until that week's reset, however old (the used share only grows
-  within a week, so the forecast starts from it now): the verdict does not flip with an idle hour. Without a week
-  forecast (no status line, or a measurement of a week that has reset) the old rule holds.
+  line and Telegram say why (`no TIGHT Claude expected before Dec 27`). The forecast goes by the Claude block's own
+  rule of `TIGHT` (one function for both): if the pace holds, the block of any later moment says `TIGHT` exactly in
+  the hours the forecast expects, so a week that would run out is expected `TIGHT` from its 24th hour, and a planned
+  free reset counts in whichever week it lies. `TIGHT` hours expected before the credits expire keep only what they
+  can use (the hours × the burn of a Claude task, else the credits' own pace, less what that pace draws in those hours
+  anyway): what would still be left over is `SURPLUS` now (`why  the TIGHT Claude expected from Thu 03:00 (≈20 h of it
+  before Dec 27) can use ≈$40.00 of them`; the pace row reads `≈$11.33 would expire beyond what a TIGHT Claude can
+  use`), priced by a kept burn of a task only within a day of its estimate. A week's measurement holds until that
+  week's reset, however old (the used share only grows within a week, so the forecast starts from it now): the verdict
+  does not flip with an idle hour; until the next measurement the Claude block, which shows the verdict as measured,
+  may differ. Without a week forecast (no status line, or a measurement of a week that has reset) the old rule holds.
 - **Runs in progress count.** Every `orch run` lists itself in `~/.lanewise/runs_live.json` while it runs; the spend
   lines, the credits' balance and forecast, `orch spend` and the mid-run stop add the live usage of every session's
   runs (`running  2 runs, ≈$3.10 so far`, `(1 running)` on the status line). A run whose process died counts until the
@@ -22,9 +26,11 @@
   group, so a member that ignores SIGTERM goes too. Only a process recognised exactly by the boot's id and its start in
   clock ticks, recorded at launch, in the same pid namespace and WSL distro, is stopped, never one found by name; where
   nothing was recorded (macOS, an older `orch`) the process is left and its run logged once quiet, and a run of another
-  WSL distro is left to that distro. A zombie `orch` counts as gone. With a Console figure, a
-  run already going when it was read counts only the share of its cost after it (spread over its time), the run
-  checking itself included, as does the recent pace of both expiring.
+  WSL distro is left to that distro. A zombie `orch` counts as gone. Every dollar counts once: a run stays listed
+  until its ledger line is written, and one found in both is the ledger's. With a Console figure, a run already going
+  when it was read counts only what it has spent since, the run checking itself included: what it had spent by then is
+  kept with the figure (exact for a figure typed in as it is read; for one dated back with `--at`, estimated once, its
+  cost spread over its time). The recent pace of both expiring spreads a run's cost over its time.
   "Every session" is every session of one `~/.lanewise` (Windows and WSL keep their own); a Codex run on a key counts
   $0 until it ends.
 - **Never below zero.** Plan credits keep a reserve (`orch profile set claude-sdk <name> --credits-reserve 5`, default
@@ -33,10 +39,13 @@
   `CREDITS_RESERVE`; runs started together check and list themselves one at a time, and one that cannot list itself
   does not start; a `runs_live.json` that cannot be read refuses the start, a corrupt one (not UTF-8 included) is moved
   aside and that start refused, and a run whose `meta.json` cannot be read counts at its likely cost. `--force` bypasses
-  none of it, nor a provider block of the credits: it is money. Credits at the reserve, used up or blocked count as
-  exhausted for the profile's `fallback`, which takes over. A running one stops
+  none of it, nor a provider block of the credits: it is money. Credits with no money for a run (at the reserve or
+  used up by orch's count, or refused by the provider, which blocks them until the period ends) or blocked by hand
+  count as exhausted for the profile's `fallback`, which takes over; a block that passes by itself (a rate limit, a
+  model at capacity) does not. A running one stops
   (`SPEND_LIMIT`) when the key's runs from all sessions, its own cost included, reach it, or (`RUN_CAP`, a status of its
-  own) at its own `--max-usd`. At the reserve, exhausted or blocked, the block says so until the
+  own) at its own `--max-usd`; with both reached it is `SPEND_LIMIT`. The check runs every 15 seconds; one that cannot
+  be made is skipped and the next one checks again. At the reserve, exhausted or blocked, the block says so until the
   period's end instead of an estimated amount left. With under 15% left, or runs spending on an old Console figure,
   the status line, `orch status` and Telegram ask for a fresh one (`Console figure?`).
 - **Both expiring: the pace.** The `Both would expire unused` block adds the pace that uses both, in parallel Claude
@@ -52,10 +61,10 @@
   line); once per mark and end, a reset time reported up to an hour differently included, while the natural reset
   after a planned one gets its own; none with `week_surplus` off or the `claude` profile off.
 - **A planned free reset.** `orch promo reset claude --plan "2026-12-25 09:30"` records when you will use a promotion's
-  free reset (`--unplan` or `--used` clear it); until then the forecast treats it as the week's end (`week end  the
+  free reset (`--unplan` or `--used` clear it; Claude only: the Codex forecast has no use for it); until then the forecast treats it as the week's end (`week end  the
   week ends at the planned reset Fri 09:30`, `↺ free reset planned` on the status line), its week reserve shrinking
-  toward it. A plan after the reset's deadline is refused. Once the planned moment has passed with no measurement
-  since, the forecast assumes the reset was used then: the week counts from 0% at that time (`week reset  assumed, not
+  toward it. A plan after the reset's deadline is refused. Once the planned moment has passed, or the reset is marked
+  used, with no measurement since, the forecast assumes the reset was used then: the week counts from 0% at that time (`week reset  assumed, not
   measured`, `↺ reset assumed` on the status line) until a measurement after it arrives. `orch watch` and the pause
   question count the week the same way.
 - **Status words.** Plan credits used up or at their reserve read `🔴 Claude plan credits — TIGHT (exhausted)`, blocked

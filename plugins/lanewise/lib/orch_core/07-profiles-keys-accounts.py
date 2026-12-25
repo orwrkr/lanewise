@@ -294,9 +294,9 @@ _exhaustion_memo = {}   # a hook or status line resolves a profile many times ov
 
 def profile_exhaustion(prof, where):
     """Why a profile counts as exhausted → "limit" (its spend scope is at its limit under stop/evaluate), "exhausted"
-    or "disabled" (an availability entry on the profile's own key, deepseek@work), "reserve", "exhausted" or "blocked"
-    (plan credits no run may start on: at their reserve, used up, or blocked, an `exhausted` entry on their key
-    included), else None. `low`, an entry on the whole provider, a `continue` mode and an unreadable limits file are
+    or "disabled" (an availability entry on the profile's own key, deepseek@work), "reserve" or "exhausted" (plan
+    credits with no money for a run: at their reserve, used up) or "blocked" (an `exhausted` entry on their key: set
+    by hand, or by a run the provider refused for them, until their period ends), else None. `low`, an entry on the whole provider, a `continue` mode and an unreadable limits file are
     not exhaustion."""
     key = (prof.label, str(where))
     hit = _exhaustion_memo.get(key)
@@ -321,18 +321,23 @@ def _profile_exhaustion(prof, where):
     if not scope:
         return None
     if scope_credits(scope)[0] is not None:
-        # plan credits that no run may start on (at their reserve, exhausted, blocked: credits_start refuses them) are
-        # exhausted for the fallback, which takes over then; a run that only does not fit is no exhaustion
+        # plan credits with no money for a run are exhausted for the fallback, which takes over then: at their reserve
+        # or used up by orch's count, or as the provider says, whose refusal blocks their key until the period ends.
+        # A run that only does not fit is no exhaustion, nor is a block that passes by itself before that (a rate
+        # limit, a model at capacity) or lies on the whole provider: as for any key (above)
         f = credits_forecast(scope, where, past=False)
-        if f["state"] == "used":
-            return f["cause"] if f.get("cause") in ("reserve", "blocked") else "exhausted"
+        if f.get("gone"):
+            return f["gone"]
+        until = parse_iso(str(entry.get("until") or "")) if isinstance(entry, dict) else None
+        if until is not None and entry.get("status") == "exhausted" and until >= f["end"] - dt.timedelta(minutes=1):
+            return "blocked"
     config, err = load_spend_limits()
     if err:
         return None
     eff = resolve_spend(config, scope, where)
     limit = _limit_number(eff)
-    if limit is not None and eff.get("mode") in ("stop", "evaluate") and current_spend(scope, where) >= limit:
-        return "limit"
+    if limit is not None and eff.get("mode") in ("stop", "evaluate") and scope_spent(scope, where) >= limit:
+        return "limit"                          # as a start counts it (spend_start): the runs in progress included
     return session_budget_cause(prof, where)
 
 

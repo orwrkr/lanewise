@@ -473,6 +473,17 @@ def week_reserve(reserve, reset, measured, window_minutes=10080):
     return float(min(reserve, max(1.0, reserve * remaining / window_minutes)))
 
 
+def week_margin(used, projected, reserve, end, natural, t):
+    """Points by which the Claude week is TIGHT at `t` (0 or more: TIGHT; less: not). The one rule of it, for the Claude
+    block and for the forecast of the plan credits (claude_tight_stretches): the used share, and from
+    WEEK_PROJECTION_MIN_H hours into the week (the 7 days before `natural`, its natural reset) the share projected
+    for the forecast's end, against the cap less the week reserve as it has shrunk by `t` toward that end (`end`:
+    week_end)."""
+    late = t is not None and natural is not None and \
+        (t - natural).total_seconds() >= (WEEK_PROJECTION_MIN_H - 168) * 3600
+    return (max(used, projected) if late else used) - (100 - week_reserve(reserve, end, t))
+
+
 def week_reserve_text(reserve, effective):
     """'10%' when the effective reserve rounds to the flat one, '2% (10% at the start of the week)' otherwise."""
     if pct(effective) == pct(reserve):
@@ -497,9 +508,9 @@ def week_end(snap, reset=None):
 
 def week_assumed(used, reset, measured):
     """(used share, from when, assumed reset or None) the forecast starts the current Claude week from: the measurement,
-    or, when a free reset planned after it (promo_planned_passed) has passed, 0% at the planned time: the measurement
-    before it no longer says where the week stands, and until one after it arrives the reset counts as used then. The
-    pace stays the one measured (week_rate)."""
+    or, when a free reset counts as used after it (promo_planned_passed: marked used, or planned for a time that has
+    passed), 0% at that time: the measurement before it no longer says where the week stands, until one after it
+    arrives. The pace stays the one measured (week_rate)."""
     if measured is None:
         return used, measured, None
     assumed = promo_planned_passed("claude", measured, reset)
@@ -539,13 +550,15 @@ WEEK_AHEAD_MAX = 60       # weeks the forecast past the reset looks ahead at mos
 
 
 def claude_tight_stretches(until, where=None):
-    """([(from, to)], known): the stretches before `until` in which the Claude week is expected TIGHT (its used share at
-    the cap less the week reserve) at the usual pace (week_rate: the last 7 days, a work rate, so a promotion's factor
-    counts ahead): the current week to its end (week_end), after a planned free reset the rest of it from 0, then each
-    following week in full from its reset; a stretch lasts from the moment the cap is reached to that week's end or
-    `until`. A measurement holds until its week's reset, however old: the used share only grows within a week, so an
-    old one is a lower bound, and the current week's span starts now from it — unless a planned free reset has passed
-    since it (week_assumed): then from 0% at the planned time. `known` is False without a forecast —
+    """([(from, to)], known): the stretches from now to `until` in which the Claude week is expected TIGHT, by the rule
+    the Claude block goes by (week_margin), applied along the forecast's line: the share grows at the usual pace
+    (week_rate: the last 7 days, a work rate, so a promotion's factor counts ahead) from where the week stands, and
+    starts from 0 again at each natural reset and at a planned free reset (promo_planned), which ends its week's count
+    there (week_end). So the Claude block of any later moment, given a measurement on that line, says TIGHT exactly
+    inside these stretches: a week that would run out is TIGHT from its 24th hour, not from the hour it runs out.
+    A measurement holds until its week's reset, however old: the used share only grows within a week, so an
+    old one is a lower bound, and the current week's span starts now from it — unless a free reset was used
+    since it (week_assumed): then from 0% at that time. `known` is False without a forecast —
     Claude bills a key, no current week (none measured, or its reset has passed), a thin estimate —, and the caller
     keeps its own rule then."""
     if profile_key("claude", where, follow=False):
@@ -560,37 +573,43 @@ def claude_tight_stretches(until, where=None):
     if rate is None:
         return [], False
     reserve = budget_settings(where)["week_reserve"]
-    end, planned = week_end(snap, reset)
-    used, measured, assumed = week_assumed(used, reset, measured)   # a planned free reset that has passed: 0% then
-    out, t_now = [], now()
+    planned = promo_planned("claude")
+    used, measured, assumed = week_assumed(used, reset, measured)   # a free reset used since it: 0% from then
+    t_now, week, out = now(), dt.timedelta(days=7), []
+    windows = promo_windows("claude")
     # the share measured then is where it stands now at least; from an assumed reset the pace counts from its time
-    first = measured if assumed else max(measured, t_now)
-    # the reserve shrinks toward the end of the week the forecast counts to: a planned free reset ends it there; the
-    # rest of the week after that reset, and each week after the natural reset, keep theirs toward the natural reset
-    spans = [(first, end, float(used), week_reserve(reserve, end, first))]
-    if planned:
-        spans.append((end, reset, 0.0, week_reserve(reserve, reset, end)))
-    t = reset
-    while t < until and len(spans) < WEEK_AHEAD_MAX:
-        spans.append((t, t + dt.timedelta(days=7), 0.0, float(reserve)))
-        t += dt.timedelta(days=7)
-    for start, stop, base, kept in spans:
+    start, base, natural = (measured if assumed else max(measured, t_now)), float(used), reset
+    for _ in range(WEEK_AHEAD_MAX):
         if start >= until:
             break
-        room = 100 - kept - base
-        hit = start if room <= 0 else promo_reach(start, room / rate, "claude") if rate > 0 else None
-        if hit is not None and hit < min(stop, until):
-            hit = max(hit, t_now)
-            if hit < min(stop, until):
-                out.append((hit, min(stop, until)))
+        stop = planned if planned is not None and start < planned < natural else natural
+
+        def share(t):                   # the forecast's line in this span: the share at `t` at the usual pace
+            return base + rate * promo_seconds(start, t, windows=windows) / 60
+
+        lo, hi = max(start, t_now), min(stop, until)
+        marks = [natural - dt.timedelta(hours=168 - WEEK_PROJECTION_MIN_H)] + [e for w in windows for e in w[:2]]
+        if reserve > 1:
+            marks.append(stop - week / reserve)         # from here the reserve stays at its floor of 1 point
+        cuts = sorted({c for c in marks if lo < c < hi} | {lo, hi}) if lo < hi else []
+        for a, b in zip(cuts, cuts[1:]):
+            # between two marks the margin runs straight, at a mark it may jump: its ends from two points inside
+            m1, m2 = (week_margin(share(p), share(stop), reserve, stop, natural, p)
+                      for p in (a + (b - a) / 3, a + (b - a) * 2 / 3))
+            at_a, at_b = 2 * m1 - m2, 2 * m2 - m1
+            if max(at_a, at_b) < 0:
+                continue
+            if min(at_a, at_b) < 0:
+                cross = a + (b - a) * (at_a / (at_a - at_b))
+                a, b = (cross, b) if at_a < 0 else (a, cross)
+            if out and out[-1][1] == a:
+                out[-1] = (out[-1][0], b)
+            elif a < b:
+                out.append((a, b))
+        start, base = stop, 0.0
+        if stop == natural:
+            natural += week
     return out, True
-
-
-def claude_tight_before(until, where=None):
-    """(time or None, known): the first moment before `until` at which the Claude week is expected TIGHT
-    (claude_tight_stretches); `known` is False without a forecast."""
-    stretches, known = claude_tight_stretches(until, where)
-    return (stretches[0][0] if stretches else None), known
 
 
 TASK_BURN_DAYS = 7          # days of Claude runs a task's burn is measured over
@@ -991,11 +1010,9 @@ def _claude_block(where=None):
         fu, fm, assumed = week_assumed(wu, wr, wm)      # where the forecast starts: 0% after a passed planned reset
         weekly = max(fu, projected_at_reset(fu, end, wrate, fm, "claude")) if wrate is not None else fu
         projection = ("%d%% projected from %s" % (pct(weekly), wbasis)) if wrate is not None else "projection unavailable"
-        elapsed = (wm - (wr - dt.timedelta(days=7))).total_seconds() if wm and wr else 0
         eff = week_reserve(cfg["week_reserve"], end, fm)     # toward the forecast's end, as week_unused_share
         week_reserve_txt = week_reserve_text(cfg["week_reserve"], eff)
-        week_tight = fu >= 100 - eff or (
-            elapsed >= 86400 and weekly >= 100 - eff)
+        week_tight = week_margin(fu, weekly, cfg["week_reserve"], end, wr, fm) >= 0
     spare_week = week_unused(snap, cfg)
     remind = week_reminder(snap, cfg)            # the last 12 hours of a week with a noticeable share unused
     block = status_block("Claude subscription", short="Claude")
@@ -1018,8 +1035,8 @@ def _claude_block(where=None):
             short = "Week: %d%%%s" % (pct(used), ", resets " + when if when else "")
         status_row(block, "week", value, note="reserve " + week_reserve_txt, keep_note=True, phone=short)
         if assumed is not None:
-            status_row(block, "week reset", "assumed, not measured: the free reset planned for %s counts as used then; "
-                       "the last measurement (%d%%, %s) is from before it, and the next one after it replaces this" % (
+            status_row(block, "week reset", "assumed, not measured: a free reset counts as used at %s (as planned, or "
+                       "as marked); the last measurement (%d%%, %s) is from before it, and the next one after it replaces this" % (
                            status_when(assumed), pct(used), measured_text(measured_at(snap, "seven_day"))),
                        phone="reset assumed at %s" % status_when(assumed))
         if planned:

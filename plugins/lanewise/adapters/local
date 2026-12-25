@@ -370,7 +370,7 @@ def change_notes(change):
 
 def remember_loaded(url, model_id, instance, ctx, holder=None):
     """Note the LM Studio instance this process loaded. `holder` ([pid, start token]): the process that holds it now (a
-    lead session's launcher); while that one runs, no local run unloads the instance."""
+    lead session's launcher); while that one runs, no local run unloads the instance. → whether it is noted."""
     note = {"backend": "lmstudio", "url": url, "model": model_id, "instance": instance, "context": ctx,
             "pid": os.getpid(), "at": round(time.time())}
     if holder:
@@ -379,7 +379,7 @@ def remember_loaded(url, model_id, instance, ctx, holder=None):
     def change(entries):
         entries[note_key("lmstudio", instance)] = note
         return True
-    change_notes(change)
+    return change_notes(change)
 
 
 def forget_loaded(backend, instance, entry=None):
@@ -410,7 +410,7 @@ def hold_loaded(url, model_id, instance, ctx):
     """A lead's launch hands the instance it loaded to the session: the entry names the launcher (ORCH_LAUNCH_PID),
     which unloads it when the session ends (--launch-release, which drops the entry once it is unloaded); if the
     launcher is killed, the first local run after it unloads it. Without a launcher to name, no entry: a local run
-    meanwhile would unload the session's model."""
+    meanwhile would unload the session's model. → False when the entry could not be written, so still names none."""
     try:
         pid = int(os.environ.get("ORCH_LAUNCH_PID") or 0)
     except ValueError:
@@ -418,9 +418,9 @@ def hold_loaded(url, model_id, instance, ctx):
     ident = S.process_identity(pid) if pid > 0 else None
     if ident is None:
         forget_loaded("lmstudio", instance)
-        return
+        return True
     try:
-        remember_loaded(url, model_id, instance, ctx, [pid, ident.token])
+        return remember_loaded(url, model_id, instance, ctx, [pid, ident.token])
     finally:
         ident.close()
 
@@ -1417,6 +1417,11 @@ def prune_launches(in_use):
     RULES_KEEP_HOURS ago."""
     project = in_use.parent
     now = time.time()
+    try:
+        if linked(os.lstat(str(project))):      # what is behind a link is not the lead's to remove
+            return
+    except OSError:
+        return
 
     def stale(path, age):
         for top, dirs, files in os.walk(str(path)):
@@ -1431,7 +1436,7 @@ def prune_launches(in_use):
         return
     for e in entries:
         try:
-            if e.is_dir(follow_symlinks=False):
+            if e.is_dir(follow_symlinks=False) and not linked(e.stat(follow_symlinks=False)):
                 if e.name != in_use.name and stale(e.path, LAUNCH_KEEP_DAYS * 86400):
                     shutil.rmtree(e.path, ignore_errors=True)
             else:
@@ -1446,17 +1451,25 @@ def prune_launches(in_use):
 def lead_tmp(config_dir, create):
     """The session's temporary folder, in its config folder (`tmp/<the launcher's pid>`), never the shared one. The
     folders there of launchers that have ended are emptied first, and so is the launcher's own (an earlier launcher may
-    have had its pid). `create`: False for a check that writes nothing."""
+    have had its pid). A link there, or in the place of `tmp`, is removed as a link, never what it leads to. `create`:
+    False for a check that writes nothing."""
     root = config_dir / "tmp"
     holder = os.environ.get("ORCH_LAUNCH_PID") or str(os.getppid())
     if create:
+        try:
+            if linked(os.lstat(str(root))):
+                os.unlink(str(root))
+        except FileNotFoundError:
+            pass
+        except OSError as ex:
+            raise S.Unavailable("%s is a link, or cannot be looked at (%s): remove it, then launch again" % (root, ex))
         try:
             entries = list(os.scandir(str(root)))
         except OSError:
             entries = []
         for e in entries:
             if e.name == holder or not (e.name.isdigit() and holder_alive_pid(int(e.name))):
-                if e.is_dir(follow_symlinks=False):
+                if e.is_dir(follow_symlinks=False) and not linked(e.stat(follow_symlinks=False)):
                     shutil.rmtree(e.path, ignore_errors=True)
                 else:
                     try:
@@ -1472,8 +1485,9 @@ def lead_tmp(config_dir, create):
 # which /model saves, is held to that list), plugins and marketplaces, and the permissions that would let the model act
 # unasked or outside the project: a mode other than asking, more folders, an allow rule of a whole tool
 LEAD_USER_RISKY = ("availableModels", "enabledPlugins", "extraKnownMarketplaces")
-LEAD_ALLOW_WHOLE = ("Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch")
-LEAD_PATH_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")   # their rules name paths: a root is every path
+LEAD_PATH_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "NotebookRead", "Grep", "Glob",
+                   "LS")            # their rules name paths: a root is every path
+LEAD_ALLOW_WHOLE = LEAD_PATH_TOOLS + ("Bash", "PowerShell", "Monitor", "WebFetch", "WebSearch", "Agent", "Task")
 # the folders of user-level additions in a config folder: a file there is the operator's, not Claude Code's first run
 LEAD_USER_FOLDERS = ("agents", "skills", "commands")
 
@@ -1693,7 +1707,9 @@ def launch_env():
             if release:
                 out["release"] = release
                 if name == "lmstudio":  # the session holds it now: --launch-release unloads it, not the next local run
-                    hold_loaded(server.url, model["id"], request_model, loaded_ctx)
+                    if not hold_loaded(server.url, model["id"], request_model, loaded_ctx):
+                        raise S.Unavailable("%s could not be noted as this session's, so the next local run would "
+                                            "unload it: launch again" % request_model)
         except BaseException:
             if release:
                 with Shielded():
@@ -1713,11 +1729,22 @@ def launch_release():
     if not isinstance(mark, dict) or not isinstance(mark.get("url"), str) or not isinstance(mark.get("model"), str):
         say("nothing to unload: ORCH_LAUNCH_RELEASE is not a note of a launch")
         return 1
-    if release_loaded(mark, "this session's launch loaded"):
-        return 0
+    lock, busy = run_lock(), "the server is busy"
+    try:                                # a local run in progress may be using the same model
+        lock.__enter__()
+    except (S.Unavailable, OSError):
+        lock, busy = None, "another local run is in progress"
+    try:
+        if lock is not None and release_loaded(mark, "this session's launch loaded"):
+            return 0
+    finally:
+        if lock is not None:
+            lock.__exit__()
+    if mark.get("backend") != "lmstudio":
+        say("%s: %s is left to Ollama's own idle time" % (busy, mark["model"]))
     if mark.get("backend") == "lmstudio" and isinstance(mark.get("instance"), str):
         # the entry the launch left names the launcher, which ends now: the next local run unloads it; none: one is made
-        say("the server is busy: the next local run unloads %s" % mark["instance"])
+        say("%s: the next local run unloads %s" % (busy, mark["instance"]))
         if noted("lmstudio", mark["instance"]) is None:
             remember_loaded(mark["url"], mark["model"], mark["instance"], mark.get("context"))
     return 75

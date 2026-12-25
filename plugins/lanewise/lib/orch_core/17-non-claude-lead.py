@@ -610,9 +610,13 @@ def private_lead_files(cwd):
     key = hashlib.sha256(canon_path(cwd).encode("utf-8", "replace")).hexdigest()[:16]
     folder = ORCH_HOME / "lead" / "launch" / key
     created = [p for p in (folder, folder.parent, folder.parent.parent) if not p.exists()]
-    folder.mkdir(parents=True, exist_ok=True)
     rules = folder / (".rules-%d.md" % os.getpid())
-    built = build_context(cwd, [], rules)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        built = build_context(cwd, [], rules)
+    except OSError as ex:
+        private_lead_files_done(rules, created)
+        raise SystemExit("orch: cannot put the project's rules together for the session: %s" % ex)
     return ({"ORCH_LEAD_DIR": str(folder), "ORCH_CWD": str(cwd), "ORCH_PLUGIN_ROOT": str(PLUGIN_ROOT),
              "ORCH_CONTEXT_FILE": str(rules) if built else ""}, (rules, created))
 

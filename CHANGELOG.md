@@ -15,7 +15,7 @@
   folder `~/.lanewise/lead/local-<platform>/`, its temporary files in `tmp/` there (no login, plugin or setting of
   yours; a launch is refused while its own user settings hold a key the managed settings check refuses,
   `availableModels`, plugins or marketplaces, a permission mode other than `default` or `plan`, more folders, an allow
-  rule of a whole tool or MCP server (an edit tool's rule for a filesystem or drive root, `Edit(//c/**)`,
+  rule of a whole tool or MCP server (a file tool's rule for a filesystem or drive root, `Edit(//c/**)`,
   `Edit(C:/**)`, `Edit(~/**)`, counts as one), or while the folder holds user agents, skills, commands (anything in
   `agents/`, `skills/`, `commands/` but empty folders: a file, a link, a junction) or installed plugins; the launch
   empties its own temporary folder and removes those of launchers that have ended),
@@ -50,7 +50,9 @@
   start, if it is still as the launch left it, also when the launcher gets SIGHUP (its terminal closed) or SIGTERM on
   POSIX, once the session has ended (SIGTERM ends it; after SIGHUP it gets 10 s to end by its own hangup first). While
   the session runs, the LM Studio instance's entry names its launcher, so no local run unloads it, and a local run
-  after a killed launcher does. `~/.lanewise/.local-loaded.json` now holds one entry per instance: a local run beside a
+  after a killed launcher does. A session that ends while another local run is in progress unloads nothing: the next
+  local run does, or Ollama's idle time.
+  `~/.lanewise/.local-loaded.json` now holds one entry per instance: a local run beside a
   lead's session notes, sweeps and forgets only its own, and the release removes only the lead's (a note of the old
   format is read as one entry). Two leads on one model share its instance, and the first one's end unloads
   it: `orch guide local` says what to do.
@@ -62,7 +64,9 @@
   and events, Telegram sends nothing, and the session's tokens count as local, at $0, by a mark in its own counter file,
   so that folding other sessions' counters from inside it keeps their providers.
 - **Its conversations are private elsewhere**: every other guarded session treats `~/.lanewise/lead/` as a private
-  path, with or without a private path list, by its real path too (a link or junction). The hook launcher reads the
+  path, with or without a private path list, by its real path too (a link or junction), and so do `orch run` and the
+  manual lane (the working folder, a prompt, `--prompt-file`, `--input`, an `@import` of the project's instructions)
+  and `orch private check`. The hook launcher reads the
   call of a reading tool (`Read`, `NotebookRead`, `LSP`) itself and lets one whose input says neither `lead` nor
   `/proc/` pass with no Python, so other sessions pay little for it; such a call can reach the folder only through a
   link or alias of it made outside the guard. Every other tool goes to Python unread. This holds in Claude Code

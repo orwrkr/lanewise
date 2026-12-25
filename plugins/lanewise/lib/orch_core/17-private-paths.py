@@ -109,6 +109,13 @@ def private_builtin_rules():
     return [PrivateBuiltinRule(f, private_norm_glob("**")) for f in folders]
 
 
+def private_rules_in_force():
+    """([the list's rules and the built-in ones], error): what the guard, `orch run` and the manual lane enforce. With
+    an error (the list cannot be read) nothing may be read as public, whatever the rules."""
+    rules, err = private_rules()
+    return rules + private_builtin_rules(), err
+
+
 def private_is_drive_key(key):
     return bool(re.match(r"[a-z]:/", key))
 
@@ -1470,8 +1477,7 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
 
 def private_guard_decision(raw):
     """The reason to deny this PreToolUse call, or None to allow it. Raises on an internal error (the caller denies)."""
-    rules, err = private_rules()
-    rules = rules + private_builtin_rules()
+    rules, err = private_rules_in_force()
     if err is None and not rules:
         return None
     try:
@@ -1569,7 +1575,7 @@ def private_run_refusal(cwd):
     """Why an executor must not start in `cwd`, or None: its folder, or the folder of the rule that holds it within its
     project, holds private paths (or the list cannot be read). The reason names the rules' directories and how many
     files they cover there, never a file."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
         return "the private path list cannot be read (orch private list): no executor starts until it is fixed"
     if not rules:
@@ -1594,7 +1600,7 @@ def private_prompt_text_refusal(prompt, cwd):
     """For a cloud executor: why its prompt must not be sent, or None. The prompt's words are read as the guard reads a
     command's (from the executor's working directory): one that names a private path that exists refuses the run,
     naming the rule, not the path. A cloud executor would read a file its prompt points to."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
         return "the private path list cannot be read (orch private list): the prompt cannot be checked"
     if not rules:
@@ -1621,7 +1627,7 @@ def private_prompt_text_refusal(prompt, cwd):
 def private_context_filter(cwd, left_out):
     """For the project instructions of a cloud executor: f(path) → True for a file that must be left out (a private
     path; every file while the list cannot be read). Each one left out is added to `left_out`."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
 
     def private(path):
         if err or (rules and private_match(str(path), rules, cwd)):
@@ -1674,7 +1680,7 @@ def private_imports(where, rules):
 
 def private_input_refusal(inputs, cwd):
     """For a local run without --private: the first input that is private, as a message, else None."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
         return "the private path list cannot be read (orch private list): no input can be checked"
     for path in inputs:
@@ -1687,7 +1693,7 @@ def private_input_refusal(inputs, cwd):
 def private_prompt_refusal(path, provider, private):
     """For `--prompt-file`: why the file must not be read, or None. A private one goes only to `orch run local
     --private`; any other executor sends its prompt to its provider."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
         return "the private path list cannot be read (orch private list): the prompt file cannot be checked"
     rule = private_match(path, rules, os.getcwd())
@@ -1704,7 +1710,7 @@ def private_manual_refusal(writes=False, base=None):
     """Why a manual agent must not be given a task, or None: the project folder holds private paths. The manual agent
     is not sandboxed and reads what is in its folder; a task that changes files gets a worktree inside the project
     (`.lanewise/wt`), which reaches the private paths in the folder above it, tracked or not."""
-    rules, err = private_rules()
+    rules, err = private_rules_in_force()
     if err:
         return "the private path list cannot be read (orch private list): no manual task is handed out until it is fixed"
     if not rules:
@@ -1741,7 +1747,7 @@ def private_status_block(where):
     block = status_block("Private paths")
     status_row(block, "covered", "%d rule%s, %s file%s (enforced for Claude and executors; orch private list)" % (
         len(related), "" if len(related) == 1 else "s", files, "" if files == 1 else "s"))
-    imports = private_imports(where, rules)
+    imports = private_imports(where, rules + private_builtin_rules())
     if imports:
         status_row(block, "warning", "%s imports a private file (%s), which Claude Code loads itself, past the guard: "
                                      "remove the import" % (imports[0][0], imports[0][1]),
@@ -1761,7 +1767,7 @@ def cmd_private(a):
         raise SystemExit("orch: you are an executor (ORCH_WORKER) — only the orchestrator's operator changes the "
                          "private path list")
     if a.action == "check":
-        rules, err = private_rules()
+        rules, err = private_rules_in_force()
         if err:
             print("orch: %s" % err, file=sys.stderr)
             return 2
@@ -1835,7 +1841,7 @@ def cmd_private(a):
                       directory, ", ".join(new), n, "" if n == 1 else "s"))
         if known:
             print("Already listed: %s" % ", ".join(known))
-        for name, imported in private_imports(real, private_rules()[0]):
+        for name, imported in private_imports(real, private_rules_in_force()[0]):
             print("orch: warning: %s imports %s, which is private: Claude Code loads @imports itself, for the session "
                   "and the claude executor, past the guard. Remove the import (orch run leaves it out of other "
                   "executors' instructions)." % (name, imported), file=sys.stderr)

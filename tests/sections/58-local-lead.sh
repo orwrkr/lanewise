@@ -183,6 +183,9 @@ contains "$out" "settings.local.json (enabledPlugins, extraKnownMarketplaces, pe
 lacks "$out" "git status" "…and not a specific allow rule (a command)"
 lacks "$out" "mcp__srv__tool" "…(one MCP tool)"
 lacks "$out" "src/**" "…(a path, also one under a drive root)"
+printf '{"permissions": {"allow": ["Monitor", "Read", "Grep(*)", "Read(//c/**)", "Monitor(tail -f x.log:*)", "Read(src/**)"]}}\n' > "$LCFG/settings.local.json"
+out=$(launch); expect_rc 75 $? "an allow rule of the whole Monitor (it runs commands), Read or Grep tool → exit 75"
+contains "$out" "(permissions.allow: Monitor, permissions.allow: Read, permissions.allow: Grep(\*), permissions.allow: Read(//c/\*\*))" "…naming each, and no specific rule"
 rm -f "$LCFG/settings.local.json"
 mkdir -p "$LCFG/agents" "$LCFG/skills/s" "$LCFG/plugins" "$LCFG/commands" "$T/linked-skill"
 printf 'x\n' > "$LCFG/skills/s/SKILL.md"
@@ -763,6 +766,125 @@ if [[ -L "$T/home-link" ]]; then
 else
   ok "with ORCH_HOME a link: skipped, no symbolic links here"
 fi
+# with no list, orch run, the manual lane and orch private check keep the lead's folder private too
+$ORCH private check "$LCONV" >/dev/null; expect_rc 1 $? "orch private check: a conversation of the lead is private with no list"
+out=$($ORCH run local --model small --input "$LCONV" "x" 2>&1); expect_rc 2 $? "orch run local --input of one without --private → refused"
+contains "$out" "private input needs --private" "…and says so"
+out=$(FAKE_CODEX=ok $ORCH run codex --cd "$ORCH_HOME" "x" 2>&1); expect_rc 2 $? "orch run codex in a folder that holds the lead's → refused"
+contains "$out" "the working directory holds private paths" "…and says so"
+out=$(FAKE_CODEX=ok $ORCH run codex --prompt-file "$LCONV" 2>&1); expect_rc 2 $? "orch run codex --prompt-file of one → refused"
+mkdir -p "$T/lead-rev"
+$PY - "$(native "$PLUGIN")" "$(native "$T/lead-rev")" "$LCONV" "$LLN" <<'EOF' >"$T/lead-rev.out" 2>&1
+import contextlib, importlib.machinery, importlib.util, json, os, stat, subprocess, sys, time
+from pathlib import Path
+plugin, top, conv, proj = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+sys.dont_write_bytecode = True
+sys.stdout.reconfigure(encoding="utf-8")
+sys.path.insert(0, str(plugin / "adapters"))
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def check(name, passed):
+    print("%s\t%s" % ("PASS" if passed else "FAIL", name))
+
+
+m = load("orch_lead_rev", plugin / "bin/orch")
+check("a cloud executor's prompt that names a conversation of the lead is refused", m.private_prompt_text_refusal("read %s" % conv, proj))
+check("…one that names a file of the project is not", not m.private_prompt_text_refusal("read app.txt", proj))
+cwd = top / "importer"
+cwd.mkdir()
+(cwd / "CLAUDE.md").write_text("RULES\n@%s\n" % conv.replace("\\", "/"), encoding="utf-8")
+left = []
+m.build_context(cwd, [], top / "context.md", m.private_context_filter(cwd, left))
+check("an @import of one is left out of a cloud executor's instructions", left and "RULES" in (top / "context.md").read_text(encoding="utf-8"))
+os.environ["ORCH_PROJECT_DIR"] = str(m.ORCH_HOME)
+check("the manual lane is refused in a folder that holds the lead's", m.private_manual_refusal())
+os.environ["ORCH_PROJECT_DIR"] = proj
+os.environ.update(ORCH_LEAD="local", ORCH_LEAD_PRIVATE="1")
+check("…a private session itself is kept from none of it", not m.private_input_refusal([conv], proj))
+del os.environ["ORCH_LEAD"], os.environ["ORCH_LEAD_PRIVATE"]
+
+os.environ["ORCH_HOME"] = str(top / "home")             # the adapter's: a personal folder of its own
+(top / "home").mkdir()
+real_context = m.build_context
+
+
+def broken(*args):
+    args[2].write_text("half", encoding="utf-8")
+    raise PermissionError(13, "no access", "CLAUDE.md")
+
+
+m.build_context, home, m.ORCH_HOME = broken, m.ORCH_HOME, top / "home"
+try:
+    m.private_lead_files(proj)
+    said = ""
+except SystemExit as ex:
+    said = str(ex)
+except OSError:
+    said = "OSError"
+check("project rules that cannot be read: said as such, and nothing of the launch is left", "project's rules" in said and not (top / "home/lead").exists())
+m.build_context, m.ORCH_HOME = real_context, home
+
+a = load("local_lead_rev", plugin / "adapters/local")
+released = []
+a.unload_noted = lambda mark, why: released.append(mark["instance"]) or True
+os.environ["ORCH_LAUNCH_RELEASE"] = json.dumps({"backend": "lmstudio", "url": "http://127.0.0.1:9", "model": "v/m",
+                                                "instance": "inst-1", "context": 65536})
+code = ("import pathlib, sys; sys.path.insert(0, sys.argv[1]); import _local_servers as S\n"
+        "with S.RunLock(pathlib.Path(sys.argv[2])):\n    print('held', flush=True); sys.stdin.read()\n")
+other = subprocess.Popen([sys.executable, "-c", code, str(plugin / "adapters"), str(top / "home/.local-run.lock")],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+other.stdout.readline()
+rc = a.launch_release()
+check("a session that ends beside another local run unloads nothing and notes the instance for the next one",
+      rc == 75 and not released and list(a.read_notes()) == ["lmstudio inst-1"])
+other.stdin.close()
+other.wait()
+check("…with no other run it unloads it", a.launch_release() == 0 and released == ["inst-1"])
+
+
+def link(target, at):
+    at.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(at), str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        os.symlink(str(target), str(at))
+
+
+kept = top / "elsewhere"
+(kept / "docs").mkdir(parents=True)
+(kept / "docs/a.txt").write_text("x")
+old = time.time() - 40 * 86400
+for p in (kept / "docs/a.txt", kept / "docs"):
+    os.utime(str(p), (old, old))
+config = top / "home/lead/local-x"
+link(kept, config / "tmp")
+os.environ["ORCH_LAUNCH_PID"] = "999999999"
+tmp = a.lead_tmp(config, True)
+check("a link in the place of the session's tmp folder is removed, never what it leads to",
+      (kept / "docs/a.txt").is_file() and tmp.is_dir() and not a.linked(os.lstat(str(config / "tmp"))))
+link(kept, config / "tmp/999999999x")
+a.lead_tmp(config, True)
+check("…and so is one inside it", (kept / "docs/a.txt").is_file() and not os.path.lexists(str(config / "tmp/999999999x")))
+link(kept, top / "home/lead/launch/p")
+a.prune_launches(top / "home/lead/launch/p/0000000000000000")
+check("old folders behind a link in the place of a project's launch folder are kept", (kept / "docs/a.txt").is_file())
+a.change_notes = lambda change: False
+os.environ["ORCH_LAUNCH_PID"] = str(os.getpid())
+check("a loaded instance that cannot be noted as the session's is told to the launch", a.hold_loaded("http://127.0.0.1:9", "v/m", "inst-1", 65536) is False)
+EOF
+n=0
+while IFS= read -r line; do
+  case "$line" in PASS$'\t'*) n=$((n+1)); ok "${line#PASS$'\t'}" ;; "[local]"*) ;; *) bad "${line#FAIL$'\t'}" ;; esac
+done < "$T/lead-rev.out"
+[[ $n -eq 12 ]] || bad "the in-process checks passed: $n of 12"
+rm -rf "$T/lead-rev" "$T/lead-rev.out"; unset n line
 mv "$T/private_paths.lead.bak" "$ORCH_HOME/private_paths.json" 2>/dev/null
 unset -f guard_in
 

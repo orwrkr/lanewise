@@ -170,8 +170,9 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
   check says it is left to the launch, which refuses before the session starts if it is below `lead_ctx`.
 - **Loading**: the launch loads the model with `lead_ctx` unless an instance with enough context is there, and unloads
   what it loaded when the session ends, or when the session cannot start, if it is still as the launch left it (the
-  same LM Studio instance, or the Ollama model with the same context; a busy LM Studio gets it noted for the next local
-  run). On POSIX a launcher that gets SIGHUP (its terminal closed) or SIGTERM unloads it too, once the session has
+  same LM Studio instance, or the Ollama model with the same context; when LM Studio is busy, or another local run is
+  in progress, the next local run unloads it, and Ollama's idle time does there).
+  On POSIX a launcher that gets SIGHUP (its terminal closed) or SIGTERM unloads it too, once the session has
   ended: after SIGTERM it ends the session (and waits up to 10 s), after SIGHUP it gives the session 10 s to end by its
   own hangup, then ends it the same way. While the session runs, the LM Studio instance's entry in
   `.local-loaded.json` (one entry per instance, so a local run meanwhile notes and forgets only its own) names the
@@ -191,11 +192,11 @@ reads must stay here. From a terminal in the project (`--window` opens one, also
     setting of yours; the plugin comes from `--plugin-dir`. Its user settings there (`settings.json`,
     `settings.local.json`) are checked like managed settings, and also for `availableModels`, `enabledPlugins`,
     `extraKnownMarketplaces`, a `permissions.defaultMode` other than `default` or `plan`,
-    `permissions.additionalDirectories`, and an allow rule of a whole tool (`Bash`, `Bash(*)`, `PowerShell`, `Edit`,
+    `permissions.additionalDirectories`, and an allow rule of a whole tool (`Bash`, `Bash(*)`, `Monitor`, `Read`, `Edit`,
     `Write(//**)`, `WebFetch(domain:*)`, …) or MCP server (`mcp__server`, `mcp__server__*`); a specific allow rule
     you approved stays. A launch is also refused while the folder holds files in `agents/`, `skills/` or `commands/`,
     or a plugin in `plugins/installed_plugins.json` (an empty record, as a first run leaves, is fine). The refusal
-    names the file and the key. An allow rule of an edit tool for a filesystem or drive root (`Edit(//c/**)`,
+    names the file and the key. An allow rule of a file tool for a filesystem or drive root (`Edit(//c/**)`,
     `Edit(C:/**)`, `Edit(~/**)`) counts as a whole tool; and those three folders may hold nothing but empty folders:
     a link (to a file or a folder) or a junction there is refused like a file;
   - its temporary files (`CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP`, `TEMP`) in `tmp/<the launcher's pid>/` of that folder,

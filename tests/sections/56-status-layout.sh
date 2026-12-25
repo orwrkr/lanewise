@@ -250,6 +250,19 @@ def week_exhausted():
     assert "projected from" in flat(line) and m.short_mode(mode, line, week_shown=True) == "tight: week", line
 
 
+def week_not_binding():
+    # no weekly reserve and a week shown at 100% that is not the tight limit: why and the status line name the same one
+    reset = NOW + dt.timedelta(hours=4)
+    m.write_json(m.USAGE_SNAPSHOT, {"updated": m.iso(NOW), "source": "test",
+        "five_hour": {"used": 95.0, "resets_at": m.iso(reset), "updated": m.iso(NOW)},
+        "seven_day": {"used": 99.6, "resets_at": m.iso(NOW + dt.timedelta(minutes=5)), "updated": m.iso(NOW)}})
+    with mock.patch.object(m, "budget_settings", lambda where=None: dict(m.BUDGET_DEFAULTS, week_reserve=0)):
+        mode, block = m.claude_block(PROJ)
+        text, line = m.status_text([block]), m.claude_budget(PROJ)[1]
+    assert mode == "tight" and m.short_mode(mode, line) == "tight: 5h", (mode, line)
+    assert "why at the current pace" in flat(text) and "the week is used up" not in flat(text), text
+
+
 def rounded_full():
     # 99.5% shows as 100%: the exhausted marker and the why match the figure on the row
     reset = NOW + dt.timedelta(hours=2)
@@ -263,7 +276,8 @@ def rounded_full():
 
 
 def fallback_non_api():
-    # a login profile moved to its fallback has no spend scope: it is not an API key
+    # a login profile moved to its fallback has no spend scope: it is not an API key, and the status line, which has no
+    # other place for it, still says so
     login = mock.MagicMock(label="codex@backup", provider="codex", fallback_from="work", fallback_cause="disabled",
                            data={})
     fake = mock.MagicMock(label="deepseek@personal", provider="deepseek", fallback_from=None, data={})
@@ -279,7 +293,8 @@ def fallback_non_api():
         items = m.spend_status_items(PROJ)
     text = m.status_text([block])
     assert "Codex@backup" not in text and "fallback for Codex@work" not in text, text
-    assert [label for label, _, _ in items] == ["deepseek@personal"], items
+    assert [label for label, _, _ in items] == ["deepseek@personal", "codex@backup"], items
+    assert items[1][1:] == ("Codex@backup", "fallback: Codex@work disabled"), items
 
 
 def credits_warning():
@@ -324,6 +339,18 @@ def telegram_cuts():
                                  {"chat": "1", "label": "proj", "status": "line"}, "tok", {})
     assert out["result"] == "sent" and sent, out
     assert m.telegram_len(sent[0]) <= m.TELEGRAM_MAX_CHARS, m.telegram_len(sent[0])
+    # …with emoji in the label and the digest too, and a message without a block
+    del sent[:]
+    with mock.patch.object(m, "telegram_claude_block", lambda where: blk), \
+            mock.patch.object(m, "telegram_send", lambda tok, chat, text, **kw: sent.append(text) or 1), \
+            mock.patch.object(m, "telegram_mask", lambda t, *a, **k: t):
+        for status in ("line", "none"):
+            out = m.telegram_deliver({"kind": "digest", "text": "🎁" * 3000, "dir": str(PROJ)},
+                                     {"chat": "1", "label": "🎁" * 30, "status": status}, "tok", {})
+            assert out["result"] == "sent", out
+    assert [m.telegram_len(t) <= m.TELEGRAM_MAX_CHARS for t in sent] == [True, True], [m.telegram_len(t) for t in sent]
+    assert sent[0].startswith("🎁" * 30 + ": 🎁") and "Claude" in sent[0], sent[0][:80]
+    assert m.telegram_cut("ab🎁cd", 5) == "ab🎁…" and m.telegram_cut("ab🎁cd", 4) == "ab…", "no half of an emoji"
 
 
 def exhausted():
@@ -445,8 +472,9 @@ check("the same facts and numbers in the terminal, brief and Telegram renderers;
 check("API keys: one entry per key, its parts labelled; plan credits left to their own block; the limit reached", keys)
 check("100% from real numbers (Claude, Codex, plan credits): TIGHT (exhausted), red, why says what", exhausted)
 check("an exhausted week keeps the status line's weekly wording", week_exhausted)
+check("a week shown at 100% that is not the tight limit does not replace the 5-hour reason", week_not_binding)
 check("99.5% shows as 100%: the exhausted marker and the why match", rounded_full)
-check("a login profile moved to its fallback is not an API key in the keys block or the status line", fallback_non_api)
+check("a login profile moved to its fallback: not in the API keys block, still in the status line", fallback_non_api)
 check("plan credits: the 80% warning follows orch's spend counter and limit, not the Console figure", credits_warning)
 check("Telegram: UTF-16 limits, a single over-long line, and a block under a digest all stay within 4096",
       telegram_cuts)

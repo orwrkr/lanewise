@@ -25,9 +25,9 @@
   in italics, the `→` advice. The pinned status, `orch telegram send --status`, the Claude block under a digest and the
   changes the hooks send all use it; the pinned status is no longer plain text (plain only if Telegram refuses the
   HTML, then without any tag). A balance's age shows on the phone only past 30 minutes, so the pinned status does
-  not change every minute; a digest with the Claude block under it stays within Telegram's 4096 characters; a status
-  cut to that length closes its tags; the limit-watch question lists all three answers. The Claude Code status line
-  (`orch statusline`) is unchanged.
+  not change every minute; every message stays within Telegram's 4096 characters as it counts them (an emoji is two),
+  a digest with the Claude block under it too; a status cut to that length closes its tags; the limit-watch question
+  lists all three answers. The Claude Code status line (`orch statusline`) is unchanged.
 - One block model, three renderers (terminal, brief, Telegram HTML), so a figure reads the same everywhere.
 
 ## 0.56.0

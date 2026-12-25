@@ -747,12 +747,12 @@ def _claude_block(where=None):
 
     def tight(why, short):
         """The verdict, the reason and the advice of a tight Claude; a window at 100% is TIGHT (exhausted), and the
-        reason says which. The weekly wording stays when the week is tight, so the status line reads it as before."""
-        full = status_used_up(five, week)
+        reason says which. A tight week keeps its own reason beside that: the status line reads the binding limit
+        from it (short_mode). A week that is not the tight one (no weekly reserve) is not named used up."""
+        full = status_used_up(five, week if week_tight else None)
         status_tight(block, exhausted=bool(full))
         if full:
-            why = "%s; %s" % (why, full[0]) if "weekly limit is tight" in why else full[0]
-            short = full[1]
+            why, short = ("%s; %s" % (why, full[0]) if week_tight else full[0]), full[1]
         status_row(block, "why", why, phone=short)
         status_advice(block, "treat Claude as low (conserve it; offload to %sCodex / DeepSeek)" % (
             "Claude plan credits (orch run claude-sdk), then " if credits_available(where or project_dir()) else ""),

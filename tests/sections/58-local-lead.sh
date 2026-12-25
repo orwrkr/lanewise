@@ -1105,6 +1105,7 @@ print("END")
 EOF
 ended=0
 while IFS= read -r line; do
+  line=${line%$'\r'}               # Python on Windows ends its lines with CRLF
   case "$line" in PASS$'\t'*) ok "${line#PASS$'\t'}" ;; END) ended=1 ;; *) bad "${line#FAIL$'\t'}" ;; esac
 done < "$T/lead-rev.out"
 [[ $ended -eq 1 ]] || bad "the in-process checks did not run to their end"

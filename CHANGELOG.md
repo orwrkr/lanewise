@@ -6,12 +6,13 @@
   reset, without a 5-hour window once its own had passed. That was saved over the true figure, so the status jumped
   between 3% and 56%, read `TIGHT`, and projected several times the real pace. Now a status line reading of an account
   that shows 5-hour windows is old when it has no current one (none, one that cannot be compared, or a passed one that
-  is not newer than the stored one): a response always brings one. Only a later week is taken from it. An account that
-  never shows a 5-hour window is read as before.
+  is not newer than the stored one): a response always brings one. Only a later week is taken from it, so it no longer
+  replaces the operator's `orch budget set` either. An account that never shows a 5-hour window is read as before.
 - **The stored history heals by itself.** What such readings left in the weekly history (a jump of 10 points or more
   after a reset, back toward the share before it, taken back by a later reading) counts in no pace, average, value of a
-  week point or daily limit total. The daily totals are folded again once. Codex is unchanged: its readings carry the
-  time they were measured.
+  week point or daily limit total. Only samples from before the upgrade are judged so; what 0.62.0 saves is never left
+  out. The daily totals are folded again once, when the stored week is one 0.62.0 saved. Codex is unchanged: its
+  readings carry the time they were measured.
 - **After a limit reset the pace starts anew.** Once 24 hours have passed since a reset inside the week, the weekly
   pace and the week's average count from the reset. Until then the pace of the last 7 days still counts, without an
   average. The Claude block's `week pace` row says which. A promotion's usage factor applies as before.

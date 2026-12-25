@@ -646,7 +646,7 @@ def codex_account_label(home):
 def daily_limit_samples():
     """[(account, window, [(time, used %, resets_at)])] of the subscription snapshots: Claude's 5-hour history and
     weekly history plus the current windows, and each Codex account's weekly history plus the current windows.
-    Claude's weekly samples are without what old status line readings left (without_old_readings)."""
+    Claude's weekly samples are without what old status line readings left before 0.62.0 (without_old_readings)."""
     out = []
     try:
         snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
@@ -662,7 +662,7 @@ def daily_limit_samples():
                                             current.get("used"), current.get("resets_at")))
             samples = [s for s in samples if s]
             if window == "seven_day":
-                samples = without_old_readings(sorted(samples, key=lambda s: s[0]))
+                samples = without_old_readings(sorted(samples, key=lambda s: s[0]), clean_since(snap))
             out.append(("claude", window, samples))
     try:
         cache = read_json(CODEX_USAGE_FILE, {}, recover_corrupt=True)
@@ -811,12 +811,18 @@ def daily_fold_limits(store, force=False):
         else store.setdefault("limit_returns", {})
     tails = store.get("limit_tails") if isinstance(store.get("limit_tails"), dict) else store.setdefault("limit_tails", {})
     changed = False
+    try:            # read before the samples: once the stored week is clean it stays so
+        clean = week_is_clean(read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True))
+    except StateError:
+        clean = False
     groups = daily_limit_samples()
     if not store.get("limits_repaired"):
         daily_repair_limits(store, groups, t)
-        store["limits_repaired"] = store["old_readings_healed"] = 1
+        store["limits_repaired"] = 1
         changed = True
-    elif not store.get("old_readings_healed"):    # once: Claude's weekly points folded from what old readings left
+    # Once: Claude's weekly points folded from what old readings left. Not before the stored week is one that 0.62.0 or
+    # later saved: an old one stands until a later reading takes it back, and the totals would keep it as used.
+    if clean and not store.get("old_readings_healed"):
         daily_repair_limits(store, [g for g in groups if g[:2] == ("claude", "seven_day")], t)
         store["old_readings_healed"] = 1
         changed = True

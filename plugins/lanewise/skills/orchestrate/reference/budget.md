@@ -239,7 +239,7 @@ week waits until the window you named has passed. After a switch to an account w
 `orch budget clear` starts afresh. Codex keeps its newest reading whatever the share.
 A free limit reset lowers both windows and moves neither reset time, so its first reading looks old; it is saved when its week stands 10 points or more below where the week was as this
 5-hour window opened, which no older reading of the window can show, and idle sessions' readings from before the reset
-are then dropped until the window passes. When the week was that low already at the opening (or no sample says), the
+(their week at that share or above) are then dropped until the window passes. When the week was that low already at the opening (or no sample says), the
 new figures show with the next 5-hour window; `orch budget set` corrects them at once.
 
 A **limit reset** lowers a figure before its scheduled reset, in these ways: a free reset (above); Claude's own early reset (a new 5-hour

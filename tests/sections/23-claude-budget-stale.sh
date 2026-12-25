@@ -166,7 +166,7 @@ usage_write '{"five_hour": win(80, -12000, -12000), "seven_day": win(10, 4000, -
 rw=$(usage_reset seven_day)
 slo 12 $rw >/dev/null
 week_is 12 "never lost: a 5-hour window last shown over a week ago no longer marks readings as old"
-usage_write '{"five_hour": win(3, 120, -5), "seven_day": win(10, 4000, -5), "five_seen": at(-12000)}'
+usage_write '{"five_hour": win(3, 120, -5), "seven_day": win(10, 4000, -5), "five_seen": at(-12000), "updated": at(-5)}'
 rw=$(usage_reset seven_day)
 slo 56 $rw >/dev/null
 week_is 10 "old week: a later 5-hour window saved by an older orch counts beside the one 0.62.0 had recorded"
@@ -291,6 +291,60 @@ def after_a_report():
     after = reading((2, H(3)), (29, RW), H(0.2))
     assert (after["five_hour"]["used"], after["seven_day"]["used"]) == (2, 29), after
     assert reading(None, (56, RW), H(0.3))["seven_day"]["used"] == 29
+
+
+def report(five, week=None, at=M):                     # orch budget set at `at`
+    with mock.patch.object(m, "now", return_value=at):
+        m.save_usage({k: {"used": float(w[0]), "resets_at": m.iso(w[1])}
+                      for k, w in (("five_hour", five), ("seven_day", week)) if w}, "operator")
+
+
+def shares(snap):
+    return snap["five_hour"]["used"], snap["seven_day"]["used"]
+
+
+def each_source():
+    """A window keeps its own source, whoever saved the other one."""
+    m.USAGE_SNAPSHOT.unlink()                          # a report without --week: the week is still a reading's
+    reading((40, H(2)), (60, RW), H(-0.5))
+    report((50, H(2)), at=H(-0.4))
+    assert shares(reading((30, H(2)), (55, RW))) == (50, 60)
+    assert shares(reading((41, H(2)), (61, RW))) == (41, 61)
+    m.USAGE_SNAPSHOT.unlink()                          # the operator's week, kept by a reading without one, never fell
+    m.write_json(m.PROMO_FILE, {"version": 1, "windows": [], "resets": [{"provider": "claude", "by": m.iso(H(48))}]})
+    try:
+        report((20, H(4)), (80, RW), H(-0.5))
+        reading((25, H(4)), None, H(-0.4))
+        assert shares(reading((30, H(4)), (50, RW))) == (30, 50)
+        assert not m.read_json(m.PROMO_FILE, {})["resets"][0].get("used"), m.read_json(m.PROMO_FILE, {})
+        assert shares(reading((31, H(4)), (5, RW), H(0.1))) == (31, 5)         # a reading's week that falls does
+        assert m.read_json(m.PROMO_FILE, {})["resets"][0].get("used")
+    finally:
+        m.PROMO_FILE.unlink()
+    before = snapshot([], 31)                          # an older orch: the operator's window kept beside a reading's week
+    before["five_hour"]["updated"] = m.iso(H(-0.3))
+    m.write_json(m.USAGE_SNAPSHOT, before)
+    after = reading(None, (32, RW))
+    assert after["seven_day"]["used"] == 32 and m.five_hour_seen(after) is None, after
+
+
+def before_a_free_reset():
+    """A free reset moves no reset time. A session's reading from before it, with shares no reading had shown."""
+    for told in (False, True):                         # `told`: the operator reports the reset first
+        m.write_json(m.USAGE_SNAPSHOT, dict(snapshot([(-20, 50), (-2, 55), (-0.9, 60)], 60), five_hour={
+            "used": 30.0, "resets_at": m.iso(H(4)), "updated": m.iso(H(-0.2))}))
+        if told:
+            report((0, H(4)), (0, RW))
+        assert shares(reading((1, H(4)), (2, RW), H(0.1))) == (1, 2)
+        for five, week in ((60, 62), (30, 60), (5, 55)):
+            after = reading((five, H(4)), (week, RW), H(0.5))
+            assert shares(after) == (1, 2) and not [h for h in after["week_history"][3:] if h[1] > 2], after
+        assert shares(reading((70, H(4)), (9, RW), H(1))) == (70, 9)
+    old = dict(snapshot([(-20, 50), (-2, 55), (-1, 2)], 2),                    # recorded by an older orch: no heal by it
+               limit_reset={"resets_at": m.iso(H(4)), "floor": 55.0, "five": 30.0, "week": 60.0})
+    m.write_json(m.USAGE_SNAPSHOT, old)
+    after = reading((60, H(4)), (62, RW))
+    assert shares(after) == (2, 2) and "week_history_healed" not in after, after
 
 
 def two_resets():
@@ -443,6 +497,8 @@ def named():
 
 check("newer or older: every 5-hour window and week of a reading against every kind of stored numbers", table)
 check("newer or older: after the operator's report, readings with and without 5-hour windows", after_a_report)
+check("newer or older: each stored window has its own source, for the readings and for a free reset's mark", each_source)
+check("newer or older: a reading from before a free reset, whatever its shares, and no heal by it", before_a_free_reset)
 check("newer or older: two limit resets, with idle sessions from before each", two_resets)
 check("healed: the old readings and the falls after them count in no pace", healed)
 check("healed: genuine rises and resets are left as they are", kept)
@@ -463,4 +519,4 @@ while IFS= read -r line; do
     "BAD "*) bad "${line#BAD }"; cat "$T/heal.out" ;;
   esac
 done < "$T/heal.out"
-[[ $(grep -c '^OK \|^BAD ' "$T/heal.out") -eq 13 ]] || { bad "the healing checks did not all run"; cat "$T/heal.out"; }
+[[ $(grep -c '^OK \|^BAD ' "$T/heal.out") -eq 15 ]] || { bad "the healing checks did not all run"; cat "$T/heal.out"; }

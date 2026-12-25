@@ -62,18 +62,23 @@ def window_figures(window):
     return (used, reset) if reset else None
 
 
-def five_hour_by(snap, source):
-    """window_figures of the stored 5-hour window when `source` ("statusline", "operator") reported it, else None. A
-    window kept through a save without one carries its own `source`: that save may be another's (save_usage)."""
-    five = snap.get("five_hour") if isinstance(snap.get("five_hour"), dict) else {}
-    return window_figures(five) if (five.get("source") or snap.get("source")) == source else None
+def window_source(snap, name):
+    """Who reported the stored window, "statusline" or "operator". An older orch kept that for its last save only: of a
+    window it saved before that the source is unknown (None), which proves nothing."""
+    own = (snap.get(name) or {}).get("source")
+    return own or (snap.get("source") if measured_at(snap, name) == parse_iso(snap.get("updated") or "") else None)
+
+
+def window_by(snap, name, source):
+    """window_figures of the stored window when `source` reported it, else None."""
+    return window_figures(snap.get(name)) if window_source(snap, name) == source else None
 
 
 def five_hour_seen(snap):
     """The reset time of the newest 5-hour window a status line reading has shown (`five_seen` in the snapshot, which an
     operator's report leaves alone; the stored window of a snapshot an older orch wrote), else None."""
     seen = parse_iso(str(snap.get("five_seen") or ""))
-    stored = five_hour_by(snap, "statusline")
+    stored = window_by(snap, "five_hour", "statusline")
     return max(filter(None, (seen, stored and stored[1])), default=None)
 
 
@@ -86,7 +91,7 @@ def has_five_hour_windows(snap, week, t):
     seen = five_hour_seen(snap)
     if seen and (t - seen).total_seconds() < FIVE_HOUR_KNOWN_H * 3600:
         return True
-    told = five_hour_by(snap, "operator")
+    told = window_by(snap, "five_hour", "operator")
     try:
         return bool(told and week) and told[1] > t and \
             abs(week[0] - float(snap["seven_day"]["used"])) >= PROMO_RESET_DROP
@@ -99,33 +104,32 @@ def newer_reading(snap, windows, t):
     windows of a reading come from one response, so it is judged whole, by the first of these that tells:
     1. The 5-hour window: a later one starts only after an earlier one, also at a limit reset, which opens a new one.
     2. The week: a later one is newer, even without a 5-hour window.
-    3. No current 5-hour window (none, or a passed one) though responses to this account bring one: old, however long
+    3. A free limit reset (orch promo) that a reading has shown: it lowers both shares and moves no reset time, so a
+       reading of that 5-hour window with the week of before is old (before_reset_in_window).
+    4. No current 5-hour window (none, or a passed one) though responses to this account bring one: old, however long
        the session was idle (has_five_hour_windows).
-    4. The operator's report has no shares to compare with: the reading replaces it.
-    5. The 5-hour share, which only grows within its window. A free limit reset (orch promo) lowers it and moves no
-       reset time: the week shows that one (reset_in_window), and which readings are from before it
-       (before_reset_in_window). A stored week that came without a 5-hour window gives way to a reading with one.
-    6. The week's share, which only grows within its week."""
+    5. The 5-hour share, which only grows within its window, unless the week shows such a reset (reset_in_window). A
+       stored week that came without a 5-hour window gives way to a reading with one.
+    6. The week's share, which only grows within its week.
+    Shares are compared with a status line's window only: a reading replaces what the operator reported."""
     five, week = window_figures(windows.get("five_hour")), window_figures(windows.get("seven_day"))
-    was_five, was_week = five_hour_by(snap, "statusline"), window_figures(snap.get("seven_day"))
+    was_five, was_week = [window_by(snap, k, "statusline") for k in ("five_hour", "seven_day")]
+    stored_week = window_figures(snap.get("seven_day"))
     seen, current = five_hour_seen(snap), five is not None and five[1] > t
     if five and seen:
         moved = (five[1] - seen).total_seconds()
         if abs(moved) >= PROMO_SAME_RESET_SECONDS:
             return moved > 0
-    if week and was_week and (week[1] - was_week[1]).total_seconds() >= WEEK_NEW_WINDOW_H * 3600:
+    if week and stored_week and (week[1] - stored_week[1]).total_seconds() >= WEEK_NEW_WINDOW_H * 3600:
         return True
+    if before_reset_in_window(snap, windows):
+        return False
     if not current and has_five_hour_windows(snap, week, t):
         return not isinstance(snap.get("seven_day"), dict)       # with no week stored it is all there is
-    if snap.get("source") != "statusline":
+    if current and reset_in_window(snap, windows, t):
         return True
-    if current and was_five:
-        if before_reset_in_window(snap, windows):
-            return False
-        if reset_in_window(snap, windows, t):
-            return True
-        if five[0] != was_five[0]:
-            return five[0] > was_five[0]
+    if current and was_five and five[0] != was_five[0]:
+        return five[0] > was_five[0]
     if current and week_came_alone(snap):
         return True
     if week and was_week and abs((week[1] - was_week[1]).total_seconds()) < PROMO_SAME_RESET_SECONDS:
@@ -213,40 +217,38 @@ def week_reset_seen(history, used, reset, measured):
 
 
 def reset_in_window(snap, windows, t):
-    """{resets_at, floor, five, week} when a status line reading shows a limit reset that moved no reset time: both its
-    windows are the stored ones, and its week stands PROMO_RESET_DROP points or more below `floor`, the week's share
-    when this 5-hour window opened (the last week_history sample before that), which no older reading of this window can
-    do. `five` and `week` are the shares before the reset. None otherwise, or when no sample says what the floor is."""
-    old, new = [[window_figures(w.get(k)) for k in ("five_hour", "seven_day")] for w in (snap, windows)]
-    if None in old + new:
+    """{resets_at, floor} when a status line reading shows a limit reset that moved no reset time: its 5-hour window is
+    the newest one shown, and its week stands PROMO_RESET_DROP points or more below `floor`, the week's share when that
+    window opened (the last week_history sample before that), which no older reading of the window can do. None
+    otherwise, or when no sample says what the floor is."""
+    five, week = [window_figures(windows.get(k)) for k in ("five_hour", "seven_day")]
+    seen, was, floor = five_hour_seen(snap), window_by(snap, "seven_day", "statusline"), None
+    if not (five and week and seen) or five[1] <= t or \
+            abs((five[1] - seen).total_seconds()) >= PROMO_SAME_RESET_SECONDS:
         return None
-    if any(o[1] <= t or abs((n[1] - o[1]).total_seconds()) >= PROMO_SAME_RESET_SECONDS for o, n in zip(old, new)):
-        return None
-    opened, floor = old[0][1] - dt.timedelta(hours=5), None
     for h in snap.get("week_history") or []:
         if not (isinstance(h, list) and len(h) == 3):
             continue
         at, share = parse_iso(str(h[0])), window_figures({"used": h[1], "resets_at": h[2]})
-        if at and share and at <= opened and abs((share[1] - old[1][1]).total_seconds()) < PROMO_SAME_RESET_SECONDS:
+        if at and share and at <= five[1] - dt.timedelta(hours=5) and \
+                abs((share[1] - week[1]).total_seconds()) < PROMO_SAME_RESET_SECONDS:
             floor = share[0]
     # a stored week already under the floor: the reset is behind it, and a lower reading is only an older one since
-    if floor is None or old[1][0] < floor or round(floor - new[1][0], 6) < PROMO_RESET_DROP:
+    if floor is None or (was and was[0] < floor) or round(floor - week[0], 6) < PROMO_RESET_DROP:
         return None
-    return {"resets_at": iso(old[0][1]), "floor": floor, "five": old[0][0], "week": old[1][0]}
+    return {"resets_at": iso(five[1]), "floor": floor}
 
 
 def before_reset_in_window(snap, windows):
-    """True for a reading an idle session kept from before the limit reset recorded in the snapshot (reset_in_window):
-    the same 5-hour window, with shares it could show between its opening and the reset."""
+    """True for a reading from before the limit reset recorded in the snapshot (reset_in_window): of the same 5-hour
+    window, its week at or above the floor, whatever its shares: not every session's reading was saved before the reset.
+    A true reading gets there only by using that much of the week (PROMO_RESET_DROP points at least) in what is left of
+    the window; it then waits for the next window."""
     seen = snap.get("limit_reset") if isinstance(snap.get("limit_reset"), dict) else {}
     five, week = window_figures(windows.get("five_hour")), window_figures(windows.get("seven_day"))
-    opened = parse_iso(str(seen.get("resets_at") or ""))
-    if not (five and week and opened) or abs((five[1] - opened).total_seconds()) >= PROMO_SAME_RESET_SECONDS:
-        return False
-    try:
-        return five[0] <= float(seen["five"]) and float(seen["floor"]) <= week[0] <= float(seen["week"])
-    except (KeyError, TypeError, ValueError):
-        return False
+    floor = window_figures({"used": seen.get("floor"), "resets_at": seen.get("resets_at")})
+    return bool(five and week and floor) and week[0] >= floor[0] and \
+        abs((five[1] - floor[1]).total_seconds()) < PROMO_SAME_RESET_SECONDS
 
 
 @locked("home")
@@ -258,22 +260,21 @@ def save_usage(windows, source):
     (promo_mark_used)."""
     snap = read_json(USAGE_SNAPSHOT, {}, recover_corrupt=True)
     t = now()
-    mine = snap.get("source") == "statusline"         # an operator's estimate is not a reading to compare with
     seen, relief = five_hour_seen(snap), None
     if source == "statusline":
         if not newer_reading(snap, windows, t):
             return
-        relief = reset_in_window(snap, windows, t) if mine else None
+        relief = reset_in_window(snap, windows, t)
         shown = window_figures(windows.get("five_hour"))
         seen = max(filter(None, (seen, shown and shown[1])), default=None)
         windows = {k: v for k, v in windows.items() if (window_figures(v) or (0, t))[1] > t}
         if not windows:
             return
+    windows = {k: dict(v, source=source) for k, v in windows.items()}
     stale = any((t - (measured_at(snap, k) or t - dt.timedelta(days=1))).total_seconds() > 60 for k in windows)
-    if all({f: snap.get(k, {}).get(f) for f in v} == v for k, v in windows.items()) \
-            and snap.get("source") == source and not stale:
+    if all({f: snap.get(k, {}).get(f) for f in v} == v for k, v in windows.items()) and not stale:
         return                     # the status line refreshes often: write only on a change (or once a minute)
-    if source == "statusline" and mine and not week_came_alone(snap):
+    if source == "statusline" and window_by(snap, "seven_day", "statusline") and not week_came_alone(snap):
         # first: with its lock busy this reading waits for the next one
         promo_mark_used("claude", snap.get("seven_day"), windows.get("seven_day"), t)
     if relief:
@@ -290,7 +291,7 @@ def save_usage(windows, source):
         if isinstance(snap.get(name), dict):
             if not snap[name].get("updated"):
                 snap[name]["updated"] = snap.get("updated")
-            snap[name].setdefault("source", snap.get("source"))
+            snap[name]["source"] = window_source(snap, name)
     snap.update({k: dict(v, updated=iso(t)) for k, v in windows.items()}, updated=iso(t), source=source)
     five = windows.get("five_hour")
     if five:

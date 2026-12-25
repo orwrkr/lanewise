@@ -584,11 +584,17 @@ def cmd_run(a):
         raise SystemExit("orch: no prompt (pass text, --prompt-file or stdin)")
     if not prompt.strip():
         raise SystemExit("orch: empty prompt")
-    if provider != "local":                 # a cloud executor would read what its prompt points to
+    if provider != "local" or (agent and not a.private):    # an executor would read what its prompt points to
         problem = private_prompt_text_refusal(prompt, cwd)
-        if problem:
+        if problem and agent:
+            a.private = True
+            print("orch: the prompt names a private path (orch private list) and a local agent may read it: the run is "
+                  "treated as --private, the answer stays in its output.md")
+        elif problem:
             print("orch: %s" % problem, file=sys.stderr)
             return 2
+    if a.private and not a.prompt and not a.task:       # a private run's prompt file: its first line is no title
+        a.task = "private run"
 
     handoff = a.handoff.upper() if a.handoff else None
     if handoff:
@@ -596,7 +602,11 @@ def cmd_run(a):
     run_id = "%s-%s-%s" % (provider[:3], now().strftime("%m%d-%H%M%S"), rand_suffix())
     run_dir = state_dir(create=True) / "runs" / run_id
     run_dir.mkdir(parents=True)
-    (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
+    prompt_file = run_dir / "prompt.md"
+    if a.private and a.prompt_file:     # the adapter reads the file itself: no copy of it in the project folder
+        prompt_file = Path(a.prompt_file).resolve()
+    else:
+        prompt_file.write_text(prompt, encoding="utf-8")
     out_file = run_dir / "output.md"
     log_file = run_dir / "log.txt"
     task = task_title(prompt, a.task)
@@ -618,7 +628,7 @@ def cmd_run(a):
               "private list)", file=sys.stderr)
 
     extra = {"ORCH_MODEL": model or "", "ORCH_EFFORT": effort or "", "ORCH_MODE": a.mode,
-             "ORCH_CWD": str(cwd), "ORCH_PROMPT_FILE": str(run_dir / "prompt.md"),
+             "ORCH_CWD": str(cwd), "ORCH_PROMPT_FILE": str(prompt_file),
              "ORCH_OUTPUT_FILE": str(out_file), "ORCH_RUN_DIR": str(run_dir),
              "ORCH_ROLE_FILE": str(role_file), "ORCH_CONTEXT_FILE": str(context) if context else "",
              "ORCH_ALLOW": "\n".join(a.allow or []),

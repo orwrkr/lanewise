@@ -4,7 +4,8 @@
 """:"
 # The plugin's bin/ is on the Bash tool's PATH in every Claude Code session, and `python3` may be missing there: on
 # Windows there is often only `python`, or the Microsoft Store alias. The search and its cache are those of
-# hooks/run.sh: the interpreter that passed is kept per platform in $ORCH_HOME/.hook-python-<platform>.
+# hooks/run.sh: the interpreter that passed is kept per platform in $ORCH_HOME/.hook-python-<platform>, and used only
+# when it is an absolute path to a file named python* or py*.
 if [ -n "${ORCH_HOME:-}" ]; then
   HOME_DIR="$ORCH_HOME"
 elif [ -d "$HOME/.lanewise" ]; then
@@ -20,9 +21,12 @@ CACHE="$HOME_DIR/.hook-python-${OSTYPE:-posix}"
 if [ -f "$CACHE" ]; then
   CACHED=""
   IFS= read -r CACHED < "$CACHE" 2>/dev/null
-  if [ -n "$CACHED" ] && [ -x "$CACHED" ]; then
-    exec "$CACHED" "$0" "$@"
-  fi
+  case "$CACHED" in
+    /* | ?:/*)
+      case "${CACHED##*/}" in
+        [Pp]ython* | [Pp]y*) [ -f "$CACHED" ] && [ -x "$CACHED" ] && exec "$CACHED" "$0" "$@" ;;
+      esac ;;
+  esac
 fi
 PY=""
 for KIND in real alias; do

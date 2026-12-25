@@ -52,6 +52,23 @@ check '"WebSearch" in a[a.index("--tools") + 1].split(",") and "WebSearch" in r[
 FAKE_CLAUDE=ok DEEPSEEK_API_KEY=sk-env $ORCH run deepseek --model deepseek-flash --effort none --mode write   --allow 'WebSearch' "search and write" >/dev/null; rc=$?
 expect_rc 0 $rc "deepseek write run with a WebSearch rule"
 check '"WebSearch" in a[a.index("--tools") + 1].split(",") and "Edit" in a[a.index("--tools") + 1].split(",")' "tool_policy: an allowed WebSearch rule adds the WebSearch tool (write)"
+# --allow takes permission rules only: Claude Code would read a value that begins with "-" as an option of its own
+rm -f "$FAKE_CLAUDE_LOG"
+for rule in --dangerously-skip-permissions '--add-dir=/' -- 'Read,Bash' 'Bash(git log:*) Bash' 'Bash(npm test'; do
+  out=$(FAKE_CLAUDE=ok DEEPSEEK_API_KEY=sk-env $ORCH run deepseek "--allow=$rule" "x"); expect_rc 2 $? "--allow '$rule' → refused"
+  contains "$out" "is not a permission rule" "…and says so"
+done
+[[ ! -e "$FAKE_CLAUDE_LOG" ]] && ok "…the worker is not started" || bad "a worker ran with a refused rule"
+$PY -B - "$(native "$PLUGIN/adapters")" <<'EOF' && ok "--allow: every shape of a rule passes" || bad "--allow refuses a rule"
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import _claude_headless as H
+rules = ["Bash", "Bash(*)", "Bash(npm test:*)", "Bash(<command>:*)", "Bash(npx playwright@1.61.1 screenshot:*)",
+         'Bash(python -c "print((1), 2)":*)', 'Bash(echo ":)":*)', "WebFetch(domain:api-docs.deepseek.com)", "WebSearch",
+         "Read(//opt/data/**)", "Edit(/**)", "mcp__some-server__tool", "mcp__server__*"]
+os.environ["ORCH_ALLOW"] = "\n".join(rules + ["", "  Bash(make:*)  "])
+assert H.tool_policy()[1] == H.GIT_READ + rules + ["Bash(make:*)"]
+EOF
 FAKE_CLAUDE=ok $ORCH run deepseek "default model" >/dev/null; rc=$?
 expect_rc 0 $rc "deepseek run without --model"
 check 'e["ANTHROPIC_MODEL"] == "deepseek-flash" and a[a.index("--model") + 1] == "deepseek-flash"' "default model deepseek-flash passed to Claude Code"

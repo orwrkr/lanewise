@@ -408,7 +408,7 @@ contains "$out" "PROFILE_OFF local" "…as PROFILE_OFF"
 contains "$out" "orch local scan" "…names orch local scan"
 contains "$out" "orch profile set local" "…and how to set a model"
 lacks "$($ORCH quota show)" "local" "…without an availability block"
-out=$($ORCH status); lacks "$out" "Local models:" "status: no local models line without models"
+out=$($ORCH status); lacks "$out" "Local models" "status: no local models line without models"
 
 $ORCH profile set local box --opt small=ollama:small:7b --opt medium=lmstudio:vendor/small-7b >/dev/null
 $ORCH profile use local box --default >/dev/null

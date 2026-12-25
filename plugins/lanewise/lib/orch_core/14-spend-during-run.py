@@ -260,9 +260,12 @@ def credits_blocks(where):
             status_advice(block, "keep them for a TIGHT Claude week%s" % (
                 " (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d") if surplus_from > now() else ""),
                 phone="keep for a TIGHT Claude week")
-        if f["state"] != "used" and f["limit"] > 0 and f["left"] <= f["limit"] * (1 - SPEND_WARN_PCT / 100.0):
+        warn_limit = _limit_number(resolve_spend(load_spend_limits()[0], scope, where))
+        warn_spent = current_spend(scope, where, records)
+        if f["state"] != "used" and warn_limit and warn_limit > 0 and \
+                warn_spent >= warn_limit * SPEND_WARN_PCT / 100.0:
             # the spend limit's 80% warning, as the API keys block gives it for a key; the verdict stays the forecast's
-            share = 100.0 * (f["limit"] - f["left"]) / f["limit"]
+            share = 100.0 * warn_spent / warn_limit
             status_advice(block, "%s is at %.0f%% of its limit: orch spend" % (scope_name(scope), share),
                           phone="%.0f%% of the limit spent" % share)
         quietly(credits_detail_rows, block, scope, where, f, records)
@@ -309,7 +312,8 @@ def credits_plain_block(scope, where, records, error):
     spent = current_spend(scope, where, records) if records is not None else current_spend(scope, where)
     status_row(block, "spent", "$%.2f of %s (%s)" % (spent, limit_text(limit), counter_cover(config, scope, where)),
                phone="$%.2f of %s spent" % (spent, limit_text(limit)))
-    status_row(block, "forecast", "unavailable (%s)" % (str(error) or type(error).__name__), phone=False)
+    status_row(block, "forecast", "unavailable (%s)" % (str(error) or type(error).__name__),
+               phone="forecast unavailable")
     quietly(credits_fallback_rows, block, scope, where)
     return block
 
@@ -377,7 +381,7 @@ def spend_status_items(where):
     the limit is off, and no account part before a balance was ever fetched). A provider whose active profile is a
     fallback also says so: 'fallback: DeepSeek@client at its limit; est. $0.99/$12'. The session part puts each text in
     parentheses after the counter of the same account. Reads files only: no network."""
-    active = active_profiles(where)
+    active = [(prof, scope) for prof, scope in active_profiles(where) if scope]
     notes = {prof.label: "fallback: %s %s" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
                                               fallback_cause_words(prof.fallback_cause))
              for prof, _ in active if prof.fallback_from}

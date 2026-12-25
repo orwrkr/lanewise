@@ -29,10 +29,10 @@ def status_tight(block, exhausted=False):
 
 
 def status_used_up(five, week):
-    """(why, phone) naming the subscription windows at 100%: 'the 5-hour window is used up'; None when neither is.
-    `five`, `week`: a window whose first item is its used share, or None."""
+    """(why, phone) naming the subscription windows shown at 100%: 'the 5-hour window is used up'; None when neither
+    is. `five`, `week`: a window whose first item is its used share, or None."""
     full = [(name, short) for name, short, w in (("the 5-hour window", "5h window", five), ("the week", "week", week))
-            if w and w[0] >= 100]
+            if w and pct(w[0]) >= 100]
     if not full:
         return None
     why = "%s %s used up" % (" and ".join(n for n, _ in full), "are" if len(full) > 1 else "is")

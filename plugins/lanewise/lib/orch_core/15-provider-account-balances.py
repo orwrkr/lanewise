@@ -407,7 +407,7 @@ def api_keys_block(where):
     figure for the account with its age, the last failed fetch or that there is no balance API, a session budget, a
     fallback. A Claude plan's API credits have their own block (credits_blocks). Never fails: None."""
     try:
-        active = active_profiles(where)
+        active = [(prof, scope) for prof, scope in active_profiles(where) if scope]
         notes = {prof.label: "fallback for %s (%s)" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
                                                        fallback_cause_words(prof.fallback_cause))
                  for prof, _ in active if prof.fallback_from}

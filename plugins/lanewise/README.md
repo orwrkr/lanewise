@@ -286,38 +286,66 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
   (`**/node_modules/**/*.key`); a path there still matches it, only a search over the parent, and the check before
   `orch run` or a manual task, does not look (a certificate bundle in `.venv` would refuse every run). Nothing is
   remembered between two checks: each one looks at the folder again.
-- **Bash, PowerShell and Monitor are best effort.** The command is only read, never run or expanded (PowerShell by its
-  own quoting: a backslash is a plain character, the backtick escapes), by two rules. **A word** that is a private
-  path (after `~`, `..`, quotes, `=`, `$(…)` and `cd`), or a wildcard that expands to one, is denied. **A folder that
-  holds a private path** is denied to a program that reads, copies, moves, deletes or changes what it is given
-  (`grep`, `rg`, `git grep`, `find -exec`, `tar`, `zip`, `cp`, `mv`, `rm`, `chmod`, `Copy-Item`, `Move-Item`,
-  `Remove-Item`, `robocopy`, `xcopy`, `Compress-Archive`, `scp`, `rsync`, `diff`, `cat`, `Get-Content`, `sed`, `git mv`,
-  `git rm`, …): every folder the command names, the destination of a copy or a move included (write
-  `mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`), the folders a wildcard expands to, and for a search that names no
-  path the folder it runs in. A program that lists names counts the same when its output goes on to one that reads
-  the files it is given
-  (`ls | xargs cat`, `Get-ChildItem -Recurse | Get-Content`, `git ls-files | xargs cat`, `cat $(git ls-files)`).
-  `rg` counts only files git does not ignore, unless it has `--no-ignore`, `-u`, `--hidden` or a `--glob` that
-  includes files (then every private file under the folder counts: the Grep tool's `glob` is read exactly, a shell
-  command's is not), or is given an ignored folder; `git add -A`/`.`/a folder, `git commit -a`, `git stash -u`,
-  `git clean` and `git archive` count the same files (with `add -f`, `stash --all` or `clean -x`, every file). The
-  denial says how to rephrase: name the files, or folders that hold no private path. A mere mention is denied too
-  (`echo secret.txt`), except to a program that shows
-  names only (`ls`, `dir`, `Get-ChildItem`, `stat`, `du`, `tree`, `test`, `find` without `-exec`, `fd` without `-x`,
-  `git ls-files`, …) and whose output goes to no program that reads the files it names; the `--input` values of an
+- **Bash, PowerShell and Monitor: what the shell guard is, and is not.** It keeps the ordinary commands of an agent
+  that means no harm away from private files. It is **not a wall against a command built to get around it**: code
+  handed to an interpreter (`python -c …`, a here-document), a script file, a name that is encoded or computed (a
+  variable, a file of names, `eval`), an alias or a function. Nothing that reads the text of a command can stop
+  those, and a finding that needs one is not a defect of the guard. What does stop them is outside Lanewise: a
+  separate operating-system account for the agent, a sandbox (a container, a VM), or keeping the file where that
+  account cannot read it.
+  The command is only read, never run or expanded (PowerShell by its own quoting: a backslash is a plain character,
+  the backtick escapes), by two rules.
+  **A word** that is a private path (after `~`, `..`, quotes, `=`, `$(…)` and `cd`), or a wildcard that expands to
+  one, is denied, a mere mention (`echo secret.txt`) and the target of a redirection included. The exception is a
+  program that shows names only (`ls`, `dir`, `Get-ChildItem`, `stat`, `du`, `tree`, `test`, `find` without `-exec`,
+  `fd` without `-x`, `rg --files`, `git ls-files`, …) and whose output goes to no program that takes the names.
+  **A folder that holds a private path** is denied to every program that is not known to be harmless. The guard
+  keeps a short list of programs that show names or open nothing (`ls`, `find`, `stat`, `echo`, `cd`, `mkdir`, …)
+  and takes any other for one that reads, copies, moves, deletes or changes what it is given: a program it has never
+  heard of is denied, not let through. That holds for every folder among the command's words, the destination of a
+  copy or a move included (write `mv pub/a.txt ./a.txt`, not `mv pub/a.txt .`), and the folders a wildcard expands
+  to. So `docker build .`, `rsync -a . host:x`, `tar czf x.tgz .` and `python tool.py .` are denied in a folder that
+  holds a private path, like `cp -r . /tmp/x`: name the folders that hold none.
+  **A program with no folder among its words is not judged, and reads what it likes in the folder it runs in:**
+  `npm test`, `python -m pytest`, `make`, `git commit`, `git status` go on working beside private files. The same
+  holds for the **tools that work on a project** and do not show its files, when a folder is named to them: linters,
+  formatters, type checkers, test runners, builders, package managers and script runners (`eslint`, `prettier`,
+  `black`, `ruff`, `mypy`, `pytest`, `make`, `cmake`, `cargo`, `go`, `npm`, `pip`, `uv`, `claude`, …, also as
+  `python -m pytest`). `eslint .`, `pip install -e .`, `cmake ..` and `npm run build` work; a private file named to
+  one of them is denied, and so are the names a lister feeds it (`eslint $(ls)`).
+  A search that names no path is judged over the folder it runs in (`rg x`, `grep -r x`, `git grep x`,
+  `find -exec`, `Select-String`), also after `if`, `then`, `do`, `while` or `!` and behind a program that only starts
+  another (`sudo`, `env`, `time`, `xargs`, `watch`, …). A quoted string is read as a command for a program that may
+  run it (`bash -c "…"`, `ssh host "…"`); to one that takes text (`echo`, `grep`, `git commit -m`) it is words, read
+  by the first rule only. So are the lines of a here-document (a commit message, a file's content, code for an
+  interpreter), unless a shell or `ssh` reads them (`bash <<EOF`): then they are commands. A `$(…)` in a string or
+  in a here-document runs, and is judged. A program that lists names counts like a reader when its output goes on to a program
+  that takes the names: as the words of a command (`cat $(ls)`, `for f in $(ls)`), or through a pipe unless the next
+  program only reads text (`grep`, `head`, `sort`, `wc`, `Select-Object`, `Where-Object`, …, and `cat` in a POSIX
+  shell; in PowerShell `cat` is `Get-Content` and takes the names); so
+  `ls | xargs cat`, `Get-ChildItem -Recurse | Remove-Item` and `git ls-files | xargs cat` are denied where
+  `ls | wc -l` is not.
+  `rg` and `git` count only files git does not ignore: `rg` unless it has `--no-ignore`, `-u`, `--hidden` or a
+  `--glob` that includes files (its globs are read as the Grep tool's `glob`), or is given an ignored folder; git
+  unless it takes ignored files too (`add -f`, `stash --all`, `clean -x`, `grep --no-index`, `ls-files -o`).
+  `git add -A`, `commit -a`, `stash -u`, `clean` and `archive` are judged over the whole working tree. After
+  `git -C DIR`, `tar -C DIR` and `make -C DIR` the words are found in DIR. The denial says how to rephrase.
+  The `--input` values of an
   `orch run local --private` command, and the operands of `orch private add|check`, are not read as paths, and only
   when `orch` itself is the program of the command. A URL (`https://host/…`) or `user@host:path` is not read as a
   path, and a path on another machine (`\\server\share\…`) is judged by its text alone: the guard never connects to
-  a host a command names. **Left open on purpose:** a script, a variable, `git diff` / `git log -p` of a tracked
-  private file, a bare name for a file that does not exist yet (`echo x > secret.key`: writing, not reading), links
-  that a recursive reader follows, a file that becomes private between the check and the read, a file name with a
-  backslash in it on Linux and macOS, a Windows volume path (`\\?\Volume{…}\…`), and other MCP servers' tools.
+  a host a command names. **Left open besides:** `git diff` / `git log -p` of a tracked private file, a bare name
+  for a file that does not exist yet (`echo x > secret.key`: writing, not reading), the output of a loop or a group
+  piped on (`for …; done | xargs cat`), a `cd` in the background, text piped into a shell (`cat <<EOF | bash`), a
+  file that becomes private between the check and
+  the read, a file name with a backslash in it on Linux and macOS, a Windows volume path (`\\?\Volume{…}\…`), and
+  other MCP servers' tools.
 - **The list and its surroundings are guarded.** `Edit`/`Write` of `private_paths.json`, of the hook's interpreter
   cache or of the launcher's code cache (`.pycache/orch_core.*.bin`) is denied; so is a
   shell command with a word that resolves (quotes, wildcards and `..` undone) to one of them, or that gives the
-  folder `~/.lanewise` itself or the cached interpreter to a program that reads, copies, moves, deletes or changes
-  what it is given (`mv`, `rm -r`, `chmod`, `chown`, `cp`; looking with `ls` is fine, and so is running the
-  interpreter) or writes it with a redirection. `orch private remove` from
+  folder `~/.lanewise` itself or the cached interpreter to a program that is not known to be harmless (`mv`,
+  `rm -r`, `chmod`, `tar`; looking with `ls` is fine, and so is running the interpreter) or writes it with a
+  redirection. `orch private remove` from
   a guarded shell is denied: only the operator removes a rule, in their own terminal or with `!` (`orch private add`
   stays open to the orchestrator). The launcher runs the cached interpreter only if it is an absolute path to a file
   named `python*` or `py*`. Anyone who can already run arbitrary code as you is not stopped: this is a guard against
@@ -345,8 +373,8 @@ orch run local --private --input clients/a.txt "Summarize it."   # the only lane
 - **`codex`** is guarded by that refusal alone. **`claude`, `claude-sdk` and `deepseek`** run a headless Claude Code
   with hooks off or no plugin installed, so they never load the guard either; the same refusal is their protection.
 - **If the list cannot be read** (broken JSON, an unknown version, an invalid glob), the guard denies the file and
-  shell tools for every path and `orch run` starts no executor until it is fixed (`orch private list` says what is
-  wrong). `orch status` and the session start show a `Private paths` block (`covered   3 rules, 12 files (…)`) when the
+  shell tools for every path and `orch run` starts no executor, the local one included, until it is fixed
+  (`orch private list` says what is wrong). `orch status` and the session start show a `Private paths` block (`covered   3 rules, 12 files (…)`) when the
   project has any.
 
 ## Usage

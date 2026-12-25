@@ -46,9 +46,11 @@ else
   HOME_DIR="$BASE/.lanewise"
 fi
 if [ "${1:-}" = private-guard ]; then
-  # `-e` is false for "no such file" and for "cannot look": the fast exit needs a folder that can be searched
-  if [ ! -d "$HOME_DIR" ]; then exit 0; fi
-  if [ -x "$HOME_DIR" ] && [ ! -e "$HOME_DIR/private_paths.json" ] && [ ! -L "$HOME_DIR/private_paths.json" ]; then exit 0; fi
+  # `-e` is false for "no such file" and for "cannot look": the fast exit needs a folder that can be searched, or
+  # nothing at all where it would be (a file or a broken link there goes on to the guard, which denies)
+  if [ ! -e "$HOME_DIR" ] && [ ! -L "$HOME_DIR" ]; then exit 0; fi
+  if [ -d "$HOME_DIR" ] && [ -x "$HOME_DIR" ] && [ ! -e "$HOME_DIR/private_paths.json" ] \
+     && [ ! -L "$HOME_DIR/private_paths.json" ]; then exit 0; fi
 fi
 CACHE="$HOME_DIR/.hook-python-${OSTYPE:-posix}"
 if [ -f "$CACHE" ]; then

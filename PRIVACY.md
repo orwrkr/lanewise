@@ -105,10 +105,16 @@ directories and globs, never content), and Lanewise enforces it on your machine:
   leaves a private `@import` of the project's instructions out of what it hands a cloud executor. `orch run local
   --private` is the one way to process them, with a model on this machine (named with `--input`, or read by an
   agent run, which is always treated as `--private` there). An unreadable list denies instead of allowing.
-- **Best effort.** Bash, PowerShell and Monitor commands are checked as text: a command can still read a private file
-  in a way that check does not see (a script, a variable, `git diff` or `git log -p` of a tracked private file, a bare
-  name for a file that does not exist yet, another program, a file that becomes private between the check and the
-  read), and tools of other MCP servers are not checked. The answer of a private run (`output.md` in its run folder)
+- **The shell guard is not a wall.** Bash, PowerShell and Monitor commands are checked as text. That keeps the
+  ordinary commands of an agent that means no harm away from private files: a word that names one is denied, and so
+  is a folder that holds one when it is given to any program not known to be harmless. It does not stop a command
+  built to get around it: code handed to an interpreter, a script file, a name that is encoded or computed (a
+  variable, a file of names), an alias. Only something outside Lanewise does: a separate operating-system account or
+  a sandbox for the agent, or keeping the file where that account cannot read it. A program with no folder among its
+  words (`npm test`, `make`, `git commit`) is not judged and reads what it likes in the folder it runs in; so does a
+  tool that works on a project when a folder is named to it (a linter, a builder, a package manager: `eslint .`). Also not
+  seen: `git diff` or `git log -p` of a tracked private file, a bare name for a file that does not exist yet, a file
+  that becomes private between the check and the read. Tools of other MCP servers are not checked. The answer of a private run (`output.md` in its run folder)
   is not denied: the session is told not to read it. A private file that git ignores does not count for a search that
   skips ignored files (`Grep`, `rg`), where it is certain that it does. A search
   for a rule that starts with `**` does not walk dependency and build folders (`node_modules`, `.venv`, `build`, …)

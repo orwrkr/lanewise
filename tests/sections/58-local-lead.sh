@@ -344,9 +344,18 @@ out=$(FAKE_NOISE='not a spec' FAKE_NOISE_ONLY=1 launch); rc=$?
 contains "$out" "printed no launch spec: a model it loaded may still be loaded" "…saying a model may still be loaded"
 not_led "…no session"
 rm -f "$ORCH_HOME/adapters/local"
-# --dry-run and --window: the checks, no load, no file written
+# --dry-run and --window: the checks, no load, no unload, no file written (an instance an earlier run left loaded,
+# and its note, are there)
 lreset_lead; printf '131072' > "$LD/lm-max-ctx"
 rm -rf "$ORCH_HOME/lead/launch"
+printf '{"vendor/small-7b": [["left-inst", 4096]]}' > "$LD/lm-loaded"
+printf '{"loaded": {"lmstudio left-inst": {"backend": "lmstudio", "url": "http://127.0.0.1:%s", "model": "vendor/small-7b", "instance": "left-inst", "context": 4096}}}' "$LPORT" > "$ORCH_HOME/.local-loaded.json"
+cp "$ORCH_HOME/.local-loaded.json" "$T/left-note.json"
+left_alone() {    # left_alone <name>: nothing was unloaded and the notes are as they were
+  lcheck '[r for r in l if r["path"] == "/api/v1/models/unload"] == []' "$1"
+  lstate 's.get("vendor/small-7b") == [["left-inst", 4096]]' "…it stays loaded"
+  cmp -s "$ORCH_HOME/.local-loaded.json" "$T/left-note.json" && ok "…and its note is as it was" || bad "a check-only launch changed the loaded-instance notes"
+}
 out=$(launch --dry-run); expect_rc 0 $? "orch launch local --dry-run"
 contains "$out" "Command: .*--model vendor/small-7b --strict-mcp-config" "…prints the command"
 contains "$out" "ORCH_LEAD_PRIVATE=1" "…and the environment"
@@ -355,6 +364,7 @@ lcheck '[r for r in l if r["path"] == "/api/v1/models/load"] == []' "…and load
 not_led "…no session"
 [[ ! -e "$ORCH_HOME/lead/launch" && ! -e "$LL/.lanewise/lead" ]] && ok "…and writes no settings or rules file" \
   || bad "a dry run wrote files: $(ls -R "$ORCH_HOME/lead/launch" 2>&1 | head -5)"
+left_alone "…and unloads nothing: an instance an earlier run left loaded is not released by a dry run"
 out=$(CLAUDECODE=1 ORCH_TERMINAL="$(native "$T/fakebin/fake_term_rec.py") -e" $ORCH launch local --window </dev/null 2>&1)
 expect_rc 0 $? "orch launch local --window inside a Claude Code session"
 contains "$out" "Opened a terminal window in .*: Local@lead leads there" "…names the profile"
@@ -363,6 +373,12 @@ a = json.load(open(os.environ["FAKE_TERM_LOG"], encoding="utf-8"))["args"]
 sys.exit(0 if a[3:] == ["launch", "local", "--hold"] else 1)' && ok "…the window runs the same launch with --hold" \
   || { bad "the window's command"; cat "$T/term-rec.json"; echo; }
 lcheck '[r for r in l if r["path"] == "/api/v1/models/load"] == []' "…and the check before the window loads nothing"
+left_alone "…nor does it unload what an earlier run left loaded"
+out=$(launch); expect_rc 0 $? "the launch itself, with an instance an earlier run left loaded"
+contains "$out" "unloading left-inst, which an earlier run loaded and could not unload" "…releases it first, as every local run does (its memory is what the launch's own check counts)"
+lcheck '[r["body"] for r in l if r["path"] == "/api/v1/models/unload"][:1] == [{"instance_id": "left-inst"}] and [r["path"] for r in l if r["path"] in ("/api/v1/models/unload", "/api/v1/models/load")][:2] == ["/api/v1/models/unload", "/api/v1/models/load"]' "…before it loads its own"
+[[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and no note is left after the session" || bad "the notes after a launch that released a leftover: $(cat "$ORCH_HOME/.local-loaded.json")"
+rm -f "$T/left-note.json"; unset -f left_alone
 
 # Ollama: a model without tool use or room in memory is refused; the context checked; a model it loaded unloaded
 lserve ollama "$OPORT"
@@ -1046,8 +1062,11 @@ link(kept, tmp / "not-a-pid")
 aged(own / "sub/left.txt")
 aged(tmp / str(os.getpid()) / "theirs.txt")
 aged(tmp / "junk/x.txt")
+aged(tmp / "999999997/x.txt")
+link(kept, own / "sub/inner")                       # links nested in the folders that are removed
+link(kept, tmp / "999999997/inner")
 write()
-rows.append(("links inside it, a folder that is no launcher's, an ended launcher's, a running one's, its own",
+rows.append(("links inside it, a folder that is no launcher's, an ended launcher's, a running one's, its own, links in them",
              (safe(), sorted(os.listdir(str(tmp))), os.listdir(str(own))), (True, sorted(["999999999", str(os.getpid())]), [])))
 os.rmdir(str(own))
 link(kept, own)
@@ -1056,6 +1075,8 @@ rows.append(("a link in the place of its own folder", (safe(), a.real_dir(own)),
 real_remove = a.remove
 a.remove = lambda path: None
 shutil.rmtree(str(tmp))
+shutil.rmtree(str(launches))
+(config / ".claude.json").unlink()
 link(kept, tmp)
 try:
     write()
@@ -1063,7 +1084,8 @@ try:
 except S.Unavailable:
     refused = True
 a.remove = real_remove
-rows.append(("a link that cannot be removed", (safe(), refused), (True, True)))
+rows.append(("a link that cannot be removed: refused, and no file of the launch is written",
+             (safe(), refused, sorted(os.listdir(str(config))), launches.exists()), (True, True, ["tmp"], False)))
 write()
 aged(launches / "old0old0old0old0/settings.json")
 aged(launches / "mix0mix0mix0mix0/settings.json")

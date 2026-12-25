@@ -1438,15 +1438,12 @@ def prune_launches(in_use):
 
 
 def lead_write(config_dir, tmp_dir, folder, settings, rules):
-    """All a launch writes, once every check has passed and the model is ready: the session's config folder, marked as
-    set up so that it does not start with the first-run questions; its temporary folder (`tmp/<the launcher's pid>`
-    there, never the shared one), emptied, since an earlier launcher may have had the pid, with those of launchers that
-    have ended removed; the settings file and the project rules in `folder`, each through a rename (two launches in one
-    project may write the same files). Nothing is removed through a link, and a temporary folder that is not the
-    lead's own refuses the launch."""
-    state = config_dir / ".claude.json"
-    if not state.exists():
-        write_atomic(state, json.dumps({"hasCompletedOnboarding": True}).encode("utf-8"))
+    """All a launch writes, once every check has passed and the model is ready. First what can still refuse it: the
+    session's temporary folder (`tmp/<the launcher's pid>` in its config folder, never the shared one), emptied, since
+    an earlier launcher may have had the pid, with those of launchers that have ended removed; nothing is removed
+    through a link, and a temporary folder that is not the lead's own refuses the launch. Then the files: the settings
+    and the project rules in `folder`, each through a rename (two launches in one project may write the same files),
+    and the config folder's mark that it is set up, so that the session does not start with the first-run questions."""
     tmp = tmp_dir.parent
     if not real_dir(tmp):
         remove(tmp)                         # a link, or a file, in its place
@@ -1455,7 +1452,7 @@ def lead_write(config_dir, tmp_dir, folder, settings, rules):
             remove(tmp / name)
     try:
         if not os.path.lexists(str(tmp)):
-            os.mkdir(str(tmp))
+            os.makedirs(str(tmp))
         if real_dir(tmp) and not os.path.lexists(str(tmp_dir)):     # nothing is made through a link that is left
             os.mkdir(str(tmp_dir))
     except OSError:
@@ -1465,6 +1462,9 @@ def lead_write(config_dir, tmp_dir, folder, settings, rules):
     write_atomic(folder / "settings.json", settings)
     if rules:
         write_atomic(folder / "rules.md", rules)
+    state = config_dir / ".claude.json"
+    if not state.exists():
+        write_atomic(state, json.dumps({"hasCompletedOnboarding": True}).encode("utf-8"))
     prune_launches(folder)
 
 
@@ -1528,7 +1528,9 @@ def launch_env():
     """`orch launch local`: make the server and the model ready, then print the session's environment changes and
     Claude Code arguments as JSON. The server must be up already: it would have to outlive this command. Every check
     comes before the load, and the one step that writes (lead_write) after it; a check alone (ORCH_LAUNCH_CHECK_ONLY: a
-    dry run, the check before a window) neither loads nor writes."""
+    dry run, the check before a window) loads, unloads and writes nothing. A launch itself first releases what earlier
+    runs left loaded, as every local run does: that memory is what its own check is about to count, so a launch that
+    is then refused may have unloaded such a leftover."""
     check_only = os.environ.get("ORCH_LAUNCH_CHECK_ONLY") == "1"
     # the project rules (CLAUDE.md and AGENTS.md, which user settings do not load), as orch assembled them
     rules = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
@@ -1552,7 +1554,8 @@ def launch_env():
     tmp_dir = config_dir / "tmp" / (os.environ.get("ORCH_LAUNCH_PID") or str(os.getppid()))
     check_lead_user_settings(config_dir)
     with run_lock():                    # not while a local run loads or unloads
-        sweep_left_loaded()
+        if not check_only:
+            sweep_left_loaded()
         server = S.backend(name, server_url(name))
         if not server.up():
             raise S.Unavailable("%s is not running at %s: start it (%s), then launch again. A lead's server is not "

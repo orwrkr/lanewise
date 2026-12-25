@@ -362,13 +362,12 @@ def weekly_pace():
     assert abs(avg[0] - rate) < 1e-12 and avg[2] == 8640.0, avg
     assert abs(m.week_rate([], 18.0, fixed + dt.timedelta(hours=143), fixed)[0] - 18.0 / (25 * 60)) < 1e-12
     # The status line's 5-hour window orders two readings: a later window or a higher share is newer.
-    five = {"used": 40.0, "resets_at": m.iso(fixed)}
-    assert m.reading_order(five, {"used": 0.0, "resets_at": m.iso(fixed + dt.timedelta(hours=2))}) == 1
-    assert m.reading_order(five, {"used": 90.0, "resets_at": m.iso(fixed - dt.timedelta(hours=2))}) == -1
-    assert m.reading_order(five, {"used": 41.0, "resets_at": m.iso(fixed + dt.timedelta(minutes=5))}) == 1
-    assert m.reading_order(five, {"used": 39.0, "resets_at": m.iso(fixed)}) == -1
-    assert m.reading_order(five, dict(five)) == 0 and m.reading_order(None, five) == 0
-    assert m.reading_order(five, {"used": "x", "resets_at": m.iso(fixed)}) == 0
+    five = {"used": 40.0, "resets_at": m.iso(fixed + dt.timedelta(hours=3))}
+    kept = {"source": "statusline", "five_hour": five}
+    newer = lambda used, hours: m.newer_reading(
+        kept, {"five_hour": {"used": used, "resets_at": m.iso(fixed + dt.timedelta(hours=hours))}}, fixed)
+    assert newer(0.0, 4) and not newer(90.0, 1) and newer(41.0, 3 + 1 / 12.0) and not newer(39.0, 3) and newer(40.0, 3)
+    assert m.newer_reading({}, {"five_hour": five}, fixed)
     # The daily limit points: a drop within one window adds nothing and the rise counts on from it; the drop gives
     # back the difference. A new reset counts its first figure in full and gives back the previous last figure only
     # when the sample is still before the previous window's reset time.

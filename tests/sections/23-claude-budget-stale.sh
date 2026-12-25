@@ -132,6 +132,8 @@ slo 56 $(usage_reset seven_day) >/dev/null
 week_is 6 "old week: nor a correction reported when no status line reading came before it"
 slw 90 $((now - 60)) 56 $(usage_reset seven_day) >/dev/null
 week_is 6 "old week: nor with a passed 5-hour window"
+slo 8 $(usage_reset seven_day) >/dev/null; slo 9 $(usage_reset seven_day) >/dev/null
+week_is 9 "never lost: after orch budget set, an account that never showed a 5-hour window is read at once"
 # the 5-hour window passed, its reset time unmoved by a free reset: the idle session's higher share of it is old too
 usage_write '{"five_hour": win(30, -1, -2), "seven_day": win(4, 4000, -2), "five_seen": at(-1)}'
 gone=$(usage_reset five_hour)
@@ -156,6 +158,7 @@ slo 56 $RW >/dev/null                             # nothing is stored: an idle s
 week_is 56 "never lost: with nothing stored, a reading without a 5-hour window is taken"
 slw 0 $R5 4 $RW >/dev/null
 week_is 4 "never lost: the next reading with a current window replaces a week that came without one, lower or not"
+usage_assert '[h[1] for h in s["week_history"]] == [4]' "old week: the week of an unknown age leaves no sample that would look like a limit reset"
 $ORCH budget clear >/dev/null
 slo 10 $RW >/dev/null; slo 12 $RW >/dev/null
 week_is 12 "never lost: an account without a 5-hour window in its data is read as before"
@@ -182,6 +185,7 @@ $ORCH budget clear >/dev/null
 HEAL="$T/heal-home"; mkdir -p "$HEAL" || die "cannot create the healing folder"
 ORCH_HOME="$(native "$HEAL")" $PY -B - "$(native "$PLUGIN/bin/orch")" <<'EOF' > "$T/heal.out" 2>&1
 import datetime as dt, importlib.machinery, importlib.util, sys, traceback
+from unittest import mock
 loader = importlib.machinery.SourceFileLoader("heal", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("heal", loader))
 loader.exec_module(m)
@@ -191,16 +195,22 @@ RW = H(96)                                                             # the wee
 hist = lambda rows: [[m.iso(H(h)), float(u), m.iso(RW)] for h, u in rows]
 
 
-def snapshot(rows, used, since=None):                  # since: the first save by 0.62.0 or later, hours from now
-    snap = {"updated": m.iso(M), "source": "statusline", "week_history": hist(rows),
-            "seven_day": {"used": float(used), "resets_at": m.iso(RW), "updated": m.iso(M)}}
-    if since is not None:
-        snap["clean_since"] = m.iso(H(since))
-    return snap
+def snapshot(rows, used):
+    at = m.iso(H(-0.2))
+    return {"updated": at, "source": "statusline", "week_history": hist(rows),
+            "five_hour": {"used": 2.0, "resets_at": m.iso(H(4)), "updated": at},
+            "seven_day": {"used": float(used), "resets_at": m.iso(RW), "updated": at}}
 
 
-def healed_rows(rows, used, since=None):
-    return m.claude_history(snapshot(rows, used, since))
+def healed_rows(rows, used):
+    return m.healed_week_history(hist(rows), {"used": float(used), "resets_at": m.iso(RW)}, M)
+
+
+def reading(five=None, week=None, at=M):               # (share, reset) of each window, a status line's at `at`
+    names = (("five_hour", five), ("seven_day", week))
+    with mock.patch.object(m, "now", return_value=at):
+        m.save_usage({k: {"used": float(w[0]), "resets_at": m.iso(w[1])} for k, w in names if w}, "statusline")
+    return m.read_json(m.USAGE_SNAPSHOT, {})
 # 60% used, a limit reset 7 h ago, then true readings (1, 2, 3, 3) among idle sessions' old 39 and 56
 SEEN = [(-50, 40), (-30, 60), (-7, 1), (-6, 39), (-5.5, 2), (-5, 39), (-4.6, 3), (-4, 56), (-3.6, 3), (-3, 56),
         (-2, 39), (-1.5, 56), (-1, 39)]
@@ -220,6 +230,89 @@ def near(a, b):
     assert abs(a - b) < 1e-6, (a, b)
 
 
+# Every kind of reading against every kind of stored numbers (5-hour window 20%, week 30%). A row: what the 5-hour window
+# of the reading is, then what becomes of it with a week of 25, 30, 35, 56 and, a week later, 2%:
+# S saved whole, W its week alone saved, . dropped.
+WEEKS = [(25, RW), (30, RW), (35, RW), (56, RW), (2, RW + dt.timedelta(days=7))]
+NONE, PASSED, EARLIER = None, (90, H(-1)), (90, H(1.5))
+LOWER, SAME, HIGHER, LATER = (10, H(2)), (20, H(2)), (30, H(2)), (0, H(3))
+OPEN = {"five_hour": (20, 2), "seven_day": (30, 96)}
+CASES = [
+    ("a 5-hour window, open", "statusline", OPEN, None, [
+        (NONE, "....W"), (PASSED, "....."), (EARLIER, "....."), (LOWER, "....S"), (SAME, ".SSSS"), (HIGHER, "SSSSS"),
+        (LATER, "SSSSS")]),
+    ("a 5-hour window, passed", "statusline", dict(OPEN, five_hour=(20, -1)), None, [
+        (NONE, "....W"), (PASSED, "....W"), ((90, H(-3)), "....."), ((90, H(-0.5)), "WWWWW"), (LATER, "SSSSS")]),
+    ("no 5-hour window", "statusline", {"seven_day": (30, 96)}, None, [
+        (NONE, ".WWWW"), (SAME, "SSSSS")]),
+    ("a 5-hour window last shown over a week ago", "statusline", dict(OPEN, five_hour=(20, -170)), None, [
+        (NONE, ".WWWW"), (SAME, "SSSSS")]),
+    ("the operator's report, windows shown before it", "operator", dict(OPEN, five_hour=(20, 4)), 2, [
+        (NONE, "....W"), (PASSED, "....."), (EARLIER, "....."), (LOWER, "SSSSS"), (SAME, "SSSSS"), (LATER, "SSSSS")]),
+    ("the operator's report, no window ever shown", "operator", dict(OPEN, five_hour=(20, 4)), None, [
+        (NONE, "WWW.W"), (PASSED, "WWW.W"), (EARLIER, "SSSSS"), (SAME, "SSSSS"), (LATER, "SSSSS")]),
+    ("the operator's report, its window passed, none ever shown", "operator", dict(OPEN, five_hour=(20, -1)), None, [
+        (NONE, "WWWWW"), (SAME, "SSSSS")])]
+
+
+def table():
+    wrong, stored_at = [], m.iso(H(-0.2))
+    for name, source, stored, seen, rows in CASES:
+        for five, expected in rows:
+            got = ""
+            for week in WEEKS:
+                snap = {k: {"used": float(u), "resets_at": m.iso(H(r)), "updated": stored_at}
+                        for k, (u, r) in stored.items()}
+                snap.update(updated=stored_at, source=source, week_history=[], **(
+                    {"five_seen": m.iso(H(seen))} if seen else {}))
+                m.write_json(m.USAGE_SNAPSHOT, snap)
+                after = reading(five, week)
+                saved = [after.get(k, {}).get("updated") == m.iso(M) for k in ("five_hour", "seven_day")]
+                got += {(True, True): "S", (False, True): "W", (False, False): "."}.get(tuple(saved), "?")
+            if got != expected:
+                wrong.append((name, five, "expected", expected, "got", got))
+    assert not wrong, wrong
+
+
+def after_a_report():
+    """The operator's report on a fresh snapshot: an account without 5-hour windows is read from its next reading on, and
+    the window the operator named is never taken for one a reading showed."""
+    m.USAGE_SNAPSHOT.unlink()
+    with mock.patch.object(m, "now", return_value=M):
+        m.save_usage({"five_hour": {"used": 20.0, "resets_at": m.iso(H(4))},
+                      "seven_day": {"used": 30.0, "resets_at": m.iso(RW)}}, "operator")
+    for hours, week in ((0.1, 31), (1, 33), (3, 38), (5, 39), (30, 52), (31, 53)):
+        after = reading(None, (week, RW), H(hours))
+        assert after["seven_day"]["used"] == week and "five_seen" not in after, (hours, week, after)
+        assert m.five_hour_seen(after) is None, after
+        if week == 31:
+            kept = m.USAGE_SNAPSHOT.read_text(encoding="utf-8")
+    m.USAGE_SNAPSHOT.write_text(kept, encoding="utf-8")            # and one with them: its first window counts at once
+    after = reading((2, H(3)), (29, RW), H(0.2))
+    assert (after["five_hour"]["used"], after["seven_day"]["used"]) == (2, 29), after
+    assert reading(None, (56, RW), H(0.3))["seven_day"]["used"] == 29
+
+
+def two_resets():
+    """Two limit resets, each with a new 5-hour window, and idle sessions' readings from before either of them."""
+    m.USAGE_SNAPSHOT.unlink()
+    old = [((80, H(1)), (60, RW))]
+    for i, (start, first, last) in enumerate(((0, 0, 12), (3, 1, 4))):
+        for week in range(first, last + 1, 2):
+            at, true = H(start + 0.1 * (week + 1)), (week, H(start + 5))
+            if not i and week == first:
+                reading(*old[0], at=H(-0.1))
+            assert reading(true, (week, RW), at)["seven_day"]["used"] == week
+            for five, was in old:
+                for shown in (five, None):             # with its 5-hour window as it was, and without it
+                    after = reading(shown, was, at + dt.timedelta(minutes=2))
+                    assert after["seven_day"]["used"] == week and after["five_hour"]["used"] == week, (at, was, after)
+        old.append(((12, H(5)), (12, RW)))
+    after = reading(None, (60, RW), H(30))             # all 5-hour windows have passed
+    assert after["seven_day"]["used"] == 3, after
+    assert reading((0, H(35)), (3, RW), H(30.1))["five_hour"]["used"] == 0
+
+
 def healed():
     history = healed_rows(SEEN, 4)
     near(m.week_consumption(history, 4, RW, M, H(-72), "claude"), 63)    # 40, 20 up to the reset, 3 since
@@ -235,25 +328,29 @@ def kept():
             ("a second reset after a gradual rise", [(-60, 30), (-40, 0), (-30, 5), (-20, 9), (-10, 17)], 2),
             ("a jump that stays", [(-60, 60), (-40, 1), (-10, 30), (-5, 35)], 40),
             ("a jump past the share before the reset", [(-60, 20), (-40, 1), (-10, 50), (-5, 2)], 3),
-            ("no reset before a jump", [(-60, 20), (-40, 50), (-10, 21)], 22)):
+            ("no reset before a jump", [(-60, 20), (-40, 50), (-10, 21)], 22),
+            ("a jump, then a second reset", [(-30, 60), (-20, 1), (-10, 15), (-5, 0), (-1, 2)], 3)):
         got = [h[1] for h in healed_rows(rows, now_used)]
         assert got == [u for _, u in rows], (name, got)
 
 
-def only_old_rows():
-    # a burst, then a second reset: left as it is once 0.62.0 or later saved the samples
-    burst = [(-30, 60), (-20, 1), (-10, 15), (-5, 0), (-1, 2)]
-    assert [h[1] for h in healed_rows(burst, 3, since=-40)] == [60, 1, 15, 0, 2]
-    # an old reading before the first save, the burst and the second reset after it
-    mixed = [(-30, 60), (-20, 1), (-15, 39), (-12, 2), (-10, 15), (-5, 0), (-1, 2)]
-    assert [h[1] for h in healed_rows(mixed, 3, since=-11)] == [60, 1, 2, 15, 0, 2]
-    m.USAGE_SNAPSHOT.unlink() if m.USAGE_SNAPSHOT.exists() else None
-    window = {"used": 5.0, "resets_at": m.iso(H(4))}
-    m.save_usage({"five_hour": window, "seven_day": {"used": 6.0, "resets_at": m.iso(RW)}}, "statusline")
-    first = m.read_json(m.USAGE_SNAPSHOT, {})["clean_since"]
-    m.save_usage({"five_hour": dict(window, used=7.0), "seven_day": {"used": 8.0, "resets_at": m.iso(RW)}},
-                 "statusline")
-    assert m.read_json(m.USAGE_SNAPSHOT, {})["clean_since"] == first and m.parse_iso(first) >= M, first
+def mixed():
+    rows = [(-30, 60), (-20, 1), (-15, 39), (-12, 2), (-10, 15), (-5, 0), (-1, 2)]     # then a jump and a second reset
+    assert [h[1] for h in healed_rows(rows, 3)] == [60, 1, 2, 15, 0, 2]
+    assert [h[1] for h in healed_rows([(-30, 60), (-20, 1), (-10, 56), (-1, 40)], 42)] == [60, 1, 40]
+    assert healed_rows([], 3) == [] and m.healed_week_history([["x", 1, None], None], {"used": 3, "resets_at": m.iso(RW)}, M) == []
+
+
+def once():
+    """The first reading with a current 5-hour window heals the stored history; no later one touches it."""
+    m.write_json(m.USAGE_SNAPSHOT, snapshot(SEEN, 39))
+    after = reading(None, (56, RW))
+    assert "week_history_healed" not in after and len(after["week_history"]) == len(SEEN), after
+    after = reading((2, H(4)), (4, RW))
+    assert [h[1] for h in after["week_history"]] == [40, 60, 1, 2, 3, 3, 4] and after["week_history_healed"], after
+    for hours, five, week in ((1, (9, H(4)), 30), (2, (0, H(7)), 4)):       # real use, then a second reset
+        after = reading(five, (week, RW), H(hours))
+    assert [h[1] for h in after["week_history"]] == [40, 60, 1, 2, 3, 3, 4, 30, 4], after
 
 
 def before_threshold():
@@ -305,9 +402,10 @@ def daily_store(**inflated):                           # one an earlier version 
 
 # the daily totals count the days after the first sample's: (-100, 40) keeps every rise on such a day at any hour
 def ledger():
-    m.write_json(m.USAGE_SNAPSHOT, snapshot([(-100, 40)] + SEEN, 4, since=0))
+    m.write_json(m.USAGE_SNAPSHOT, snapshot([(-100, 40)] + SEEN, 39))
     day = m.day_str(M)
     daily_store(limits={day: {"claude": {"seven_day": 190}}}, limit_returns={day: {"claude": {"seven_day": 170}}})
+    reading((3, H(4)), (4, RW))
     for _ in range(2):
         store = fold()
         assert day_totals(store) == (23, 59), (store["limits"], store["limit_returns"])
@@ -315,20 +413,17 @@ def ledger():
 
 def ledger_stored_old_week():
     """The stored week is an old reading (39) at the first fold; the true one (2) comes later."""
-    rows = [(-100, 40), (-30, 60), (-7, 1), (-2, 39)]
-    five = {"used": 2.0, "resets_at": m.iso(H(4)), "updated": m.iso(H(-0.2))}
-    m.write_json(m.USAGE_SNAPSHOT, dict(snapshot(rows, 39), five_hour=five))
+    m.write_json(m.USAGE_SNAPSHOT, snapshot([(-100, 40), (-30, 60), (-7, 1), (-2, 39)], 39))
     daily_store()
     assert day_totals(fold()) == (58, 59)              # nothing has taken it back yet
-    m.save_usage({"five_hour": {"used": 3.0, "resets_at": five["resets_at"]},
-                  "seven_day": {"used": 2.0, "resets_at": m.iso(RW)}}, "statusline")
+    reading((3, H(4)), (2, RW))
     for _ in range(2):
         store = fold()
         assert day_totals(store) == (21, 59), (store["limits"], store["limit_returns"])
 
 
 def block(rows, used):
-    m.write_json(m.USAGE_SNAPSHOT, {"updated": m.iso(M), "source": "statusline", "week_history": hist(rows),
+    m.write_json(m.USAGE_SNAPSHOT, {"updated": m.iso(M), "source": "statusline", "week_history": healed_rows(rows, used),
                                     "seven_day": {"used": float(used), "resets_at": m.iso(RW), "updated": m.iso(M)}})
     return " ".join(m.claude_budget()[1].split())
 
@@ -346,9 +441,13 @@ def named():
     assert "week pace not yet known after the limit reset seen" in text and "counted from it 24 h after it" in text, text
 
 
+check("newer or older: every 5-hour window and week of a reading against every kind of stored numbers", table)
+check("newer or older: after the operator's report, readings with and without 5-hour windows", after_a_report)
+check("newer or older: two limit resets, with idle sessions from before each", two_resets)
 check("healed: the old readings and the falls after them count in no pace", healed)
 check("healed: genuine rises and resets are left as they are", kept)
-check("healed: only samples from before the first save by 0.62.0, which stores its time once", only_old_rows)
+check("healed: an old reading before a real jump and a second reset, or before true use close to it", mixed)
+check("healed: once, by the first reading with a current 5-hour window; real use saved since is never judged", once)
 check("after a reset: under 24 h since it, the pace of the last 7 days and no average", before_threshold)
 check("after a reset: from 24 h on, pace and average from the reset, a promotion's factor as ever", after_threshold)
 check("after a reset: Codex's pace and consumption as before", codex)
@@ -364,4 +463,4 @@ while IFS= read -r line; do
     "BAD "*) bad "${line#BAD }"; cat "$T/heal.out" ;;
   esac
 done < "$T/heal.out"
-[[ $(grep -c '^OK \|^BAD ' "$T/heal.out") -eq 9 ]] || { bad "the healing checks did not all run"; cat "$T/heal.out"; }
+[[ $(grep -c '^OK \|^BAD ' "$T/heal.out") -eq 13 ]] || { bad "the healing checks did not all run"; cat "$T/heal.out"; }

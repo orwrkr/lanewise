@@ -229,16 +229,15 @@ Omitting `--week` preserves the weekly measurement time. Older snapshots fall ba
 Five-hour numbers older than 20 minutes cannot enable SURPLUS; TIGHT remains possible.
 
 **Old readings and limit resets.** A session that comes back after a quiet spell shows its own old figures until its
-first new response. Usage never goes down within one window, and the 5-hour window of a reading says how old the
-whole reading is: one from an earlier 5-hour window (not yet passed) or with a lower share of the same one is not
-saved, its week included; a lower share of a window beside an equal 5-hour share is not saved either. A response of an
-account with 5-hour windows always brings a current one, so once one has been shown or reported (within the last 7 days)
-a reading without it (none, one that cannot be compared, or a passed one that is not newer than the last shown) is an
-idle session's old one, however long it was idle: only a later week is taken from it, so it does not replace your
-`orch budget set` either. A reading
-whose 5-hour window is newer (a later window, or a higher share) is saved whole, even with a lower week; Codex
-keeps its newest reading whatever the share. A free limit reset lowers both windows and moves neither reset time, so
-its first reading looks old; it is saved when its week stands 10 points or more below where the week was as this
+first new response. A reading is judged whole, by the first of these that tells: a later 5-hour window is newer and an
+earlier one older; a later week is newer; a reading without a current 5-hour window is old once the account has shown
+one within the last 7 days, since every response then brings one; a share that is lower than the stored one in the same
+window is older, the 5-hour share before the week's. So a newer 5-hour window or a higher share of it brings even a
+lower week. An account that never shows a 5-hour window is judged by its week alone. Your `orch budget set` stands until
+the next newer reading; when no reading has shown a 5-hour window yet, one without it that is 10 points or more off your
+week waits until the window you named has passed. After a switch to an account without 5-hour windows,
+`orch budget clear` starts afresh. Codex keeps its newest reading whatever the share.
+A free limit reset lowers both windows and moves neither reset time, so its first reading looks old; it is saved when its week stands 10 points or more below where the week was as this
 5-hour window opened, which no older reading of the window can show, and idle sessions' readings from before the reset
 are then dropped until the window passes. When the week was that low already at the opening (or no sample says), the
 new figures show with the next 5-hour window; `orch budget set` corrects them at once.
@@ -254,9 +253,9 @@ back (`2026-12-17: a limit reset gave back 50 points of the weekly limit`). A re
 between readings (Codex's) is the same window. A session paused until the scheduled reset is released when the
 figure drops below the share it paused at, or a later window begins.
 A reserve time already in the past is replaced by a warning instead of an obsolete clock time.
-Before 0.62.0 idle sessions' old weeks could reach the history. The samples from before the upgrade are read without
-them: after a reset, a jump of 10 points or more back toward the share before it that a later reading takes back counts
-nowhere. The daily limit points are folded again once, when the stored week is one saved since the upgrade.
+Before 0.62.0 idle sessions' old weeks could reach the history. The first reading with a current 5-hour window after the
+upgrade takes them out, once: after a reset, a jump of 10 points or more, to no more than the share before the reset,
+that a later reading takes back. The daily limit points are then folded again once.
 
 **How current the numbers are.** Nothing fetches fresh numbers on its own: any request spends tokens and may open a
 new 5-hour window, and a session that has just started should start nothing until you write. So the numbers are those

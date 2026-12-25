@@ -364,9 +364,9 @@ gallow "LSP workspaceSymbol names no file" LSP operation=workspaceSymbol query=x
 gdeny "Monitor: a command that reads a private file" Monitor "command=tail -f secret/a.txt"
 gallow "Monitor: one that reads a public file" Monitor "command=tail -f pub/c.txt"
 # the two rules of a shell command. A word that names a private path is denied, except to a program that shows names
-# and whose output no program reads as files. A folder that holds a private path is denied to a program that reads,
-# copies, moves, deletes or changes what it is given (every folder it names, a destination and what a wildcard expands
-# to included), to git taking a tree in or out, and to a lister whose names go on to such a program
+# and whose output no program takes as names. A folder that holds a private path is denied to every program that is
+# not known to be harmless (every folder it names, a destination and what a wildcard expands to included), and to a
+# lister whose names go on to such a program
 mkdir -p cfg && : > cfg/x.key && echo ok > cfg/ok.txt
 $ORCH private add 'cfg/*.key' >/dev/null
 $ORCH private add --path "$OTHERN" 'zz/**' >/dev/null           # a rule directory with nothing in it yet
@@ -443,6 +443,141 @@ allow¦Bash¦command=git add pub
 allow¦Bash¦command=git commit -m x
 allow¦Bash¦command=git stash
 EOF
+# every program counts as one that reads what it is given unless it is known to be harmless, so the guard needs no
+# list of readers: ordinary commands of both shells, in a project that holds private paths. Those that must go on
+# working (no folder that holds a private path is among their words), and those that must be denied. A quoted string
+# is a command to a program that may run it (`bash -c`), and words to one that takes text (`echo`, `grep`, `git`)
+gbatch <<'EOF'
+allow¦Bash¦command=npm test
+allow¦Bash¦command=python -m pytest -q
+allow¦Bash¦command=make
+allow¦Bash¦command=git status
+allow¦Bash¦command=git commit -m "a message"
+allow¦Bash¦command=git log --oneline -5
+allow¦Bash¦command=PYTHONPATH=. python -m pytest
+allow¦Bash¦command=pytest pub
+allow¦Bash¦command=python tool.py pub
+allow¦Bash¦command=eslint pub sub
+allow¦Bash¦command=if [ -d pub ]; then echo yes; fi
+allow¦Bash¦command=if grep -q x pub/c.txt; then echo found; else echo none; fi
+allow¦Bash¦command=[[ -f secret/a.txt ]] && echo there
+allow¦Bash¦command=for f in pub/*.txt; do wc -l "$f"; done
+allow¦Bash¦command=for d in pub sub; do ls $d; done
+allow¦Bash¦command=while read l; do echo "$l"; done < pub/c.txt
+allow¦Bash¦command=! grep -q x pub/c.txt
+allow¦Bash¦command=ls | wc -l
+allow¦Bash¦command=ls -la | grep txt | head -3
+allow¦Bash¦command=find . -name '*.txt' | sort | head
+allow¦Bash¦command=git ls-files | wc -l
+allow¦Bash¦command=echo "$(ls | wc -l) files"
+allow¦Bash¦command=n=$(ls | wc -l)
+allow¦Bash¦command=wc -l pub/c.txt
+allow¦Bash¦command=wc -l $(ls pub)
+allow¦Bash¦command=cat $(ls -la pub)
+allow¦Bash¦command=cat pub/c.txt > pub/out.txt
+allow¦Bash¦command=ls pub > pub/list.txt
+allow¦Bash¦command=tar -C pub -cf out.tar .
+allow¦Bash¦command=tar -Cpub -cf out.tar .
+allow¦Bash¦command=make -C pub
+allow¦Bash¦command=git -C pub status
+allow¦Bash¦command=rg --files
+allow¦Bash¦command=rg --files pub | head
+allow¦Bash¦command=rg -g '!secret/**' -g '!*.private' -g '!cfg/**' x
+allow¦Bash¦command=mkdir -p pub
+allow¦Bash¦command=export OUT=pub
+allow¦Bash¦command=cd pub && tar cf ../out.tar .
+allow¦Bash¦command=sudo ls secret
+allow¦Bash¦command=time make
+allow¦Bash¦command=docker rm $(docker ps -aq)
+allow¦Bash¦command=curl https://example.invalid/secret/a.txt
+allow¦Bash¦command=git commit -m "Update cfg loading with rg and ack"
+allow¦Bash¦command=grep "load cfg" pub/c.txt
+allow¦Bash¦command=rg "import cfg" pub
+allow¦Bash¦command=echo "see cfg and . for more"
+deny¦Bash¦command=echo "see secret/a.txt"
+deny¦Bash¦command=bash -c "cp -r . /tmp/x"
+deny¦Bash¦command=sh -c "rg x"
+deny¦Bash¦command=ssh host "tar cf - cfg"
+deny¦Bash¦command=if grep -rq x .; then echo found; fi
+deny¦Bash¦command=! grep -r x .
+deny¦Bash¦command=! orch private remove 'secret/**'
+deny¦Bash¦command=if true; then orch private remove 'secret/**'; fi
+deny¦Bash¦command=for i in 1 2; do rg x; done
+deny¦Bash¦command=for f in $(ls); do cat "$f"; done
+deny¦Bash¦command=for f in *; do cat "$f"; done
+deny¦Bash¦command=find . -type f | while read f; do cat "$f"; done
+deny¦Bash¦command=while read f; do cat "$f"; done < <(find . -type f)
+deny¦Bash¦command=wc -l $(ls)
+deny¦Bash¦command=wc -l $(find . -type f)
+deny¦Bash¦command=md5sum $(ls)
+deny¦Bash¦command=ls -I pub | xargs cat
+deny¦Bash¦command=ls --ignore=pub | xargs cat
+deny¦Bash¦command=ls --hide pub | xargs cat
+deny¦Bash¦command=tree -I pub | xargs cat
+deny¦Bash¦command=ls > secret/a.txt
+deny¦Bash¦command=stat pub > notes.private
+deny¦Bash¦command=du . > secret/a.txt
+deny¦Bash¦command=git ls-files > secret/a.txt
+deny¦Bash¦command=python tool.py .
+deny¦Bash¦command=eslint .
+deny¦Bash¦command=pip install -e .
+deny¦Bash¦command=docker build -t x .
+deny¦Bash¦command=sometool cfg
+deny¦Bash¦command=strace rg x
+deny¦Bash¦command=watch -n 5 grep -r x
+deny¦Bash¦command=unbuffer find . -exec cat {} +
+deny¦Bash¦command=rg --files | xargs cat
+deny¦Bash¦command=tar -C pub -cf out.tar ..
+deny¦Bash¦command=tar -C pub -cf out.tar ../secret
+deny¦Bash¦command=git -C pub add ..
+deny¦Bash¦command=cd pub | cat; cat secret/a.txt
+deny¦Bash¦command=sha256sum notes.private
+deny¦Bash¦command=rg -g '!secret/**' x
+allow¦PowerShell¦command=npm test
+allow¦PowerShell¦command=python -m pytest
+allow¦PowerShell¦command=git status
+allow¦PowerShell¦command=Get-ChildItem -Recurse | Select-Object Name
+allow¦PowerShell¦command=Get-ChildItem -Recurse | Where-Object { $_.Length -gt 100 } | Sort-Object Length
+allow¦PowerShell¦command=Get-ChildItem | Measure-Object
+allow¦PowerShell¦command=Get-ChildItem pub -Recurse | Remove-Item
+allow¦PowerShell¦command=Get-ChildItem -Path pub -Recurse | Get-Content
+allow¦PowerShell¦command=ls -Recurse pub | Get-Content
+allow¦PowerShell¦command=if (Test-Path pub) { Get-Content pub\c.txt }
+allow¦PowerShell¦command=foreach ($f in Get-ChildItem pub) { Get-Content $f }
+allow¦PowerShell¦command=$n = (Get-ChildItem).Count
+allow¦PowerShell¦command=$env:OUT = "pub"
+allow¦PowerShell¦command=Remove-Item -Recurse pub
+allow¦PowerShell¦command=Get-FileHash pub\c.txt
+allow¦PowerShell¦command=Get-ChildItem pub > pub\list.txt
+deny¦PowerShell¦command=Get-ChildItem -Recurse | Remove-Item
+deny¦PowerShell¦command=Get-ChildItem -Recurse | Move-Item -Destination ..\out
+deny¦PowerShell¦command=Get-ChildItem | Set-Content -Value x
+deny¦PowerShell¦command=Get-ChildItem -Recurse | Get-FileHash
+deny¦PowerShell¦command=Get-ChildItem -Recurse | Sort-Object Name | Get-Content
+deny¦PowerShell¦command=Get-ChildItem -Exclude pub | Get-Content
+deny¦PowerShell¦command=Get-ChildItem -Recurse -Include *.txt | Get-Content
+deny¦PowerShell¦command=foreach ($f in Get-ChildItem -Recurse) { Get-Content $f }
+deny¦PowerShell¦command=Get-Content (Get-ChildItem -Recurse -File).FullName
+deny¦PowerShell¦command=if (Test-Path x) { Get-ChildItem -Recurse | Remove-Item }
+deny¦PowerShell¦command=Get-FileHash secret\a.txt
+deny¦PowerShell¦command=Format-Hex notes.private
+deny¦PowerShell¦command=Get-ChildItem pub > secret\a.txt
+deny¦PowerShell¦command=python tool.py .
+deny¦PowerShell¦command=$x = Get-Content secret\a.txt
+allow¦PowerShell¦command=Write-Output "copy cfg here"
+deny¦PowerShell¦command=powershell -Command "Get-ChildItem -Recurse | Remove-Item"
+EOF
+gbatch <<EOF
+deny¦Bash¦command=if true; then rm -rf $ORCH_HOME; fi
+deny¦Bash¦command=! rm -rf $ORCH_HOME
+deny¦Bash¦command=sometool $ORCH_HOME
+deny¦PowerShell¦command=if (1) { Remove-Item -Recurse "$ORCH_HOME" }
+allow¦Bash¦command=ls $ORCH_HOME
+EOF
+# a Windows drive path written with two slashes is that path, not a URL
+if [[ $PPN == [A-Za-z]:/* ]]; then
+  bdeny "cat ${PPN:0:2}/${PPN:2}/secret/a.txt"; ballow "cat ${PPN:0:2}/${PPN:2}/pub/c.txt"
+fi
 $ORCH private remove 'cfg/*.key' >/dev/null; $ORCH private remove --path "$OTHERN" 'zz/**' >/dev/null; rm -rf cfg
 # a private file that git ignores does not count for a reader that skips what git ignores (Grep, rg, git itself), but
 # only where it is certain that it skips it: not with a glob that includes files (ripgrep then reads the ignored files
@@ -480,7 +615,16 @@ allow¦Bash¦command=git add .
 allow¦Bash¦command=git stash -u
 allow¦Bash¦command=git clean -fd
 deny¦Bash¦command=rg -g '*.key' x
-deny¦Bash¦command=rg -g '*.py' x
+allow¦Bash¦command=rg -g '*.py' x
+allow¦Bash¦command=git grep x
+allow¦Bash¦command=git diff .
+allow¦Bash¦command=git ls-files | xargs cat
+allow¦Bash¦command=cat \$(git ls-files)
+allow¦Bash¦command=npm test
+deny¦Bash¦command=git grep --no-index x
+deny¦Bash¦command=git ls-files -o | xargs cat
+deny¦Bash¦command=eslint .
+deny¦Bash¦command=ls | xargs cat
 deny¦Bash¦command=rg --iglob '*.KEY' x
 deny¦Bash¦command=rg -ig '*.key' x
 deny¦Bash¦command=rg x out
@@ -497,7 +641,7 @@ EOF
 # the same against ripgrep itself, where it is installed: what the guard allows reads no private file
 if command -v rg >/dev/null 2>&1; then
   for c in "rg -l PRIVATE-CONTENT" "rg -l PRIVATE-CONTENT src" "rg -l -t py PRIVATE-CONTENT" "rg -l -g '!*.md' PRIVATE-CONTENT" \
-           "rg -l --glob=!*.md PRIVATE-CONTENT" "cd src && rg -l PRIVATE-CONTENT"; do
+           "rg -l --glob=!*.md PRIVATE-CONTENT" "rg -l -g '*.py' PRIVATE-CONTENT" "cd src && rg -l PRIVATE-CONTENT"; do
     [[ -z "$(cd "$PPI" && eval "$c" </dev/null 2>/dev/null)" ]] && ok "ripgrep itself reads no private file: $c" || bad "ripgrep reads a private file: $c"
   done
 else
@@ -781,6 +925,10 @@ for want, text in ((True, "summarize {}/w/My Secret/notes.txt, please"), (True, 
                    (False, "see https://example.invalid/w/My Secret/notes.txt")):
     check("prompt %s: %s" % ("refused" if want else "sent", text.replace("{}", "…")), want,
           m.private_prompt_text_refusal(text.replace("{}", top), clean))
+check("prompt refused: a relative path with spaces", True, m.private_prompt_text_refusal("summarize w/My Secret/notes.txt now", top))
+check("prompt sent: words with a slash that name nothing", False, m.private_prompt_text_refusal("this and/or that, w/none here", top))
+check("a drive path written with // is a path, a URL is not", True,
+      bool(m.private_token_pieces("C:" + "//p/secret/a.txt")) and not m.private_token_pieces("https://example.invalid/secret/a.txt"))
 check("prompt refused: a private path after 20000 other words", True,
       m.private_prompt_text_refusal(" ".join("w%d" % i for i in range(20001)) + " %s/w/pro/secret/a.txt" % top, clean))
 if m.IS_WINDOWS:
@@ -799,15 +947,24 @@ import glob
 order = glob.iglob
 glob.iglob = lambda *a, **k: iter(sorted(order(*a, **k)))       # the private name after the first 2000
 check("a wildcard with more than 2000 matches in a folder that holds a private file", True, guard("Bash", "many", command="cat f*"))
+scan, m.private_scan = m.private_scan, lambda *a, **k: ([], True)
+why = m.private_prompt_text_refusal("read all of %s/many/f*" % top, clean)
+m.private_scan = scan
+check("prompt refused: a wildcard over a folder that cannot be checked in time", True, why and "too large" in why)
 glob.iglob = order
 use(**{"g/../w": ["pro/secret/**"]})
 check("a list directory written with .. covers its files", True, guard("Read", "w", file_path=os.path.join(top, "w/pro/secret/a.txt")))
+put("home/.ssh/id")
+use(home=[".ssh/**"])
+os.environ["HOME"] = os.environ["USERPROFILE"] = os.path.join(top, "home")
+check("cd with no folder goes home: a path after it is read from there", True, guard("Bash", "clean", command="cd; cat .ssh/id"))
+check("…and without the cd it is not", False, guard("Bash", "clean", command="cat .ssh/id"))
 EOF
 n=0
 while IFS= read -r line; do
   n=$((n+1)); case "$line" in PASS$'\t'*) ok "${line#PASS$'\t'}" ;; *) bad "${line#FAIL$'\t'}" ;; esac
 done < "$T/pp-rev.out"
-[[ $n -ge 14 ]] || bad "the review's in-process checks did not all run: $n"
+[[ $n -ge 20 ]] || bad "the review's in-process checks did not all run: $n"
 rm -rf "$T/pp-rev" "$T/pp-rev.out"; unset n line
 
 # ── fail closed ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -823,6 +980,10 @@ $ORCH private check pub/c.txt >/dev/null 2>&1; expect_rc 2 $? "check says so (ex
 out=$($ORCH private add 'x/**' 2>&1); expect_rc 1 $? "add does not overwrite a list it cannot read"
 [[ "$(cat "$PPH/private_paths.json")" == '{ not json' ]] && ok "…the file is as it was" || bad "add rewrote a broken list"
 out=$($ORCH status); contains "$out" "Private paths: the list cannot be read" "status says the list cannot be read"
+out=$($ORCH run local "hello" 2>&1); expect_rc 2 $? "run local with a list that cannot be read → refused"
+contains "$out" "the private path list cannot be read" "…saying why"
+out=$($ORCH run local --private --input pub/c.txt "x" 2>&1); expect_rc 2 $? "…with --private too"
+contains "$out" "the private path list cannot be read" "…for the same reason"
 printf '{"version": 2, "paths": {}}' > "$PPH/private_paths.json"
 gdeny "an unknown version is not read as an empty list" Read "file_path=$PPN/pub/c.txt"
 printf '{"version": 1, "paths": {"%s": ["../x"]}}' "$PPN" > "$PPH/private_paths.json"
@@ -917,6 +1078,9 @@ if [[ "$(id -u)" != 0 ]] && ! command -v cygpath >/dev/null 2>&1; then
   out=$(echo '{"tool_name":"WebFetch","tool_input":{}}' | ORCH_HOME="$HNOP" $ORCH hook private-guard)
   [[ -z "$out" ]] && ok "…a tool the guard does not cover is still allowed" || bad "unreadable home, other tool: $out"
   chmod 755 "$HNOP"
+  HFILE="$T/pp-home-file"; : > "$HFILE"; chmod +x "$HFILE"
+  out=$(echo "$READ_PRIVATE" | ORCH_HOME="$HFILE" PATH="$PB" /bin/sh "$PLUGIN/hooks/run.sh" private-guard 2>/dev/null)
+  [[ $out == *'"deny"'* ]] && ok "run.sh private-guard: a personal folder that is a file → a denial, not the fast exit" || bad "home that is a file: $out"
 else
   ok "unreadable-folder checks are skipped here (root or no POSIX permissions)"
 fi

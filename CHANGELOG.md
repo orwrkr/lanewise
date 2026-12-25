@@ -12,7 +12,7 @@
   rule and never the content.
   `Glob` and `LS` stay allowed: names are not protected. `Bash` and `PowerShell` are checked best effort on the text of
   the command, by two rules: a word that is a private path, or a wildcard that expands to one, is denied; and a folder
-  that holds a private path is denied to a program that reads, copies, moves, deletes or changes what it is given. An
+  that holds a private path is denied to every program that is not known to be harmless. An
   unreadable or malformed list, or an error in the guard, denies these tools instead of allowing them; with no
   list file `hooks/run.sh` exits before Python starts. The guard also runs with `ORCH_WORKER` set; the headless Claude Code
   of the `claude`, `claude-sdk` and `deepseek` executors loads no plugin hooks, so for them the next item is the protection.
@@ -65,22 +65,40 @@
   promise above could not be kept in every case it is narrower now, and says so:
   - *Files git ignores count as skipped only where that is certain.* A `Grep` whose `glob` includes files (`*.key`,
     `*`) and an `rg --glob` of that kind read ignored files that match, and both read an ignored folder they are given
-    (`rg x build`): there every private file counts. A search with no such glob, or with exclusions only, of a project
-    whose `.env` is private and git-ignored still works. The Grep tool's `glob` is read exactly; in a shell command any
-    `--glob` that includes files makes every private file under the folder count.
-  - *One rule for folders in a shell command.* Every folder the command names counts for a program that reads,
-    copies, moves, deletes or changes what it is given, the destination included (`mv pub/a.txt .` is denied in a folder
-    that holds a private path: write `mv pub/a.txt ./a.txt`), and so do the folders a wildcard expands to (`tar cf x.tar
-    p*`). A lister counts whenever its names go on to such a program, recursive or not (`ls | xargs cat`). `chmod`,
-    `chown`, `ln` and the like are among those programs. The denial says how to rephrase.
-  - *No longer denied:* moving or deleting a rule's directory that holds no private path, and giving the folder
-    `~/.lanewise` to a program that is not one of those above (a script).
+    (`rg x build`): there a private file that git ignores counts. A search with no such glob, or with exclusions
+    only, of a project whose `.env` is private and git-ignored still works.
+  - *What the shell guard is for.* It keeps the ordinary commands of an agent that means no harm away from private
+    files. It is not a wall against a command built to get around it (code handed to an interpreter, a script file,
+    an encoded or computed name, an alias); a separate account, a sandbox, or keeping the file elsewhere is. The
+    README and PRIVACY.md say so.
+  - *Unknown programs count as readers.* The guard no longer lists the programs that read: it lists the few that are
+    harmless (they show names or open nothing) and takes every other for one that reads, copies, moves, deletes or
+    changes what it is given. Every folder among a command's words counts for such a program, the destination
+    included (`mv pub/a.txt .` is denied in a folder that holds a private path: write `mv pub/a.txt ./a.txt`), and so
+    do the folders a wildcard expands to. `eslint .`, `pip install -e .` and `docker build .` are therefore denied
+    beside a private path: name the folders that hold none. A program with no folder among its words is not judged
+    and reads what it likes where it runs: `npm test`, `python -m pytest`, `make`, `git commit`, `git status` work as
+    before. A lister counts whenever its names go on to a program that takes them (`ls | xargs cat`, `wc -l $(ls)`,
+    `Get-ChildItem -Recurse | Remove-Item`), not into one that only reads text (`ls | wc -l`). `if`, `then`, `do`,
+    `while`, `!` and more programs that only start another (`watch`, `doas`, `strace`, …) are looked through. A
+    quoted string is a command only to a program that may run it (`bash -c "…"`); to one that takes text (`echo`,
+    `grep`, `git commit -m`) it is words, so a message or a pattern that mentions `rg` or a folder is not judged as
+    a command. The denial says how to rephrase.
+  - *Read more exactly:* a shell `rg --glob` as the Grep tool's `glob` (`rg -g '!secret/**' x` works); `rg --files`
+    as a lister; git by what it does not ignore (`git grep x` beside an ignored `.env` works); the words after
+    `git -C DIR`, `tar -C DIR`, `make -C DIR` in DIR; a redirection's target for every program (`ls > secret.txt` is
+    denied); a drive path written with two slashes after the colon as the path it is; a `cd` with no folder as going
+    home, and one in a pipeline as going nowhere; a relative path with spaces in a prompt.
+  - *Fails closed in three more places:* `orch run local` when the list cannot be read; the hook's fast exit when
+    the personal folder is a file; a prompt whose wildcard covers a folder too large to check.
+  - *No longer denied:* moving or deleting a rule's directory that holds no private path.
   - *`orch run` and the manual lane judge the whole project*, wherever in it the executor would start: before, a run
     in a subfolder was refused only when a rule's directory included that subfolder.
   - *Nothing is remembered between two checks.* The 60-second trust in a folder found free of private paths, and
     its file `~/.lanewise/.private-scan-cache.json`, are gone: a private file that appears is seen by the next check,
     at any depth. A file of that name left by an earlier build can be deleted.
-  - *Still open, by decision:* a file that becomes private between the check and the read; on Linux and macOS a file
+  - *Still open, by decision:* the output of a loop or a group piped on (`for …; done | xargs cat`) and a `cd` in the
+    background; a file that becomes private between the check and the read; on Linux and macOS a file
     name with a backslash in it; a Windows volume path (`\\?\Volume{…}\…`); and the answer of a private run
     (`output.md` in its run folder), which the session is told not to read but is not denied.
 

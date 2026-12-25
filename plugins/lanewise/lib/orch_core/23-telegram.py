@@ -336,12 +336,26 @@ def telegram_scrub(text, token):
     return TELEGRAM_BOT_TOKEN_RE.sub("…", text)
 
 
+def telegram_len(text):
+    """The length Telegram counts: UTF-16 code units (an emoji is two)."""
+    return len(text) + sum(1 for c in text if c > "\uffff")
+
+
 def telegram_cut(text, limit, more="…"):
-    return text if len(text) <= limit else text[:max(0, limit - len(more))].rstrip() + more
+    """Plain text cut to at most `limit` UTF-16 units, `more` at its end."""
+    if telegram_len(text) <= limit:
+        return text
+    room, end = limit - telegram_len(more), 0
+    for c in text:
+        room -= telegram_len(c)
+        if room < 0:
+            break
+        end += 1
+    return text[:end].rstrip() + more
 
 
 def telegram_text(label, body, token=None, root=None):
-    """What is sent: '<label>: <body>', secrets masked, at most 4096 characters."""
+    """What is sent: '<label>: <body>', secrets masked, at most 4096 characters as Telegram counts."""
     body = telegram_mask(str(body), token, root)
     return telegram_cut("%s: %s" % (label, body) if label else body, TELEGRAM_MAX_CHARS)
 
@@ -558,19 +572,37 @@ def telegram_status_text(where, sid=None, transcript=None):
     return status_html(blocks, lambda text: telegram_mask(text, root=where)) or "no status data yet"
 
 
-def telegram_status_message(label, markup, token=None, root=None):
-    """(HTML, plain text) of a status message: '<label>: ' before it, secrets masked, whole lines dropped from the end
-    past Telegram's limit; a tag left open by the cut (a <pre> over several lines) is closed."""
+def telegram_status_message(label, markup, token=None, root=None, limit=TELEGRAM_MAX_CHARS):
+    """(HTML, plain text) of a status message: '<label>: ' before it, secrets masked, lines dropped from the end
+    past Telegram's limit (in UTF-16 units, as Telegram counts), the last line cut where it alone is too long; a tag
+    left open by the cut (a <pre> over several lines) is closed."""
     import html
     lines = telegram_mask(str(markup), token, root).split("\n")
     if label:
         lines[0] = "%s: %s" % (html.escape(label, quote=False), lines[0])
     text = "\n".join(lines)
-    if len(text) > TELEGRAM_MAX_CHARS:
-        while len(lines) > 1 and len("\n".join(lines)) > TELEGRAM_MAX_CHARS - 20:      # room for closing tags
+    if telegram_len(text) > limit:
+        budget = limit - 20                              # room for closing tags and the trailing …
+        while len(lines) > 1 and telegram_len("\n".join(lines)) > budget:
             lines.pop()
+        if telegram_len(lines[-1]) > budget:
+            lines[-1] = telegram_html_cut(lines[-1], budget)
         text = telegram_close_tags("\n".join(lines)) + "\n…"
     return text, status_plain(text)
+
+
+def telegram_html_cut(line, limit):
+    """`line` cut to at most `limit` UTF-16 units, leaving no tag or entity incomplete."""
+    if telegram_len(line) <= limit:
+        return line
+    cut, used = 0, 0
+    for m in re.finditer(r"<[^>]*>|&[a-zA-Z]+;|&#\d+;|.", line, re.S):
+        n = telegram_len(m.group(0))
+        if used + n > limit:
+            break
+        used += n
+        cut = m.end()
+    return line[:cut]
 
 
 def telegram_close_tags(markup):
@@ -582,11 +614,6 @@ def telegram_close_tags(markup):
         elif m.group(2) in stack:
             del stack[len(stack) - 1 - stack[::-1].index(m.group(2)):]
     return markup + "".join("</%s>" % tag for tag in reversed(stack))
-
-
-def telegram_len(text):
-    """The length Telegram counts: UTF-16 code units (an emoji is two)."""
-    return len(text.encode("utf-16-le")) // 2
 
 
 # ───────────── queueing (hooks) ─────────────
@@ -904,10 +931,13 @@ def telegram_deliver(e, cfg, token, pinned):
             if line is None:
                 telegram_send(token, chat, text, html=True, label=label)
             else:
-                # the block's room comes off the digest: the two together must stay within Telegram's limit
+                # the block's room comes off the digest: the two together must stay within Telegram's limit. The digest
+                # keeps its label and a few characters at least, so a block longer than the rest is cut itself
+                room = TELEGRAM_MAX_CHARS - telegram_len(label) - 10 - 2                  # 2: the blank line
+                if telegram_len(status_plain(line)) > room:
+                    line = telegram_status_message("", line, token, where, limit=room)[0]
                 tail = "\n\n" + status_plain(line)
-                text = telegram_cut(text, max(TELEGRAM_MAX_CHARS - telegram_len(tail) - (
-                    telegram_len(text) - len(text)), len(label) + 10))
+                text = telegram_cut(text, TELEGRAM_MAX_CHARS - telegram_len(tail))
                 markup = telegram_markdown(text, label) + "\n\n" + line
                 telegram_send(token, chat, text + tail, formatted=markup)
             return {"result": "sent"}

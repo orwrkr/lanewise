@@ -228,6 +228,131 @@ def keys():
     assert out.startswith("<b>🔴 API keys — TIGHT (exhausted)</b>") and "account $0.47 (3h ago)" in out, out
 
 
+def week_exhausted():
+    # a week at 100% with a fresh 5-hour window: TIGHT (exhausted), and the status line still reads the week as tight
+    reset = NOW + dt.timedelta(hours=2)
+    data = {"updated": m.iso(NOW), "source": "test",
+            "five_hour": {"used": 40.0, "resets_at": m.iso(reset), "updated": m.iso(NOW)},
+            "seven_day": {"used": 100.0, "resets_at": m.iso(NOW + dt.timedelta(days=2)), "updated": m.iso(NOW)}}
+    m.write_json(m.USAGE_SNAPSHOT, data)
+    mode, block = m.claude_block(PROJ)
+    text, line = m.status_text([block]), m.claude_budget(PROJ)[1]
+    assert mode == "tight" and block["exhausted"], (mode, text)
+    assert "the week is used up" in flat(text) and "weekly limit is tight (" in flat(text), text
+    assert "projected from" in flat(line), line
+    assert m.short_mode(mode, line, week_shown=True) == "tight: week", line
+    assert m.status_html([block]).startswith("<b>🔴 Claude — TIGHT (exhausted)</b>"), m.status_html([block])
+    data["week_history"] = [[m.iso(NOW - dt.timedelta(hours=1)), 90.0, m.iso(NOW + dt.timedelta(days=2))]]
+    m.write_json(m.USAGE_SNAPSHOT, data)
+    mode, block = m.claude_block(PROJ)
+    text, line = m.status_text([block]), m.claude_budget(PROJ)[1]
+    assert "the week is used up" in flat(text) and "weekly limit is tight (" in flat(text), text
+    assert "projected from" in flat(line) and m.short_mode(mode, line, week_shown=True) == "tight: week", line
+
+
+def week_not_binding():
+    # no weekly reserve and a week shown at 100% that is not the tight limit: why and the status line name the same one
+    reset = NOW + dt.timedelta(hours=4)
+    m.write_json(m.USAGE_SNAPSHOT, {"updated": m.iso(NOW), "source": "test",
+        "five_hour": {"used": 95.0, "resets_at": m.iso(reset), "updated": m.iso(NOW)},
+        "seven_day": {"used": 99.6, "resets_at": m.iso(NOW + dt.timedelta(minutes=5)), "updated": m.iso(NOW)}})
+    with mock.patch.object(m, "budget_settings", lambda where=None: dict(m.BUDGET_DEFAULTS, week_reserve=0)):
+        mode, block = m.claude_block(PROJ)
+        text, line = m.status_text([block]), m.claude_budget(PROJ)[1]
+    assert mode == "tight" and m.short_mode(mode, line) == "tight: 5h", (mode, line)
+    assert "why at the current pace" in flat(text) and "the week is used up" not in flat(text), text
+
+
+def rounded_full():
+    # 99.5% shows as 100%: the exhausted marker and the why match the figure on the row
+    reset = NOW + dt.timedelta(hours=2)
+    m.write_json(m.USAGE_SNAPSHOT, {"updated": m.iso(NOW), "source": "test",
+        "five_hour": {"used": 99.5, "resets_at": m.iso(reset), "updated": m.iso(NOW)}})
+    mode, block = m.claude_block(PROJ)
+    text = m.status_text([block])
+    assert "100% now" in flat(text) and "why the 5-hour window is used up" in flat(text), text
+    assert text.startswith("🔴 Claude subscription — TIGHT (exhausted)"), text
+    assert m.short_mode(mode, m.claude_budget(PROJ)[1]) == "tight: 5h", m.claude_budget(PROJ)[1]
+
+
+def fallback_non_api():
+    # a login profile moved to its fallback has no spend scope: it is not an API key, and the status line, which has no
+    # other place for it, still says so
+    login = mock.MagicMock(label="codex@backup", provider="codex", fallback_from="work", fallback_cause="disabled",
+                           data={})
+    fake = mock.MagicMock(label="deepseek@personal", provider="deepseek", fallback_from=None, data={})
+    shown = ([(fake, "deepseek@personal", 1.0, 10.0, "")], {})
+    with mock.patch.object(m, "active_profiles", lambda where: [(fake, "deepseek@personal"), (login, None)]), \
+            mock.patch.object(m, "shown_api_scopes", lambda where: shown), \
+            mock.patch.object(m, "resolve_reset", lambda *a: "manual"), \
+            mock.patch.object(m, "counter_cover", lambda *a: "manual, since Dec 14"), \
+            mock.patch.object(m, "has_session_budget", lambda p: False), \
+            mock.patch.object(m, "scope_credits", lambda s: (None, None)), \
+            mock.patch.object(m, "resolve_profile", lambda *a, **k: login):
+        block = m.api_keys_block(PROJ)
+        items = m.spend_status_items(PROJ)
+    text = m.status_text([block])
+    assert "Codex@backup" not in text and "fallback for Codex@work" not in text, text
+    assert [label for label, _, _ in items] == ["deepseek@personal", "codex@backup"], items
+    assert items[1][1:] == ("Codex@backup", "fallback: Codex@work disabled"), items
+
+
+def credits_warning():
+    # the 80% warning follows orch's own counter against the spend limit, as the runs and the 💡 events do
+    def blocks(f, spent):
+        with mock.patch.object(m, "credit_scopes", lambda where: ["claude-sdk@credits"]), \
+                mock.patch.object(m, "credits_forecast", lambda *a, **k: dict(f)), \
+                mock.patch.object(m, "active_profiles", lambda where: []), \
+                mock.patch.object(m, "current_spend", lambda *a, **k: spent), \
+                mock.patch.object(m, "resolve_spend", lambda *a, **k: {"limit": 100.0}), \
+                mock.patch.object(m, "counter_cover", lambda *a: "credit period Dec 27 – Jan 27"):
+            return m.credits_blocks(PROJ)
+    console_85 = dict(CREDITS, left=15.0, spent=85.0, state="keep", expire=10.0, pace=1.0, console=(15.0, NOW))
+    text = m.status_text(blocks(console_85, 0.0))
+    assert "of its limit: orch spend" not in text, "a Console figure alone is not the spend warning: " + text
+    console_50 = dict(CREDITS, left=50.0, spent=50.0, state="keep", expire=10.0, pace=1.0, console=(50.0, NOW))
+    text = flat(m.status_text(blocks(console_50, 85.0)))
+    assert "Claude SDK@credits is at 85% of its limit: orch spend" in text, text
+
+
+def telegram_cuts():
+    # Telegram counts UTF-16 units: emoji lines near the limit are cut, not sent over it
+    two = "\n".join(["🎁" * 1400, "🎁" * 1400])
+    assert len(two) < m.TELEGRAM_MAX_CHARS and m.telegram_len(two) > m.TELEGRAM_MAX_CHARS
+    msg, plain = m.telegram_status_message("w", two)
+    assert m.telegram_len(msg) <= m.TELEGRAM_MAX_CHARS and msg.endswith("\n…"), m.telegram_len(msg)
+    # a single over-long line is cut too, closing a tag it leaves open and keeping tags and entities whole
+    msg, plain = m.telegram_status_message("w", "<b>" + "a &amp; " * 1000 + "</b>")
+    assert m.telegram_len(msg) <= m.TELEGRAM_MAX_CHARS and msg.endswith("</b>\n…"), msg[-40:]
+    assert "&amp" not in msg.replace("&amp;", "") and "&lt" not in msg, "no partial entity"
+    msg, plain = m.telegram_status_message("w", "x" * 5000)
+    assert m.telegram_len(msg) <= m.TELEGRAM_MAX_CHARS and msg.startswith("w: xxx") and msg.endswith("…"), msg[-20:]
+    assert m.telegram_status_message("w", "short")[0] == "w: short"
+    # a block appended under a digest is cut to the digest's remaining room too
+    blk = m.status_block("Claude subscription", "OK", short="Claude")
+    m.status_row(blk, "x", "y", phone="🎁" * 3000)
+    sent = []
+    with mock.patch.object(m, "telegram_claude_block", lambda where: blk), \
+            mock.patch.object(m, "telegram_send", lambda tok, chat, text, **kw: sent.append(text) or 1), \
+            mock.patch.object(m, "telegram_mask", lambda t, *a, **k: t):
+        out = m.telegram_deliver({"kind": "digest", "text": "y" * 3000, "dir": str(PROJ)},
+                                 {"chat": "1", "label": "proj", "status": "line"}, "tok", {})
+    assert out["result"] == "sent" and sent, out
+    assert m.telegram_len(sent[0]) <= m.TELEGRAM_MAX_CHARS, m.telegram_len(sent[0])
+    # …with emoji in the label and the digest too, and a message without a block
+    del sent[:]
+    with mock.patch.object(m, "telegram_claude_block", lambda where: blk), \
+            mock.patch.object(m, "telegram_send", lambda tok, chat, text, **kw: sent.append(text) or 1), \
+            mock.patch.object(m, "telegram_mask", lambda t, *a, **k: t):
+        for status in ("line", "none"):
+            out = m.telegram_deliver({"kind": "digest", "text": "🎁" * 3000, "dir": str(PROJ)},
+                                     {"chat": "1", "label": "🎁" * 30, "status": status}, "tok", {})
+            assert out["result"] == "sent", out
+    assert [m.telegram_len(t) <= m.TELEGRAM_MAX_CHARS for t in sent] == [True, True], [m.telegram_len(t) for t in sent]
+    assert sent[0].startswith("🎁" * 30 + ": 🎁") and "Claude" in sent[0], sent[0][:80]
+    assert m.telegram_cut("ab🎁cd", 5) == "ab🎁…" and m.telegram_cut("ab🎁cd", 4) == "ab…", "no half of an emoji"
+
+
 def exhausted():
     # the 100% cases from real numbers: the verdict word stays TIGHT, the heading says exhausted, why says what
     m.write_json(m.USAGE_SNAPSHOT, {})          # a reading of its own, not one compared with the window before
@@ -272,7 +397,9 @@ def credits_extra():
             mock.patch.object(m, "active_profiles", lambda where: [(fb, "claude-sdk@credits")]), \
             mock.patch.object(m, "resolve_profile", lambda *a, **k: configured), \
             mock.patch.object(m, "has_session_budget", lambda p: p is configured), \
-            mock.patch.object(m, "session_budget_text", lambda p, *a: "soft 20%"):
+            mock.patch.object(m, "session_budget_text", lambda p, *a: "soft 20%"), \
+            mock.patch.object(m, "current_spend", lambda *a, **k: 85.0), \
+            mock.patch.object(m, "resolve_spend", lambda *a, **k: {"limit": 100.0}):
         credits = m.credits_blocks(PROJ)
     text, short = m.status_text(credits), m.status_text(credits, brief=True)
     assert credits[0]["verdict"] == "OK" and text.startswith("🟢 Claude plan credits — OK"), text
@@ -293,6 +420,8 @@ def credits_extra():
     assert len(credits) == 1 and credits[0]["verdict"] is None, "a failed forecast: the scope without a verdict"
     assert text.startswith("Claude plan credits · Claude SDK@credits") and "spent $0.00 of $100" in flat(text), text
     assert "forecast unavailable (bad cycle day)" in flat(text), text
+    out = m.status_html(credits)
+    assert "forecast unavailable" in out, "the phone says the forecast failed: " + out
 
 
 def watch_phone():
@@ -342,6 +471,13 @@ check("Telegram HTML: the phone's own short lines", phone)
 check("the same facts and numbers in the terminal, brief and Telegram renderers; phone lines short", renderers)
 check("API keys: one entry per key, its parts labelled; plan credits left to their own block; the limit reached", keys)
 check("100% from real numbers (Claude, Codex, plan credits): TIGHT (exhausted), red, why says what", exhausted)
+check("an exhausted week keeps the status line's weekly wording", week_exhausted)
+check("a week shown at 100% that is not the tight limit does not replace the 5-hour reason", week_not_binding)
+check("99.5% shows as 100%: the exhausted marker and the why match", rounded_full)
+check("a login profile moved to its fallback: not in the API keys block, still in the status line", fallback_non_api)
+check("plan credits: the 80% warning follows orch's spend counter and limit, not the Console figure", credits_warning)
+check("Telegram: UTF-16 limits, a single over-long line, and a block under a digest all stay within 4096",
+      telegram_cuts)
 check("plan credits: the 80% warning, a fallback's note and session, plain figures when the forecast fails", credits_extra)
 check("Telegram: a status cut to 4096 closes its tags; the plain form has none", trimmed)
 check("the limit-watch question on the phone: all three answers", watch_phone)

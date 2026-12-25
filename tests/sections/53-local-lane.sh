@@ -156,6 +156,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"instance_id": "inst-%d" % count, "load_time_seconds": 1.5, "status": "loaded",
                                "load_config": {"context_length": ctx}})
         if self.path == "/api/v1/models/unload":
+            if read("lm-unload-error"):
+                return self.reply({"error": "busy"}, 500)
             with LOCK:
                 loaded = read("lm-loaded", {})
                 for key in loaded:
@@ -372,7 +374,7 @@ lreset() {
   rm -f "$LD"/*.jsonl "$LD/lms.log" "$LD"/ollama-loaded "$LD"/lm-loaded "$LD"/daemon "$LD"/ollama-env "$LD"/lm-counter \
     "$LD"/lm-load-mode "$LD"/lm-load-ctx "$LD"/lm-load-slow "$LD"/lm-input-tokens "$LD"/lm-chat-error "$LD"/ollama-ps \
     "$LD"/ollama-input-tokens "$LD"/ollama-chat-error "$LD"/app-pid "$LD"/status-seen "$LD"/ollama-version \
-    "$LD"/ollama-num-ctx "$LD"/ollama-default-ctx "$LD"/lm-messages
+    "$LD"/ollama-num-ctx "$LD"/ollama-default-ctx "$LD"/lm-messages "$LD"/lm-unload-error
 }
 # lstate '<python expr over s: the instances the fake LM Studio holds, {model: [[id, context]]}>' 'name'
 lstate() {
@@ -408,7 +410,7 @@ contains "$out" "PROFILE_OFF local" "…as PROFILE_OFF"
 contains "$out" "orch local scan" "…names orch local scan"
 contains "$out" "orch profile set local" "…and how to set a model"
 lacks "$($ORCH quota show)" "local" "…without an availability block"
-out=$($ORCH status); lacks "$out" "Local models:" "status: no local models line without models"
+out=$($ORCH status); lacks "$out" "Local models" "status: no local models line without models"
 
 $ORCH profile set local box --opt small=ollama:small:7b --opt medium=lmstudio:vendor/small-7b >/dev/null
 $ORCH profile use local box --default >/dev/null
@@ -689,6 +691,13 @@ grep -q ANSWER-MARKER "${RD}output.md" && ok "private: output.md has the answer"
   || { bad "private content outside output.md"; grep -rlE 'ANSWER-MARKER|CLIENT-SECRET' "$RD" "$ORCH_HOME"; }
 [[ $(grep -c . "$ORCH_HOME/usage.jsonl") -gt $before && ! -e "${RD}response.json" && ! -e "${RD}usage_live.json" ]] \
   && ok "private: logged, with no raw response and no live state" || bad "private run files"
+# a private prompt file: its first line is no title, and it is not copied into the run's folder
+printf 'PROMPT-FILE-MARKER first line\nSummarize.\n' > "$T/private-prompt.txt"
+out=$($ORCH run local --input app.txt --model small --private --prompt-file "$(native "$T/private-prompt.txt")"); expect_rc 0 $? "private run with a prompt file"
+grep -rq "PROMPT-FILE-MARKER" .lanewise/runs "$ORCH_HOME" && bad "the prompt file is in the run folder or the usage log" \
+  || ok "private: the prompt file is in no run folder, state or usage log"
+tail -1 "$ORCH_HOME/usage.jsonl" | grep -q '"task": *"private run"' && ok "…its task is a neutral label" || bad "task: $(tail -1 "$ORCH_HOME/usage.jsonl")"
+rm -f "$T/private-prompt.txt"
 out=$(ORCH_LOCAL_FREE_GB=1 $ORCH run local --input app.txt --model small --private --task t "x"); expect_rc 75 $? "private run without memory → 75"
 contains "$out" "private content goes to no other lane" "…no fallback is suggested for private content"
 

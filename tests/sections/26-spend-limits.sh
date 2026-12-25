@@ -225,7 +225,9 @@ ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend reset deepseek >/dev/null
 out=$(sl_spend); contains "$out" "^DeepSeek (est. \$0.00/\$10)\$" "status line: the fragment shows at 0% too, with a known limit"
 spend_ledger 3000000      # $3.00 of $10: 30%, well below the 80% warning
 out=$(sl_spend); contains "$out" "^DeepSeek (est. \$3.00/\$10)\$" "status line: the fragment shows below 80%"
-out=$(ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH status); lacks "$out" "API spend:" "status: still no API spend warning below 80%"
+out=$(ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH status)
+lacks "$out" "API keys — TIGHT" "status: still no API spend warning below 80%"
+lacks "$out" "of its limit: orch spend" "status: no 80% advice below 80%"
 ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend limit deepseek 12.16 >/dev/null
 out=$(sl_spend); contains "$out" "^DeepSeek (est. \$3.00/\$12.16)\$" "status line: a limit that is not whole is not rounded"
 ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend limit deepseek 12 >/dev/null
@@ -239,7 +241,7 @@ ORCH_HOME="$SH" ORCH_PROJECT_DIR="$SS" $ORCH spend limit deepseek 10 >/dev/null
 # a built-in profile without a key, spend or balance stays silent
 SNK="$T/spend-nokey-home"; mkdir -p "$SNK"
 out=$(sl_spend "$SS" "$(native "$SNK")"); lacks "$out" "DeepSeek" "status line: the built-in profile with no key stays silent"
-out=$(ORCH_HOME="$(native "$SNK")" ORCH_PROJECT_DIR="$SS" $ORCH status); lacks "$out" "API keys (" "status: no API keys block for a provider nobody uses"
+out=$(ORCH_HOME="$(native "$SNK")" ORCH_PROJECT_DIR="$SS" $ORCH status); lacks "$out" "API keys" "status: no API keys block for a provider nobody uses"
 # the account figure: one cached balance shows next to the estimate; its age shows once it is old
 $PY - "$SDIR/balances.json" 0 <<'EOF'
 import datetime as dt, json, sys

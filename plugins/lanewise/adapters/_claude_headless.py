@@ -6,6 +6,7 @@
 # 0.36.0 and ~/.orchestra before 0.35.0), copy this file next to it.
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -105,12 +106,40 @@ def system_prompt(run_dir, extra=""):
     return out
 
 
+def is_rule(text):
+    """Whether an --allow value is one permission rule: a tool's name, then nothing or `(…)`. An option (`--…`) or a
+    second rule after a comma or a space is not: Claude Code splits its lists there."""
+    if not re.match(r"[A-Za-z][\w*-]*(\(.*\))?$", text):
+        return False
+    depth = 0
+    for char in text:
+        if char in ", \t" and depth == 0:
+            return False
+        depth = max(0, depth + {"(": 1, ")": -1}.get(char, 0))
+    return True
+
+
+def allow_rules():
+    """The rules of `orch run --allow`. They end up on Claude Code's command line, where a value that begins with "-"
+    would be an option: anything that is not a rule ends the run (exit 2) before the worker starts."""
+    rules = [r.strip() for r in os.environ.get("ORCH_ALLOW", "").splitlines() if r.strip()]
+    for rule in rules:
+        if not is_rule(rule):
+            note = ("--allow %r is not a permission rule: give one rule per --allow, such as 'Bash(npm test:*)' or "
+                    "WebSearch" % rule)
+            print("[orch] refused: " + note, flush=True)
+            if os.environ.get("ORCH_RUN_DIR"):          # a private run shows its note, not its log
+                (Path(os.environ["ORCH_RUN_DIR"]) / "note.txt").write_text("refused: " + note + "\n", encoding="utf-8")
+            raise SystemExit(2)
+    return rules
+
+
 def tool_policy():
     """analysis → Read/Grep/Glob + read-only git; write → plus Edit/Write inside ORCH_CWD; other commands only via
     `orch run --allow RULE`. An allowed `WebFetch(...)` rule also adds the WebFetch tool, and a rule exactly
     `WebSearch` adds the WebSearch tool (in either mode): without the tool the rule would allow nothing, and with no
     such rule the worker never reads a web page or searches the web."""
-    allowed = GIT_READ + [r.strip() for r in os.environ.get("ORCH_ALLOW", "").splitlines() if r.strip()]
+    allowed = GIT_READ + allow_rules()
     web = "".join("," + t for t in ("WebFetch", "WebSearch") if any(r.split("(", 1)[0] == t for r in allowed))
     if os.environ.get("ORCH_MODE") == "write":
         # `/**` in a CLI rule anchors at the primary working directory; `./**` follows the worker's `cd`, which would

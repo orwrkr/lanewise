@@ -77,6 +77,10 @@ elif mode == "500":
 elif mode == "down":
     result("API Error: Connection error.", True)
     sys.exit(1)
+elif mode == "reload":          # the server dropped the model during the run and loaded it again with its default
+    with open(os.path.join(os.environ["FAKE_LOCAL_DIR"], "ollama-loaded"), "w", encoding="utf-8") as f:
+        json.dump({"small:7b": 4096}, f)
+    result("\nSTATUS: DONE\nAGENT-ANSWER")
 elif mode == "long":            # a request that fills the context
     say([{"type": "tool_use", "name": "Read", "input": {"file_path": "app.txt"}}], input_tokens=29000,
         cache_read_input_tokens=1000, output_tokens=10)
@@ -228,6 +232,10 @@ areset; printf '{"small:7b": 65536}' > "$LD/ollama-loaded"
 out=$($ORCH run local --model small --task t "x"); expect_rc 0 $? "a model someone else loaded with enough context"
 lcheck 'not any(r["path"] == "/api/generate" for r in o) and not unloads' "…is used as it is: not reloaded, not unloaded"
 acheck 'r["loaded"] == {"small:7b": 65536}' "…and claude gets it"
+areset; printf '{"small:7b": 65536}' > "$LD/ollama-loaded"
+out=$(FAKE_AGENT=reload $ORCH run local --model small --task t "x"); expect_rc 0 $? "…loaded again with less during the run"
+contains "$out" "\[PARTIAL\]" "…is reported PARTIAL, not DONE"
+contains "$out" "the Ollama server loaded the model again during the run, with a context of 4096, below agent_ctx=32768" "…with the figures"
 areset; printf '{"small:7b": 8192}' > "$LD/ollama-loaded"
 out=$($ORCH run local --model small --task t "x"); expect_rc 75 $? "a model someone else loaded with too little context → 75"
 contains "$out" "is already loaded with a context of 8192, below agent_ctx=32768, and a model this run did not load is not reloaded" "…and says why"
@@ -265,6 +273,19 @@ out=$($ORCH run local --model medium --task t "x"); expect_rc 0 $? "a noted inst
 lstate 's["vendor/small-7b"] == [["inst-9", 40000]]' "…is someone else's: left loaded"
 [[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and the note is dropped" || bad "the note is left"
 
+areset; printf '{"vendor/small-7b": [["inst-9", 32768]]}' > "$LD/lm-loaded"
+printf '{"url": "http://127.0.0.1:%s", "model": "vendor/small-7b", "instance": "inst-9", "context": null}' "$LPORT" > "$ORCH_HOME/.local-loaded.json"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 0 $? "a note without a context (the load reported none)"
+lstate 'not s["vendor/small-7b"]' "…the instance is unloaded by its id"
+# a load that does not answer in time and an unload that fails: the instance is noted until a run unloads it
+areset; printf '2' > "$LD/lm-load-slow"; printf '1' > "$LD/lm-unload-error"
+out=$(ORCH_LOCAL_LOAD_WAIT=0.5 $ORCH run local --model medium --task t "x"); expect_rc 124 $? "a load that does not answer, and its instance cannot be unloaded"
+grep -qF '"instance": "inst-1"' "$ORCH_HOME/.local-loaded.json" && ok "…the instance is noted" || bad "no note of the instance left loaded"
+rm -f "$LD/lm-load-slow" "$LD/lm-unload-error"
+out=$($ORCH run local --model medium --task t "x"); expect_rc 0 $? "…the next run"
+lstate 'not s["vendor/small-7b"]' "…unloads it"
+[[ ! -e "$ORCH_HOME/.local-loaded.json" ]] && ok "…and drops the note" || bad "the note is left"
+
 # the profile's fields
 for bad_opt in agent_ctx=100 agent_tools=Foo agent_tools=WebFetch agent_full_prompt=maybe agent_turn_timeout=0 \
     agent_turn_timeout=299 agent_turn_timeout=1801; do
@@ -294,12 +315,15 @@ areset
 out=$($ORCH run local --model medium --allow 'WebFetch(domain:example.com)' --task t "x"); expect_rc 2 $? "a web tool → refused"
 contains "$out" "reaches no network" "…and says so"
 not_run "…claude is not started"
-for rule in Bash 'Bash(*)' 'Bash(:*)'; do
+for rule in Bash 'Bash(*)' 'Bash(:*)' 'Bash(*/*)' 'Bash(./*)' 'Bash(* / *)' 'Bash(/usr/bin/*)'; do
   out=$($ORCH run local --model medium --allow "$rule" --task t "x"); expect_rc 2 $? "analysis with --allow '$rule' → refused"
   contains "$out" "allows every command, and an analysis run changes nothing: name the commands" "…and says to name them"
 done
+out=$($ORCH run local --model medium --private --allow=--dangerously-skip-permissions --task t "x"); expect_rc 2 $? "an --allow value that is an option of Claude Code → refused"
+contains "$out" "is not a permission rule" "…and says so, also for a private run"
 not_run "…claude is not started"
 lcheck 'not l' "…and no server is asked"
+out=$($ORCH run local --model medium --allow 'Bash(./run-*.sh:*)' --allow 'Bash(npm*)' --allow 'Bash(/usr/bin/wc:*)' --task t "x"); expect_rc 0 $? "a rule that names its command is not refused"
 
 # the size check counts Claude Code's own prompt and tools
 $ORCH profile set local box --opt agent_ctx=8192 --opt max_output=1024 --opt agent_full_prompt=yes >/dev/null
@@ -395,6 +419,12 @@ printf '{"mcpServers": {"s": {"type": "http", "url": "https://mcp.example.invali
 out=$($ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "managed MCP servers → 75"
 contains "$out" "managed-mcp.json (managedMcpServers)" "…named"
 rm -f "$T/managed/managed-mcp.json"
+printf '{"permissions": {"allow": ["Bash"], "additionalDirectories": ["/srv/other"], "defaultMode": "bypassPermissions"}}' > "$T/managed/managed-settings.json"
+out=$($ORCH run local --model medium --private --task t "x"); expect_rc 75 $? "managed permissions that allow more than the run does → 75"
+contains "$out" "managed-settings.json (permissions.allow, permissions.additionalDirectories, permissions.defaultMode)" "…named"
+printf '{"permissions": {"deny": ["Bash"], "ask": ["Read"], "allow": [], "defaultMode": "plan"}}' > "$T/managed/managed-settings.json"
+out=$($ORCH run local --model medium --private --task t "x"); expect_rc 0 $? "…permissions that only take away do not refuse it"
+rm -f "$T/managed/managed-settings.json"
 
 # the deadline: only a process it ended is a timeout (adapters/local's run_claude, with H.run stood in for)
 $PY -B - "$(native "$PLUGIN/adapters/local")" <<'PYEOF' && ok "a run that ends just before the deadline fires is not a TIMEOUT; one that runs past it is" || bad "run_claude's deadline"
@@ -423,6 +453,56 @@ L.H.run = ended
 assert not L.run_claude(Path("."), False, [], {}, "m", lambda: 0.3)[3]
 L.H.run = running
 assert L.run_claude(Path("."), False, [], {}, "m", lambda: 0.5)[3]
+
+
+class Late(object):                 # ends between two looks at it
+    pid, looks, killed = 0, 0, False
+
+    def poll(self):
+        self.looks += 1
+        return None if self.looks == 1 else 0
+
+    def kill(self):
+        self.killed = True
+
+
+def raced(cmd, env, model, on_start=None, **kw):
+    on_start(late)
+    time.sleep(1.0)
+    return {"type": "result"}, 0
+
+
+late, L.H.run, L.S.process_identity = Late(), raced, lambda pid: None
+assert L.run_claude(Path("."), False, [], {}, "m", lambda: 0.3)[3] == late.killed
+PYEOF
+$PY -B - "$(native "$PLUGIN/adapters/local")" "$(native "$T")" <<'PYEOF' && ok "a cut report is made PARTIAL wherever orch reads its STATUS; a note that cannot be read is kept, and not overwritten" || bad "mark_partial, or the note of a loaded instance"
+import importlib.machinery, importlib.util, os, sys
+from pathlib import Path
+os.environ["ORCH_HOME"] = os.path.join(sys.argv[2], "la-home")
+os.makedirs(os.environ["ORCH_HOME"])
+loader = importlib.machinery.SourceFileLoader("local_adapter", sys.argv[1])
+L = importlib.util.module_from_spec(importlib.util.spec_from_loader("local_adapter", loader))
+loader.exec_module(L)
+for text, wanted in (("STATUS: DONE\nx", "STATUS: PARTIAL\nx"), ("\n  STATUS: DONE\nx", "\n  STATUS: PARTIAL\nx"),
+                     ("The report:\nSTATUS: DONE", "STATUS: PARTIAL\nThe report:\nSTATUS: PARTIAL"),
+                     ("The report:\nSTATUS: BLOCKED", "STATUS: BLOCKED\nThe report:\nSTATUS: BLOCKED"),
+                     ("no status", "STATUS: PARTIAL\nno status"), ("STATUS: BLOCKED\nwhy", "STATUS: BLOCKED\nwhy")):
+    assert L.mark_partial(text) == wanted, (text, L.mark_partial(text))
+
+
+def held(self, *a, **k):
+    raise PermissionError("held by another program")
+
+
+L.remember_loaded("http://127.0.0.1:1", "m", "first", 8192)
+real, Path.read_text = Path.read_text, held
+try:
+    L.sweep_left_loaded()
+finally:
+    Path.read_text = real
+assert '"first"' in L.left_file().read_text(encoding="utf-8")
+L.remember_loaded("http://127.0.0.1:1", "m", "second", 8192)
+assert '"first"' in L.left_file().read_text(encoding="utf-8")
 PYEOF
 
 # private paths: the local lane is the one that runs where they are, and then as a private run
@@ -442,6 +522,15 @@ rm -f agent-wrote.txt
 lacks "$out" "is treated as --private" "…nothing to add"
 $ORCH private remove 'secret/**' >/dev/null
 out=$($ORCH run local --model medium --task t "x"); contains "$out" "AGENT-ANSWER" "without the rule the answer is shown again"
+# no private path in the folder, but the prompt names one elsewhere: the agent may be allowed to read it
+mkdir -p "$T/elsewhere-55/secret" && echo "SECRET-55B" > "$T/elsewhere-55/secret/b.txt"
+(cd "$T/elsewhere-55" && $ORCH private add 'secret/**' >/dev/null)
+out=$($ORCH run local --model medium --task t "summarize $(native "$T/elsewhere-55")/secret/b.txt" 2>&1); expect_rc 0 $? "a local agent run whose prompt names a private path elsewhere"
+contains "$out" "the run is treated as --private" "…is a private run"
+lacks "$out" "AGENT-ANSWER" "…its answer not shown"
+out=$($ORCH run local --model medium --input app.txt --task t "compare with $(native "$T/elsewhere-55")/secret/b.txt" 2>&1)
+lacks "$out" "is treated as --private" "a single request opens no file, so its prompt does not make it private"
+(cd "$T/elsewhere-55" && $ORCH private remove 'secret/**' >/dev/null)
 
 # cleanup: only what this section and 53 started
 cd "$REPO" || die "cannot return to the test repository"

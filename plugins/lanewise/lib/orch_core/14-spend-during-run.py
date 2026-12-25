@@ -51,22 +51,14 @@ def codex_live_usage(run_dir, where=None, prof=None):
     return usage if found else None
 
 
-def spend_high_scopes(where, scopes=None):
-    """[(scope, spent, limit, ratio)] of the API-billed scopes of a directory at ≥ 80% of their limit."""
-    config = load_spend_limits()[0]
-    records, _ = spend_cache_update()
-    out = []
-    for scope in (api_scopes(where) if scopes is None else scopes):
-        eff = resolve_spend(config, scope, where)
-        limit = _limit_number(eff)
-        if limit is None or limit <= 0:
-            continue
-        spent = current_spend(scope, where, records)
-        ratio = spent / limit
-        if ratio >= SPEND_WARN_PCT / 100.0:
-            out.append((scope, spent, limit, ratio))
-    out.sort(key=lambda x: -x[3])
-    return out
+def spend_high_share(scope, where, records):
+    """The share of its spend limit (0.85) a scope has used, by orch's own counter as the run checks and the 💡 event
+    count it (scope_spent: runs in progress included), once it is at the warning level (SPEND_WARN_PCT); else None."""
+    limit = _limit_number(resolve_spend(load_spend_limits()[0], scope, where))
+    if limit is None or limit <= 0:
+        return None
+    share = scope_spent(scope, where, records) / limit
+    return share if share >= SPEND_WARN_PCT / 100.0 else None
 
 
 def limit_text(limit):
@@ -428,11 +420,10 @@ def credits_blocks(where):
                 status_advice(block, "keep them for a TIGHT Claude week%s" % (
                     " (SURPLUS from %s if it stays so)" % surplus_from.strftime("%b %d") if surplus_from > now() else ""),
                     phone="keep for a TIGHT Claude week")
-        if f["state"] != "used" and f["limit"] > 0 and f["left"] <= f["limit"] * (1 - SPEND_WARN_PCT / 100.0):
-            # the spend limit's 80% warning, as the API keys block gives it for a key; the verdict stays the forecast's
-            share = 100.0 * (f["limit"] - f["left"]) / f["limit"]
-            status_advice(block, "%s is at %.0f%% of its limit: orch spend" % (scope_name(scope), share),
-                          phone="%.0f%% of the limit spent" % share)
+        high = spend_high_share(scope, where, records) if f["state"] != "used" else None
+        if high:    # the spend limit's 80% warning, as the API keys block gives it; the verdict stays the forecast's
+            status_advice(block, "%s is at %.0f%% of its limit: orch spend" % (scope_name(scope), high * 100),
+                          phone="%.0f%% of the limit spent" % (high * 100))
         if f.get("ask"):
             status_advice(block, "read the Console's figure and type it in: orch balance %s --set AMOUNT" % scope,
                           note=f["ask"], phone="Console figure? orch balance … --set")
@@ -483,7 +474,8 @@ def credits_plain_block(scope, where, records, error):
     spent = current_spend(scope, where, records) if records is not None else current_spend(scope, where)
     status_row(block, "spent", "$%.2f of %s (%s)" % (spent, limit_text(limit), counter_cover(config, scope, where)),
                phone="$%.2f of %s spent" % (spent, limit_text(limit)))
-    status_row(block, "forecast", "unavailable (%s)" % (str(error) or type(error).__name__), phone=False)
+    status_row(block, "forecast", "unavailable (%s)" % (str(error) or type(error).__name__),
+               phone="forecast unavailable")
     quietly(credits_fallback_rows, block, scope, where)
     return block
 
@@ -765,9 +757,10 @@ def spend_status_items(where):
     text)] where the text is our own estimate and limit and, where one is cached, the provider's figure for the account —
     'est. $1.47/$10, account $15.09, 3h ago' (the age once the figure is older than 30 minutes; 'est. $1.47' alone when
     the limit is off, and no account part before a balance was ever fetched). A provider whose active profile is a
-    fallback also says so: 'fallback: DeepSeek@client at its limit; est. $0.99/$12'. The estimate counts the runs in
-    progress of every session and says how many are running ('est. $3.10/$10 (2 running)'). The session part puts each
-    text in parentheses after the counter of the same account. Reads files only: no network."""
+    fallback also says so: 'fallback: DeepSeek@client at its limit; est. $0.99/$12', a login's (Codex@backup, not
+    API-billed) that alone: 'fallback: Codex@work disabled'. The estimate counts the runs in progress of every session
+    and says how many are running ('est. $3.10/$10 (2 running)'). The session part puts each text in parentheses after
+    the counter of the same account. Reads files only: no network."""
     active = active_profiles(where)
     notes = {prof.label: "fallback: %s %s" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
                                               fallback_cause_words(prof.fallback_cause))

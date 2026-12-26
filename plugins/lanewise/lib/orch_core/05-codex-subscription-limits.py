@@ -8,6 +8,7 @@
 
 CODEX_USAGE_FILE = ORCH_HOME / "codex_usage.json"
 CODEX_TAIL_BYTES = 256 * 1024
+CODEX_MODEL_BYTES = (2 * 1024 * 1024, 16 * 1024 * 1024)   # how far back the model of a long session is looked for
 CODEX_REFRESH_SECONDS = 60
 CODEX_WINDOWS = ((300, "five_hour"), (10080, "seven_day"))
 
@@ -123,9 +124,21 @@ def codex_event_model(line):
     return codex_work_model(payload.get("model"))
 
 
+def codex_model_further_back(path):
+    """The last turn's model of a rollout whose tail no longer holds its turn_context (Codex writes one per turn, and a
+    long turn fills megabytes after it), or None when it is out of reach too."""
+    for size in CODEX_MODEL_BYTES:
+        for line in reversed(tail_lines(path, size)):
+            model = codex_event_model(line) if '"turn_context"' in line else None
+            if model:
+                return model
+    return None
+
+
 def scan_codex_limits(home):
     """The newest windows seen in the newest rollout tails, plus the last turn's model; or None when nothing is
-    readable. The model comes from the same file that gave the limits; only the tail of each file is read."""
+    readable. The model comes from the same file that gave the limits; only the tail of each file is read, and more of
+    that one file when its tail names no model: the last known model may be another session's."""
     try:
         best = None
         model = None
@@ -142,7 +155,7 @@ def scan_codex_limits(home):
                 model = file_model
         if best is None:
             return None
-        return best[0], best[1], best[2], model
+        return best[0], best[1], best[2], model or codex_model_further_back(best[3])
     except OSError:
         return None
 
@@ -211,7 +224,7 @@ def refresh_codex(where=None, force=False, prof=None):
         if model:
             entry["model"] = model
         elif old_model:
-            entry["model"] = old_model       # a turn_context scrolled out of the tail: keep the last seen model
+            entry["model"] = old_model       # no turn_context within reach: keep the last seen model
         entry["week_history"] = week_history_update(old_week_history, entry.get("seven_day"), measured)
         entry["updated"] = iso(now())
         snap[home] = entry

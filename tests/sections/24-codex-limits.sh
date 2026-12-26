@@ -192,6 +192,36 @@ open(sys.argv[1], "a", encoding="utf-8").write(filler + ev + "\n")
 EOF
 out=$(cx_status); contains "$out" "GPT-6.1 Sol · 5h 40%" "codex: model retained after the turn_context scrolled out of the tail"
 
+# a newer session on another model, its turn_context already out of the tail: its own model, not the last seen one
+cat > "$T/long_rollout.py" <<'EOF'
+import sys
+path = sys.argv[1]
+tc, ev = open(path, encoding="utf-8").read().splitlines()
+filler = "\n".join('{"type": "noise", "i": %d}' % i for i in range(int(sys.argv[2])))
+open(path, "w", encoding="utf-8").write(tc + "\n" + filler + "\n" + ev + "\n")
+EOF
+for n in 12000 100000; do                    # about 0.3 MB and 2.7 MB after the turn_context
+  rm -rf "$T/cxl"; mkdir -p "$T/cxl/sessions/2026/11/02"; CODEX_HOME="$(native "$T/cxl")"
+  rm -f "$ORCH_HOME/codex_usage.json"
+  $PY "$(native "$T/gen_rollout_tc.py")" "$(native "$T/cxl/sessions/2026/11/02/rollout-0001.jsonl")" gpt-6.1-sol 30 2 20 168
+  cx_status >/dev/null
+  $PY - "$(native "$ORCH_HOME/codex_usage.json")" <<'EOF' || bad "codex: could not age the cache before the long session"
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+d.pop("scanning", None)
+for v in d.values():
+    if isinstance(v, dict) and "updated" in v:
+        assert v["model"] == "gpt-6.1-sol", v
+        v["updated"] = "2026-01-01T00:00:00+00:00"
+json.dump(d, open(p, "w", encoding="utf-8"))
+EOF
+  f="$(native "$T/cxl/sessions/2026/11/02/rollout-0002.jsonl")"
+  $PY "$(native "$T/gen_rollout_tc.py")" "$f" gpt-6.1-terra 40 2 25 168
+  $PY "$(native "$T/long_rollout.py")" "$f" "$n"
+  out=$(cx_status); contains "$out" "GPT-6.1 Terra · 5h 40%" "codex: a long session shows its own model, not the one seen before it ($n lines)"
+done
+
 # Codex's internal auto-review step writes turn_context events too: its model is not the one the operator works with
 cat > "$T/gen_rollout_ar.py" <<'EOF'
 import datetime as dt, json, sys

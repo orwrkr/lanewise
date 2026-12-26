@@ -40,6 +40,7 @@ def status_blocks(brief):
     private = private_lead()           # a private session uses no paid lane: their blocks would only mislead it
     if not brief and not private:      # the SessionStart hook (brief) starts a detached fetch instead of waiting for one
         balance_refresh_stale(project_dir())
+        codex_limits_refresh(project_dir())
     data = load_avail()
     blocks = [lead_block()]
     if killed:

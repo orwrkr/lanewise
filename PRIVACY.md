@@ -47,7 +47,7 @@ and `orch migrate` moves it to the new name.
   executor sends to Anthropic through the Claude Agent SDK, on its profile's API key (a plan's API credits). Images
   the worker opens are sent like any file it reads, and a worker granted `--allow WebSearch` sends its search
   queries to the provider's server-side search (DeepSeek's). Claude subagents run inside your Claude Code session, like any subagent.
-- **Three requests of the plugin's own, each turned off by its own switch.** `orch` reads your DeepSeek account balance
+- **Requests of the plugin's own, each turned off by its own switch.** `orch` reads your DeepSeek account balance
   from DeepSeek (`GET https://api.deepseek.com/user/balance`), with your DeepSeek key; `ORCH_BALANCE=off` turns it off.
   It reads the list of DeepSeek's models (`GET https://api.deepseek.com/models`), with the DeepSeek key a run would use
   and only while runs go to DeepSeek (with another `ORCH_DEEPSEEK_BASE_URL` it reads none unless
@@ -57,6 +57,13 @@ and `orch migrate` moves it to the new name.
   hour after a failed read, and when you ask for it (`orch registry models --refresh`); none for a profile that is off
   or when the profiles cannot be read. Only model names come back, kept in `~/.lanewise/models.json`;
   `ORCH_MODEL_LISTS=off` turns both off.
+  In the same environment it runs `codex app-server` to ask Codex for the limits of your ChatGPT subscription
+  (`account/rateLimits/read`), which Codex fetches from OpenAI with your login; no model runs, and nothing about a
+  project is sent. That happens when the last known figure is over 20 minutes old, at most once in 20 minutes, at a
+  session's start, on a prompt and on `orch status`, and when you run `orch quota refresh`; on its own not for an
+  account whose Codex has never been used; never for a profile that is off, bills to a key or has a `--codex-profile`,
+  or in a private session. The figures stay
+  in `~/.lanewise/codex_usage.json`; `ORCH_CODEX_LIMITS=off` turns it off.
   It also sends messages to Telegram (`POST https://api.telegram.org/bot<token>/<method>`), **only when you have
   turned the Telegram integration on** for a project with `orch telegram setup` — **it is off by default**. What is
   sent, to the chat you configured, is a digest of each turn, "the session waits for you" notices (a question

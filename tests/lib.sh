@@ -38,6 +38,7 @@ unset ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAU
 export ORCH_BALANCE=off     # no check reaches a real provider for a balance; the balance section turns it on against a local server
 export ORCH_MODEL_LISTS=off   # nor for a model list; the newest-models section turns it on against a fake codex and server
 unset ORCH_DEEPSEEK_MODELS_URL
+export ORCH_CODEX_LIMITS=off  # nor asks Codex for its limits; the Codex limits section turns it on against the fake codex
 export ORCH_TELEGRAM=off    # no check sends to Telegram; the telegram section turns it on against a local server
 unset ORCH_TELEGRAM_API TELEGRAM_STATE_DIR    # nor reads this machine's channel plugin state
 unset CLAUDE_PID    # nor the launch flags of the Claude Code session running the tests
@@ -93,6 +94,26 @@ if args[:2] == ["debug", "models"]:      # the model catalog: FAKE_CODEX_MODELS 
     if not path or not os.path.isfile(path):
         print("error: no model catalog", file=sys.stderr); sys.exit(1)
     sys.stdout.write(open(path, encoding="utf-8").read()); sys.exit(0)
+if args[:1] == ["app-server"]:           # FAKE_CODEX_LIMITS: "fail", "hang", or "5-hour%,hours left,week%,hours left"
+    say = lambda o: print(json.dumps(o), flush=True)
+    want, ready = os.environ.get("FAKE_CODEX_LIMITS", "fail"), False
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m.get("method") == "initialize":
+            say({"method": "remoteControl/status/changed", "params": {}}); say({"id": m["id"], "result": {}})
+        elif m.get("method") == "initialized":
+            ready = True
+        elif m.get("method") == "account/rateLimits/read":
+            if want == "hang":
+                time.sleep(120)
+            if want == "fail" or not ready:
+                say({"id": m["id"], "error": {"code": -32600, "message": "not logged in"}}); continue
+            u5, h5, u7, h7 = (float(x) for x in want.split(","))
+            say({"method": "account/updated", "params": {}})
+            say({"id": m["id"], "result": {"rateLimits": {"limitId": "codex", "planType": "plus",
+                "primary": {"usedPercent": u5, "windowDurationMins": 300, "resetsAt": int(time.time() + h5 * 3600)},
+                "secondary": {"usedPercent": u7, "windowDurationMins": 10080, "resetsAt": int(time.time() + h7 * 3600)}}}})
+    sys.exit(0)
 out = args[args.index("-o") + 1] if "-o" in args else None
 prompt = sys.stdin.buffer.read().decode("utf-8")
 emit = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.63.0
+
+- **A Codex limit that was reset early shows without a Codex run.** `orch` knew the limits only from Codex's own
+  session logs, so while Codex rested the status kept a spent week, and with it the advice to avoid Codex. A figure
+  over 20 minutes old is now asked of Codex itself (`codex app-server`, which runs no model): in the background at a
+  session's start and on a prompt, and by `orch status`. `orch quota refresh` asks at once; `ORCH_CODEX_LIMITS=off`
+  turns it off.
+
+## 0.62.4
+
+- **The Codex status names the model that is running.** Codex writes the model once per turn, and a long turn pushed it
+  out of the part of the session log `orch` reads; the status then kept the model of an earlier session (Sol, while
+  Astra was at work). The log is now read further back when its end names no model.
+
 ## 0.62.3
 
 - **The private-path guard no longer refuses everyday commands for their own backslash on Windows.** It took the

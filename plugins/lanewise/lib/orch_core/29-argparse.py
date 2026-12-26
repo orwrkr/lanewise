@@ -76,7 +76,10 @@ def build_parser():
     x.add_argument("--json", action="store_true")
     x = qs.add_parser("check")
     x.add_argument("key")
+    x = qs.add_parser("refresh", help="ask Codex for its subscription limits now (runs no model)")
+    x.add_argument("--quiet", action="store_true", help="only when the known figure is old; no output, always exit 0")
     q.set_defaults(fn=cmd_quota)
+    x.set_defaults(fn=cmd_quota_refresh)       # not cmd_quota: that holds the home lock, and Codex takes seconds
 
     r = sub.add_parser("run", help="run automated executor via adapter")
     r.add_argument("provider")

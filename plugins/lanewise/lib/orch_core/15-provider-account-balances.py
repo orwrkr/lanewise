@@ -631,11 +631,22 @@ def balance_spawn_recent():
         return False
 
 
+def start_detached(args):
+    """Start `orch <args>` for a hook that does not wait for it: no console window (Windows) or its own session
+    (POSIX), no inherited stdio; it outlives the hook."""
+    import subprocess
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
+    if IS_WINDOWS:
+        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+    else:
+        kw["start_new_session"] = True
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve())] + list(args), **kw)
+
+
 def balance_start_refresh(targets=None):
     """SessionStart / UserPromptSubmit: when a balance is stale, start `orch balance --quiet` detached and go on at
     once. `targets` defaults to every key `orch balance` would fetch (with a balance API), not only the ones the current
-    directory uses; the marker keeps prompts and sessions within BALANCE_SPAWN_GAP_SECONDS to one fetch. The child has
-    no console window (Windows) or its own session (POSIX), no inherited stdio, and outlives the hook."""
+    directory uses; the marker keeps prompts and sessions within BALANCE_SPAWN_GAP_SECONDS to one fetch."""
     if balance_off() or os.environ.get("ORCH_WORKER"):
         return
     try:
@@ -643,19 +654,13 @@ def balance_start_refresh(targets=None):
             targets = [t for t in balance_targets() if t["provider"] in BALANCE_PROVIDERS]
         if not balance_stale(targets, balance_cache()) or balance_spawn_recent():
             return
-        import subprocess
-        kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
-        if IS_WINDOWS:
-            kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
-        else:
-            kw["start_new_session"] = True
         # claim the gap before spawning, so a hook running at the same moment sees it; give it back if the spawn fails
         try:
             BALANCE_REFRESH_MARKER.touch()
         except OSError:
             pass
         try:
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "balance", "--quiet"], **kw)
+            start_detached(["balance", "--quiet"])
         except Exception:
             try:
                 BALANCE_REFRESH_MARKER.unlink()

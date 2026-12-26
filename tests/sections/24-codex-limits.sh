@@ -192,6 +192,36 @@ open(sys.argv[1], "a", encoding="utf-8").write(filler + ev + "\n")
 EOF
 out=$(cx_status); contains "$out" "GPT-6.1 Sol · 5h 40%" "codex: model retained after the turn_context scrolled out of the tail"
 
+# a newer session on another model, its turn_context already out of the tail: its own model, not the last seen one
+cat > "$T/long_rollout.py" <<'EOF'
+import sys
+path = sys.argv[1]
+tc, ev = open(path, encoding="utf-8").read().splitlines()
+filler = "\n".join('{"type": "noise", "i": %d}' % i for i in range(int(sys.argv[2])))
+open(path, "w", encoding="utf-8").write(tc + "\n" + filler + "\n" + ev + "\n")
+EOF
+for n in 12000 100000; do                    # about 0.3 MB and 2.7 MB after the turn_context
+  rm -rf "$T/cxl"; mkdir -p "$T/cxl/sessions/2026/11/02"; CODEX_HOME="$(native "$T/cxl")"
+  rm -f "$ORCH_HOME/codex_usage.json"
+  $PY "$(native "$T/gen_rollout_tc.py")" "$(native "$T/cxl/sessions/2026/11/02/rollout-0001.jsonl")" gpt-6.1-sol 30 2 20 168
+  cx_status >/dev/null
+  $PY - "$(native "$ORCH_HOME/codex_usage.json")" <<'EOF' || bad "codex: could not age the cache before the long session"
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+d.pop("scanning", None)
+for v in d.values():
+    if isinstance(v, dict) and "updated" in v:
+        assert v["model"] == "gpt-6.1-sol", v
+        v["updated"] = "2026-01-01T00:00:00+00:00"
+json.dump(d, open(p, "w", encoding="utf-8"))
+EOF
+  f="$(native "$T/cxl/sessions/2026/11/02/rollout-0002.jsonl")"
+  $PY "$(native "$T/gen_rollout_tc.py")" "$f" gpt-6.1-terra 40 2 25 168
+  $PY "$(native "$T/long_rollout.py")" "$f" "$n"
+  out=$(cx_status); contains "$out" "GPT-6.1 Terra · 5h 40%" "codex: a long session shows its own model, not the one seen before it ($n lines)"
+done
+
 # Codex's internal auto-review step writes turn_context events too: its model is not the one the operator works with
 cat > "$T/gen_rollout_ar.py" <<'EOF'
 import datetime as dt, json, sys
@@ -309,6 +339,99 @@ EOF
 out=$(cx_status); contains "$out" "stale:" "codex: a stale measurement is marked"
 contains "$out" "5h 30% → ≈5[0-9]% by [0-9][0-9]:[0-9][0-9] · .*stale: 2[0-9]m" "codex: a stale measurement keeps its projection beside the window, with its age"
 out=$($ORCH status); contains "$(flat "$out")" "measured [^,]*, [2-5][0-9]m ago · stale: the next Codex run refreshes it" "codex: the budget line says how old a stale measurement is and what refreshes it"
+
+# an old figure is asked of Codex itself (codex app-server, which runs no model): a week that was reset early shows
+cat > "$T/cx_old.py" <<'EOF'
+import datetime as dt, json              # a log written 3 days ago, its week still open
+now = dt.datetime.now(dt.timezone.utc); then = now - dt.timedelta(days=3)
+print(json.dumps({"timestamp": then.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "type": "event_msg",
+    "payload": {"type": "token_count", "rate_limits": {"plan_type": "plus",
+        "primary": {"used_percent": 0.0, "window_minutes": 300, "resets_at": int((then + dt.timedelta(hours=5)).timestamp())},
+        "secondary": {"used_percent": 95.0, "window_minutes": 10080, "resets_at": int((now + dt.timedelta(hours=10)).timestamp())}}}}))
+EOF
+cxq_home() {
+  rm -rf "$T/cxq" "$T/cxqh"; mkdir -p "$T/cxq/sessions/2026/11/02" "$T/cxqh"
+  export CODEX_HOME; CODEX_HOME="$(native "$T/cxq")"
+  $PY "$(native "$T/cx_old.py")" > "$T/cxq/sessions/2026/11/02/rollout-0001.jsonl"; : > "$FAKE_LOG"
+}
+cxq() { ORCH_HOME="$(native "$T/cxqh")" ORCH_CODEX_LIMITS="${CXQ:-on}" $ORCH "$@"; }
+cxq_asked() { grep -c "^ARGS: app-server" "$FAKE_LOG"; }
+cxq_home
+out=$(CXQ=off cxq status); contains "$out" "week *95% now" "codex limits: ORCH_CODEX_LIMITS=off shows the old figure"
+[[ "$(cxq_asked)" == 0 ]] && ok "…and asks nothing" || bad "ORCH_CODEX_LIMITS=off: Codex was asked"
+out=$(FAKE_CODEX_LIMITS=2,4,3,160 cxq status)
+contains "$out" "week *3% " "codex limits: orch status asks when the figure is old and shows the week that was reset early"
+lacks "$out" "stale: the next Codex" "…as a fresh figure"
+contains "$out" "Codex subscription — OK" "…so Codex is no longer TIGHT"
+[[ "$(cxq_asked)" == 1 ]] && ok "…with one question" || bad "codex limits: $(cxq_asked) questions"
+out=$(FAKE_CODEX_LIMITS=50,4,60,160 cxq status); contains "$out" "week *3% " "codex limits: a fresh figure is not asked about again"
+$PY - "$(native "$T/cxqh/codex_usage.json")" <<'EOF'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p, encoding="utf-8"))
+for v in d.values():
+    if isinstance(v, dict) and "updated" in v:
+        v["updated"] = "2026-01-01T00:00:00+00:00"
+json.dump(d, open(p, "w", encoding="utf-8"))
+EOF
+out=$(CXQ=off cxq status); contains "$out" "week *3% " "codex limits: a later scan of the older logs does not bring the old figure back"
+$PY "$(native "$T/gen_rollout.py")" "$(native "$T/cxq/sessions/2026/11/02/rollout-0002.jsonl")" 12 4 7 160
+$PY - "$(native "$T/cxqh/codex_usage.json")" <<'EOF'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p, encoding="utf-8"))
+for v in d.values():
+    if isinstance(v, dict) and "updated" in v:
+        v["updated"] = "2026-01-01T00:00:00+00:00"
+json.dump(d, open(p, "w", encoding="utf-8"))
+EOF
+out=$(CXQ=off cxq status); contains "$out" "week *7% " "codex limits: a run's newer log replaces the answer"
+out=$(FAKE_CODEX_LIMITS=20,4,9,160 cxq quota refresh); rc=$?
+[[ $rc == 0 ]] && contains "$out" "week *9% " "orch quota refresh asks at once and shows the answer"
+cxq_home
+out=$(FAKE_CODEX_LIMITS=fail cxq status); contains "$out" "week *95% now" "codex limits: no answer keeps the known figure, with its age"
+contains "$(flat "$out")" "3d ago · stale" "…with its age"
+FAKE_CODEX_LIMITS=2,4,3,160 cxq status >/dev/null
+[[ "$(cxq_asked)" == 1 ]] && ok "codex limits: after a failed question the next waits" || bad "codex limits: asked $(cxq_asked) times after a failure"
+FAKE_CODEX_LIMITS=fail cxq quota refresh >/dev/null 2>"$T/cxq.err"; rc=$?
+[[ $rc == 1 ]] && grep -q "did not give its limits" "$T/cxq.err" && ok "orch quota refresh says that Codex did not answer" || bad "quota refresh on a failure: rc=$rc $(cat "$T/cxq.err")"
+cxq_home
+FAKE_CODEX_LIMITS=2,4,3,160 ORCH_WORKER=1 cxq quota refresh --quiet; rc=$?
+[[ $rc == 0 && "$(cxq_asked)" == 0 ]] && ok "codex limits: an executor asks nothing" || bad "an executor asked Codex (rc=$rc)"
+cx_status_q() { printf '{"workspace":{"current_dir":"%s"}}' "$(native "$REPO")" | cxq statusline; }
+FAKE_CODEX_LIMITS=2,4,3,160 cx_status_q >/dev/null
+[[ "$(cxq_asked)" == 0 ]] && ok "codex limits: the status line never asks" || bad "the status line asked Codex"
+# a prompt starts the question detached and goes on; the figure is there a moment later
+printf '{"session_id":"cxq-1","cwd":"%s"}' "$(native "$REPO")" | FAKE_CODEX_LIMITS=2,4,3,160 cxq hook user-prompt >/dev/null
+for _ in $(seq 60); do grep -q '"used": 3.0' "$T/cxqh/codex_usage.json" 2>/dev/null && break; sleep 0.5; done
+grep -q '"used": 3.0' "$T/cxqh/codex_usage.json" && ok "codex limits: a prompt with an old figure asks in the background" || bad "the hook brought no figure"
+# while Codex takes its time the shared lock is free: hooks wait for it 1.5 s only and would lose their events
+cxq_home
+FAKE_CODEX_LIMITS=hang cxq quota refresh --quiet & cxq_pid=$!
+for _ in $(seq 60); do [[ "$(cxq_asked)" == 1 ]] && break; sleep 0.25; done
+$PY - "$(native "$PLUGIN/bin/orch")" "$(native "$T/cxqh")" <<'EOF' && ok "codex limits: no lock is held while Codex answers" || bad "codex limits: the lock is held during the question"
+import importlib.machinery, importlib.util, os, sys
+os.environ["ORCH_HOME"] = sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("cx_lock", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("cx_lock", loader)); loader.exec_module(m)
+with m.state_lock(m.ORCH_HOME / ".state.lock", wait=1):
+    pass
+EOF
+[[ "$(cxq_asked)" == 1 ]] && ok "…and it was being asked" || bad "codex limits: the hanging question was not asked"
+wait "$cxq_pid"; expect_rc 0 $? "codex limits: --quiet exits 0 without an answer"
+# a profile with its own Codex config layer: app-server takes no --profile, so nothing is asked
+cxq_home; cxq profile set codex layered --codex-profile other >/dev/null && cxq profile use codex layered --default >/dev/null
+FAKE_CODEX_LIMITS=2,4,3,160 cxq status >/dev/null
+[[ "$(cxq_asked)" == 0 ]] && ok "codex limits: a profile with --codex-profile is not asked about" || bad "codex limits: asked for a --codex-profile"
+# Codex that hangs is stopped on the timeout
+$PY - "$(native "$PLUGIN/bin/orch")" "$(native "$T/cxqh2")" <<'EOF' && ok "codex limits: a hanging Codex is stopped on the timeout" || bad "codex limits: the timeout"
+import importlib.machinery, importlib.util, os, sys, time
+os.environ.update(ORCH_HOME=sys.argv[2], ORCH_CODEX_LIMITS="on", FAKE_CODEX_LIMITS="hang")
+loader = importlib.machinery.SourceFileLoader("cx_orch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("cx_orch", loader)); loader.exec_module(m)
+m.CODEX_ASK_TIMEOUT = 3
+t = time.time()
+assert m.codex_ask_limits(m.resolve_profile("codex", m.project_dir()), m.project_dir()) is None
+assert time.time() - t < 15, time.time() - t
+EOF
 
 # Codex profile off → no line even with data
 rm -rf "$T/cxoff"; mkdir -p "$T/cxoff/sessions/2026/11/02"

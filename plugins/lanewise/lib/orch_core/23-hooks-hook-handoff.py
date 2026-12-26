@@ -91,12 +91,14 @@ def cmd_hook(a):
             if shared_bot:
                 print(shared_bot)
             balance_start_refresh()     # a stale balance is fetched by a detached process, not awaited
+            codex_start_limits_refresh()     # nor is Codex asked for its limits here, when the figure is old
             quietly(session_paid_via_note, sid, project_dir())
             daily_maintenance(sid)      # the daily totals: the limit samples and a crashed session's counters
             return 0
         if a.event == "user-prompt":
             quietly(session_paid_via_note, sid, project_dir())
             balance_start_refresh()     # every key with a balance API, not only this directory's
+            codex_start_limits_refresh()
             daily_maintenance(sid)
             spending = spend_event()    # refresh the existing spend cache before the watcher's read-only projection
             try:

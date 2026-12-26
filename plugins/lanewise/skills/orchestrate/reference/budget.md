@@ -270,7 +270,9 @@ of different ages are shown together, the age is the older one's:
   you reported. With the 5-hour window reset since, it still shows the week and says when that window reset, since a
   new one may have opened unseen: `5-hour window   the last one reset at 09:10`;
 - the Codex subscription block gives the date and age: `measured   Nov 12 23:57, 1d 14h ago · stale: the next Codex
-  run refreshes it`;
+  run refreshes it`. Over 20 minutes old, it is asked of Codex itself (no model runs): in the background at the session
+  start and on a prompt, at once by `orch status` and `orch quota refresh`. So this row means Codex gave no answer, or
+  `ORCH_CODEX_LIMITS=off`;
 - the pause question and `orch watch` say it after the used share: `44% used (measured 14h ago)`.
 
 Account balances show their age as well: `account $0.47 (5m ago)` in the API keys block (on the phone only once it is

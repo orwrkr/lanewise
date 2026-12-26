@@ -12,6 +12,7 @@ No reset time given — don't make one up: set it without `--until` and say the 
 | "the weekly Argon quota is used up, resets on Wednesday" | `orch quota set antigravity/gemini-4-argon exhausted --until "<Wednesday's date> 09:00"` |
 | "Opus is running low" | `orch quota set claude/opus low --note "conserve"` |
 | "Codex works again" | `orch quota clear codex` |
+| "Codex's limits were reset early" | `orch quota refresh` (asks Codex, runs no model); if it is still restricted, `orch quota clear codex` |
 | "topped up DeepSeek" / "DeepSeek is available again" | `orch quota clear deepseek` (also lifts blocks on `deepseek@…` profiles) |
 | "topped up the DeepSeek work key" | `orch quota clear deepseek@work` |
 | "leave DeepSeek alone today" | `orch quota set deepseek disabled --until "tomorrow 09:00"` |

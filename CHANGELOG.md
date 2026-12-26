@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.63.0
+
+- **A Codex limit that was reset early shows without a Codex run.** `orch` knew the limits only from Codex's own
+  session logs, so while Codex rested the status kept a spent week, and with it the advice to avoid Codex. A figure
+  over 20 minutes old is now asked of Codex itself (`codex app-server`, which runs no model): in the background at a
+  session's start and on a prompt, and by `orch status`. `orch quota refresh` asks at once; `ORCH_CODEX_LIMITS=off`
+  turns it off.
+
 ## 0.62.4
 
 - **The Codex status names the model that is running.** Codex writes the model once per turn, and a long turn pushed it

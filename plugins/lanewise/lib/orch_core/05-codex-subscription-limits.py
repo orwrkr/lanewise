@@ -4,7 +4,8 @@
 # `rate_limits` (5-hour and weekly windows by window_minutes). The format is undocumented — parse defensively:
 # anything unexpected means "no data", never an error. `orch statusline` caches the newest windows per account in
 # ~/.lanewise/codex_usage.json, keyed by the effective CODEX_HOME (so a profile with --home has its own entry);
-# `orch run codex` refreshes right after finishing. A window whose reset has passed counts as absent.
+# `orch run codex` refreshes right after finishing. An old figure is asked of Codex itself (15-codex-limits-query.py).
+# A window whose reset has passed counts as absent.
 
 CODEX_USAGE_FILE = ORCH_HOME / "codex_usage.json"
 CODEX_TAIL_BYTES = 256 * 1024
@@ -212,12 +213,29 @@ def refresh_codex(where=None, force=False, prof=None):
     scanned = scan_codex_limits(home)
     if scanned is None:
         return entry
-    measured, windows, plan_type, model = scanned
+    return codex_store(home, *scanned)
+
+
+def codex_entry_measured(entry):
+    """When the newest window of a cache entry was measured, or None. A time in the future (a clock set back) is none."""
+    times = [parse_iso(str(w.get("measured") or "")) for w in (entry.get(name) for _, name in CODEX_WINDOWS)
+             if isinstance(w, dict)]
+    return max([t for t in times if t and t <= now() + dt.timedelta(minutes=1)], default=None)
+
+
+def codex_store(home, measured, windows, plan_type, model):
+    """Save a measurement of an account's windows, from its logs or from Codex itself (15-codex-limits-query.py).
+    Whichever was measured later stays: the logs of a resting Codex are older than its answer. Returns the entry."""
     with state_lock(ORCH_HOME / ".state.lock"):
         snap, entry = read_codex_cache(home)
         old_model = codex_work_model(entry.get("model"))      # an entry saved with the auto-review model: none
         old_week_history, old_week = entry.get("week_history"), entry.get("seven_day")
-        entry = codex_windows(measured, windows, plan_type)
+        newest = codex_entry_measured(entry)
+        if newest and newest > measured:
+            entry = {k: entry[k] for k in ("five_hour", "seven_day", "plan_type") if k in entry}
+            measured = newest
+        else:
+            entry = codex_windows(measured, windows, plan_type)
         before = parse_iso(str(old_week.get("measured") or "")) if isinstance(old_week, dict) else None
         if before and before < measured:      # a week that fell marks a free limit reset used (04-limit-promotions.py)
             promo_mark_used("codex", old_week, entry.get("seven_day"), measured)
@@ -233,12 +251,17 @@ def refresh_codex(where=None, force=False, prof=None):
         started = snap.get("scanning") if isinstance(snap.get("scanning"), dict) else {}
         started = {k: v for k, v in started.items() if k != home and isinstance(v, str) and parse_iso(v)
                    and (t - parse_iso(v)).total_seconds() < 86400}
-        snap = {k: v for k, v in snap.items() if k != "scanning" and isinstance(v, dict) and (k == home or (
+        asked = snap.get("asked") if isinstance(snap.get("asked"), dict) else {}      # when Codex was last asked
+        asked = {k: v for k, v in asked.items() if isinstance(v, str) and parse_iso(v)
+                 and (t - parse_iso(v)).total_seconds() < 86400}
+        snap = {k: v for k, v in snap.items() if k not in ("scanning", "asked") and isinstance(v, dict) and (k == home or (
             parse_iso(v.get("updated") or "") and (t - parse_iso(v["updated"])).total_seconds() < 86400))}
         if isinstance(announced, dict):
             snap["announced"] = announced
         if started:
             snap["scanning"] = started
+        if asked:
+            snap["asked"] = asked
         write_json(CODEX_USAGE_FILE, snap)
     return entry
 

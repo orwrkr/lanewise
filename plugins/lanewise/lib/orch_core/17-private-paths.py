@@ -1001,7 +1001,8 @@ def private_shell_tokens(text, depth=0, ps=False):
     the target of a redirection has (">" or "<", that flag). `(None, "[")` and `(None, "]")` enclose a `( … )` group.
     `(None, "$")` opens a command substitution (`$(…)`, backticks in bash, `@(…)` in PowerShell) and `(None, "(")` a
     `(…)` inside a command, whose output the enclosing command takes; `(None, '"')` opens a string read again and
-    `(None, "<")` the lines of a here-document; `(None, ")")` closes any of them. Bash
+    `(None, "<")` the lines of a here-document, `(None, "'")` those of one whose end word is quoted (`<<'EOF'`: the
+    shell leaves a `$(…)` in them as it is); `(None, ")")` closes any of them. Bash
     rules by default (`\\ ` is an escaped space, `\\(` or `\\;` that character, a backslash at the end of a line joins
     the next one; inside a word a backslash stays: it may be a Windows path); with `ps`, PowerShell's: a backslash is
     a plain character, the backtick escapes, `''` and `""` inside quotes are the quote itself, `<# … #>` is a comment. Nothing is expanded
@@ -1131,7 +1132,8 @@ def private_shell_tokens(text, depth=0, ps=False):
                 body, rest = (rest[:stop.start()], rest[stop.end():]) if stop else (rest, "")
                 text, i = text[:end] + rest, i + here.end()
                 n = len(text)
-                tokens += [(None, "<")] + private_shell_tokens(body, depth + 1, ps) + [(None, ")")]
+                mark = "'" if re.search(r"['\"\\]", here.group(0)) else "<"
+                tokens += [(None, mark)] + private_shell_tokens(body, depth + 1, ps) + [(None, ")")]
                 continue
             st["redir"] = c
             while i < n and text[i] in "<>&|":              # >> >& >| <<<
@@ -1166,31 +1168,35 @@ def private_commands(tokens, ps=False):
     """The simple commands of a tokenized line: [{"words", "redirs", "prev", "parent", "text", "scope"}], `redirs` its
     redirections as (target, ">" or "<"), `prev` the index of the command that pipes into it, `parent` the index of the
     command whose substitution, string or here-document it is in (or None), `text` what it was read from as text (`"` a
-    string, `<` a here-document, else ""), `scope` the
+    string, `<` a here-document, else ""), `literal` the index of the command whose here-document with a quoted end word
+    it is anywhere in (or None), `outer` the nearest command around it (or None), `scope` the
     subshells it runs in, outermost first: a `cd` counts to the end of its own (PowerShell has none: there it is
     always ())."""
-    cmds, stack, cur, last, text = [], [], None, None, ""
+    cmds, stack, cur, last, text, literal = [], [], None, None, "", None
     scopes, made = [()], 0
     for tok, flag in tokens:
         if tok is None:
-            if flag in '(["$<':
+            if flag in '(["$<\'':
                 made += 1
                 here = ps or (flag == '"' and cur is not None and cmds[cur]["words"][:1] == ["eval"])
                 scopes.append(scopes[-1] if here else scopes[-1] + (made,))
             elif len(scopes) > 1:
                 scopes.pop()
-            if flag in '("$<':
-                stack.append((cur, last, text))
+            if flag in '("$<\'':
+                stack.append((cur, last, text, literal))
+                literal, flag = (cur, "<") if flag == "'" else (literal, flag)
                 cur, last, text = None, None, "" if flag == "$" else flag if flag in '"<' else text
             elif flag == ")" and stack:
-                cur, last, text = stack.pop()
+                cur, last, text, literal = stack.pop()
             continue
         redir, flag = flag if isinstance(flag, tuple) else (None, flag)
         # `> file program …`: the program's first word goes on with the command its redirection began
         begun = cur is not None and not cmds[cur]["words"] and cmds[cur]["scope"] == scopes[-1] and flag != "|"
         if cur is None or (flag and not begun):
             cmds.append({"words": [], "redirs": [], "prev": last if flag == "|" else None,
-                         "parent": stack[-1][0] if stack else None, "text": text, "scope": scopes[-1]})
+                         "parent": stack[-1][0] if stack else None, "text": text, "literal": literal,
+                         "outer": next((s[0] for s in reversed(stack) if s[0] is not None), None),
+                         "scope": scopes[-1]})
             cur = last = len(cmds) - 1
         if redir:
             cmds[cur]["redirs"].append((tok, redir))
@@ -1522,12 +1528,23 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
         c["acts"] = private_file_programs(c["words"], c["programs"])
         # a string is a command only to a program that may run it; to one that takes text (PRIVATE_TEXT: a pattern, a
         # message) it is words, which the first rule alone reads. The lines of a here-document are words unless a
-        # shell reads them (PRIVATE_RUNNERS). A `$(…)` in either runs, and is a command.
+        # shell reads them (PRIVATE_RUNNERS). A `$(…)` in either runs, and is a command; in a here-document whose end
+        # word is quoted it is words too, unless a shell reads that, also through a pipe or a
+        # substitution (`bash -c "$(cat <<'EOF' …)"`).
         owner = cmds[c["parent"]] if c["parent"] is not None else None
         c["quiet"] = bool(owner) and (
             c["text"] == '"' and (owner["quiet"] or owner["actual"] in PRIVATE_TEXT or owner["actual"].startswith("git "))
             or c["text"] == "<" and (owner["quiet"] or
                                      not {private_prog_name(w) for w in owner["words"]} & PRIVATE_RUNNERS))
+        if c["literal"] is not None and not c["quiet"]:
+            readers, k = [c["literal"]], 0
+            while k < len(readers):
+                readers += [j for j, d in enumerate(cmds) if j not in readers and (
+                    d["prev"] == readers[k] or cmds[readers[k]]["outer"] == j)]
+                k += 1
+            c["quiet"] = cmds[readers[0]]["quiet"] or not any(
+                cmds[j]["words"][:1] in (["eval"], ["source"], ["."])
+                or {private_prog_name(w) for w in cmds[j]["words"]} & PRIVATE_RUNNERS for j in readers)
     # does what a command prints reach a program that takes it as the names of files: the command it is substituted
     # into (for the last of a pipeline there), or the next of its pipeline unless that only reads text
     # (PRIVATE_FILTERS), or through either of them?

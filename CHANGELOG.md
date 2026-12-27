@@ -7,6 +7,9 @@
   something private lay below it, the command was denied. The pattern of a search, the script of `sed` and `awk` and a
   separator (`cut -d /`) are text now; the folders next to them are judged as before, and a word that names a private
   path itself is still denied.
+- **Nor does it take a command quoted in a text for one that runs.** In a here-document whose end word is quoted
+  (`<<'EOF'`) a `$(…)` or a command in backticks is plain text, and is judged as text; when a shell reads the
+  here-document (`bash <<'EOF'`, `… | bash`), it is judged as a command, as before.
 
 ## 0.63.0
 

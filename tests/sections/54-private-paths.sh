@@ -631,6 +631,21 @@ deny¦Bash¦command=cat <<A; bash <<B⏎some text about config⏎A⏎cp -r confi
 deny¦Bash¦command=cat <<A && bash <<B⏎some text⏎A⏎tar cf x.tar .⏎B
 deny¦Bash¦command=cat <<EOF⏎$(tar cf - config)⏎EOF
 deny¦Bash¦command=cat <<EOF⏎`cp -r config /tmp/x`⏎EOF
+allow¦Bash¦command=cat <<'EOF'⏎`cp -r config /tmp/x`⏎EOF
+allow¦Bash¦command=cat > n.md <<"EOF"⏎run `cp -r config /tmp/x`, don't use $(tar cf - config) or "$(tar cf - config)"⏎EOF
+allow¦Bash¦command=git commit -F - <<\EOF⏎Say $(cat $(ls config)) once⏎EOF
+allow¦Bash¦command=cat <<'EOF' | grep x⏎$(tar cf - config)⏎EOF
+deny¦Bash¦command=cat <<'EOF' | bash⏎x=$(tar cf - config)⏎EOF
+deny¦Bash¦command=cat <<'EOF' | source /dev/stdin⏎x=$(tar cf - config)⏎EOF
+deny¦Bash¦command=cat <<'EOF' | tee x.sh | sh⏎x=`tar cf - config`⏎EOF
+deny¦Bash¦command=bash <<'EOF'⏎x=$(tar cf - config)⏎EOF
+deny¦Bash¦command=bash -c "$(cat <<'EOF'⏎x=$(tar cf - config)⏎EOF⏎)"
+deny¦Bash¦command=eval "$(cat <<'EOF'⏎x=$(tar cf - config)⏎EOF⏎)"
+allow¦Bash¦command=git commit -m "$(cat <<'EOF'⏎Say `tar cf - config` once⏎EOF⏎)"
+deny¦Bash¦command=bash <<'EOF'⏎cat <<X⏎$(tar cf - config)⏎X⏎EOF
+deny¦Bash¦command=cat <<'EOF'⏎some text⏎EOF⏎tar cf x.tar config
+deny¦Bash¦command=echo $(tar cf - config) <<'EOF'⏎some text⏎EOF
+deny¦Bash¦command=cat <<'EOF'⏎`cat config/app.key`⏎EOF
 deny¦Bash¦command=cat <<EOF⏎see config/app.key⏎EOF
 deny¦Bash¦command=git commit -m "$(ls config | xargs cat)"
 deny¦Bash¦command=echo "$(cp -r config /tmp/x)"

@@ -780,6 +780,56 @@ if m.IS_WINDOWS:
     assert m.private_absolute(B, proj) and m.private_isdir(B)       # a lone one still is the root
     assert B in words("foo " + B)
 EOF
+# a search's pattern, a sed or awk script and a separator name no folder; what stands next to them still does. $PPN, the
+# folder that holds the private one, stands for the root of the drive.
+gbatch "$OTHERN" <<EOF
+allow¦Bash¦command=sed -i 's/^Still owed:$PPN' x.md
+allow¦Bash¦command=sed -n -e 's,$PPN,x,p' x.md
+allow¦Bash¦command=sed --expression 's,$PPN,x,p' x.md
+allow¦Bash¦command=awk -F $PPN '{print}' x.md
+allow¦Bash¦command=awk '$PPN' x.md
+allow¦Bash¦command=grep -n '$PPN' x.md
+allow¦Bash¦command=grep -rn -e '$PPN' .
+allow¦Bash¦command=git grep '$PPN' .
+allow¦Bash¦command=rg --regexp '$PPN' .
+allow¦Bash¦command=cut -d $PPN -f1 x.md
+allow¦Bash¦command=sort -t $PPN x.md
+allow¦Bash¦command=tr $PPN _
+allow¦PowerShell¦command=Select-String '$PPN' x.md
+allow¦PowerShell¦command=Select-String -Path x.md -Pattern '$PPN'
+deny¦Bash¦command=sed -n p $PPN/*
+deny¦Bash¦command=sed -n p $PPN
+deny¦Bash¦command=sed -e p $PPN
+deny¦Bash¦command=sed -ne p $PPN
+deny¦Bash¦command=sed $PPN -e p
+deny¦Bash¦command=sed --expression=p $PPN
+deny¦Bash¦command=sed --expr=p $PPN
+deny¦Bash¦command=sed -f $PPN x.md
+deny¦Bash¦command=sed --file=x.sed $PPN
+deny¦Bash¦command=sed -i.e p $PPN
+deny¦Bash¦command=awk -f x.awk $PPN
+deny¦Bash¦command=awk -F: '{print}' $PPN
+deny¦Bash¦command=gawk -e'{print}' $PPN
+deny¦Bash¦command=gawk --source='{print}' $PPN
+deny¦Bash¦command=rg --ignore x $PPN
+deny¦Bash¦command=grep -r x $PPN
+deny¦Bash¦command=grep -rf x.txt $PPN
+deny¦Bash¦command=grep -r -e x $PPN
+deny¦Bash¦command=grep -r --regexp=x $PPN
+deny¦Bash¦command=grep -r --file=x.txt $PPN
+deny¦Bash¦command=grep -r -- x $PPN
+deny¦Bash¦command=rg --files $PPN | xargs cat
+deny¦Bash¦command=cut -c1-5 $PPN
+deny¦Bash¦command=sort -t: $PPN
+deny¦Bash¦command=sort -T $PPN x.md
+deny¦Bash¦command=grep x $PPN/secret/a.txt
+deny¦Bash¦command=grep $PPN/secret/a.txt x.md
+deny¦PowerShell¦command=Select-String -Pattern x -Path $PPN/*
+deny¦PowerShell¦command=Select-String -Path $PPN/* x
+deny¦PowerShell¦command=Select-String -Verbose x $PPN/*
+deny¦PowerShell¦command=Select-String -Pattern:x $PPN/*
+deny¦PowerShell¦command=Select-String x $PPN/secret/a.txt
+EOF
 # the guard never looks at a host a command names, and walks a folder once per decision
 $PY - "$(native "$PLUGIN/bin/orch")" "$PPN" <<'EOF' && ok "URLs and paths on another machine: no file system call, no process, each well under a second; a folder is walked once per decision" || bad "the guard looked at a host, or was slow, or walked a folder twice"
 import importlib.machinery, importlib.util, json, os, subprocess, sys, time

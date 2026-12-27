@@ -914,7 +914,7 @@ PRIVATE_CD_BACK = {"popd", "pop-location"}
 # programs that open nothing they are given: a folder that holds a private path may be named to them (a private path
 # itself may not: `echo secret.txt`). `orch` applies these rules itself.
 PRIVATE_HARMLESS = PRIVATE_NAME_ONLY | PRIVATE_CD | PRIVATE_CD_BACK | {
-    "echo", "printf", "true", "false", ":", "pwd", "export", "unset", "set", "local", "declare", "mkdir", "sleep",
+    "echo", "printf", "tr", "true", "false", ":", "pwd", "export", "unset", "set", "local", "declare", "mkdir", "sleep",
     "exit", "return", "write-output", "write-host", "orch"}
 # programs that work on a project and do not show its files (linters, formatters, type checkers, test runners,
 # builders, package managers, script runners): a folder named to one does not count, as if it ran there without
@@ -959,6 +959,14 @@ PRIVATE_SEARCH_LONG = set(("--regexp --file --after-context --before-context --c
                            "--changed-before --owner --max-results --base-directory --search-path --format "
                            "--hide --block-size --time --time-style --tabsize --quoting-style --indicator-style "
                            "--exclude-per-directory --filelimit --charset").split())
+# programs that take text among their words (a script, a separator): the short options that take a value, those whose
+# value is text, and those that give the script (without one it is the first operand; None: no operand is text)
+PRIVATE_TEXT_OPTIONS = {"sed": ("efl", "e", "ef"), "gsed": ("efl", "e", "ef"), "cut": ("bcdf", "d", None),
+                        "sort": ("kStoT", "t", None)}
+PRIVATE_TEXT_OPTIONS.update(dict.fromkeys(("awk", "gawk", "mawk", "nawk"), ("FfveEil", "Fe", "feE")))
+# the long options, also shortened, that give a search its pattern or sed and awk their script
+PRIVATE_TEXT_GIVEN = re.compile(r"^--(reg|exp|exec|so|match|fi(le?)?(=|$)|files$)")
+PRIVATE_TEXT_LONG = {"--regexp", "--expression", "--field-separator", "--delimiter"}     # their value is text
 # PowerShell's listers and searches: the parameters that take no value; any other takes the next word
 PRIVATE_PS_SWITCHES = re.compile(r"^-(r|rec\w*|s|file|dir\w*|force|hidden|name|system|readonly|followsymlink|"
                                  r"casesensitive|simplematch|quiet|list|allmatches|notmatch|raw|noemphasis)$", re.I)
@@ -1361,6 +1369,60 @@ def private_search_paths(words, at, program, existing, ps=False):
     return any(i in existing for i in named + (operands if given else operands[1:]))
 
 
+def private_text_words(words, at, program):
+    """The indexes of the words that are text to the program at the word `at`: a search's pattern, the script of sed or
+    awk, a separator (`cut -d /`). Such a word is no folder the program is given: `s/a:/b:/` is not the root of the
+    drive. When in doubt a word is left out, and is judged as a path."""
+    text, operands, i, given = set(), [], at + 1, False
+    if program in ("select-string", "sls"):
+        while i < len(words):
+            w = words[i].lower()
+            i += 1
+            if len(w) < 2 or not w.startswith("-"):
+                operands.append(i - 1)
+            elif w in ("-pattern", "-path", "-literalpath"):
+                if w == "-pattern":
+                    text.add(i)
+                given = given or w == "-pattern"
+                i += 1
+            else:                                       # not known: does it take the next word?
+                given = given or not PRIVATE_PS_SWITCHES.match(w)
+        return text | set(() if given else operands[:1])
+    if program in PRIVATE_TEXT_OPTIONS:
+        short, values, givers = PRIVATE_TEXT_OPTIONS[program]
+    elif program != "fd" and PRIVATE_SEARCH_OPTIONS.get(program, ("", None))[1] is not None:
+        short, givers = PRIVATE_SEARCH_OPTIONS[program]
+        values = givers.replace("f", "")
+    else:
+        return text
+    if program.startswith("git "):
+        i = next((j for j in range(i, len(words)) if words[j].lower() == program[4:]), at) + 1
+    given = givers is None
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w == "--":
+            operands += range(i, len(words))
+            break
+        if w.startswith("--"):
+            given = given or bool(PRIVATE_TEXT_GIVEN.match(w))
+            if w in PRIVATE_TEXT_LONG:                  # after another one the next word counts as the script: the
+                text.add(i)                             # real script is judged as a path then, never a path as text
+                i += 1
+        elif w.startswith("-") and len(w) > 1:
+            stop = short + ("i" if program in ("sed", "gsed") else "")     # sed -i: the rest of its word is a suffix
+            j = next((j for j in range(1, len(w)) if w[j] in stop), None)
+            if j is not None and w[j] in short:
+                given = given or w[j] in (givers or "")
+                if j == len(w) - 1:                     # the value is the next word
+                    if w[j] in values:
+                        text.add(i)
+                    i += 1
+        else:
+            operands.append(i - 1)
+    return text | set(() if given else operands[:1])
+
+
 def private_git_reach(words, sub):
     """(takes what git ignores too, the whole working tree) of a git command, by PRIVATE_GIT_TREES."""
     whole_short, whole_long, all_short, all_long = PRIVATE_GIT_TREES.get(sub, ("", (), "", ()))
@@ -1446,7 +1508,8 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
     private path or a wildcard that expands to one, except to a program that shows names only (PRIVATE_NAME_ONLY) and
     whose output no program takes as names.
     A folder that holds a private path is denied to every program that is not known to be harmless (PRIVATE_HARMLESS):
-    the folders the command names, and for a search that names none the one it runs in. A lister whose names go on to
+    the folders the command names (a search's pattern or a sed script names none: private_text_words), and for a
+    search that names none the one it runs in. A lister whose names go on to
     such a program counts as one. A program with no folder among its words reads what it likes: `make`, `npm test`.
     The guard's own files follow the same two: the list and the caches are not named; the personal folder and the
     cached interpreter are not given to such a program, nor written by a redirection. And `orch private remove` is
@@ -1508,13 +1571,14 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
         names_only = actual in PRIVATE_NAME_ONLY and not acts and not fed[k]
         dirs, existing = [], set()              # the folders it names; the indexes of its words that name something there
         exempt = private_exempt_words(words, orch_at)
+        texts = private_text_words(words, at, actual)       # no folder is given by these; a private path still is
         home = where
         for index, tok in enumerate(words + [target for target, _ in c["redirs"]]):
             if index in exempt:
                 continue
             operand = index < len(words)        # else the target of a redirection: read or written, never searched
             written = not operand and c["redirs"][index - len(words)][1] == ">"
-            given = operand and index > at and actual in acts
+            given = operand and index > at and actual in acts and index not in texts
             for piece in private_token_pieces(tok):
                 bare = not re.search(r"[/\\*?\[]|^[.~$]", piece)       # a path only if something of that name is there
                 for base in dict.fromkeys([where] + list(moved.values())):
@@ -1532,9 +1596,9 @@ def private_bash_decision(command, cwd, rules, ps=False, scans=None):
                             return private_denial(rule, "a path this command names")
                         if operand and there and base == home and index not in moved:
                             existing.add(index)
-                            if index > at and private_isdir(path) and path not in dirs:
+                            if index > at and index not in texts and private_isdir(path) and path not in dirs:
                                 dirs.append(path)
-                    if folder and not names_only:
+                    if folder and not names_only and index not in texts:
                         jobs.append((folder, False, True, ()))
             home = moved.get(index, home)
         if c["quiet"]:

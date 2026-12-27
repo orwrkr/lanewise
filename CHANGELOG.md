@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.63.1
+
+- **The private-path guard no longer takes a search pattern or a `sed` script for a folder.** `sed 's/name:/title:/' x.md`
+  or `grep 'name:/' x.md` was read as naming the root of the drive, `grep '/usr' x.md` as naming that folder; once
+  something private lay below it, the command was denied. The pattern of a search, the script of `sed` and `awk` and a
+  separator (`cut -d /`) are text now; the folders next to them are judged as before, and a word that names a private
+  path itself is still denied.
+
 ## 0.63.0
 
 - **A Codex limit that was reset early shows without a Codex run.** `orch` knew the limits only from Codex's own

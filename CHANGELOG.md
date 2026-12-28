@@ -17,6 +17,22 @@
   week's share at the start and prints one line and exits 0 when it falls 5 points or more; at the timeout (default
   `+24h`) it exits 124, and after 6 failed readings 1. It asks Codex at the interval (20 minutes by default) and
   refuses at once where `orch quota refresh` does.
+- **Daily Codex resets can be recorded.** `orch promo daily codex --at HH:MM --until WHEN [--note TEXT]` (and
+  `--remove`) stores that Codex resets every day for a while (`claude` is refused for now); `orch promo list` shows
+  `codex  daily about 02:00 until …`. The Codex week then ends at the next expected daily moment (local wall clock,
+  right across a clock change) when it comes first and lies before `until`: the week's projection, its shrinking
+  reserve and TIGHT use that end, and the week row notes `a reset is expected daily about 02:00, until Jan 4`.
+  Around the last expected moment a reset seen in `week_history` (or the week already under 5%) gives the next daily
+  moment, one less than 3 hours ago is still awaited at P + 3 h, a measurement 3 hours or more after P without a fall
+  marks it missed (`reset  expected daily about 02:00, not seen this time`) and the natural reset ends the week again
+  until a reset is seen, and with no measurement since P the next daily moment stands. Without a record and with the
+  week more than 24 hours away nothing changes.
+- **Codex can be `SURPLUS`.** When the block is not TIGHT, the week's end (natural or daily) is at most 24 hours away,
+  the weekly measurement is fresh, there is a pace, and at least `week_surplus` % of the week (a `codex` profile
+  field, default 20, `off` disables it, accepted by `orch profile set codex … --opt`) would be left beyond the week
+  reserve at that end, the verdict is `🔵 Codex subscription — SURPLUS` with the advice `until 02:00 give Codex the
+  work that waits for it, reviews first: ≈61% of the week would expire`; the status line says `surplus: Codex first`
+  (`surplus` where a key profile's `prefer for` holds) and a `💡` event marks a change to and from it.
 
 ## 0.63.1
 

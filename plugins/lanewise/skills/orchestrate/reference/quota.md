@@ -13,6 +13,7 @@ No reset time given — don't make one up: set it without `--until` and say the 
 | "Opus is running low" | `orch quota set claude/opus low --note "conserve"` |
 | "Codex works again" | `orch quota clear codex` |
 | "Codex's limits were reset early" | `orch quota refresh` (asks Codex, runs no model); an early reset it sees lifts the automatic "exhausted" blocks of that account when both windows are below 90%; if it is still restricted, `orch quota clear codex` |
+| "Codex resets every day until Jan 4" (about 02:00) | `orch promo daily codex --at 02:00 --until "2027-01-04 09:00" --note "holiday"` (`--remove` when it ends) |
 | "topped up DeepSeek" / "DeepSeek is available again" | `orch quota clear deepseek` (also lifts blocks on `deepseek@…` profiles) |
 | "topped up the DeepSeek work key" | `orch quota clear deepseek@work` |
 | "leave DeepSeek alone today" | `orch quota set deepseek disabled --until "tomorrow 09:00"` |
@@ -29,6 +30,10 @@ No reset time given — don't make one up: set it without `--until` and say the 
   are lifted when both windows are then below 90% (manual blocks and another account's stay).
   `orch quota wait codex [--every MIN] [--timeout TIME]` waits for one in the background: one line and exit 0 on a
   reset, 124 at the timeout (default +24h), 1 after 6 failed readings.
+- "Codex resets every day for a while (a holiday, a promotion)": record when the operator says the resets are
+  expected, `orch promo daily codex --at HH:MM --until WHEN [--note TEXT]` (`--remove` when it ends); `orch` never
+  guesses it and `claude` is refused. The forecast ends the Codex week at the next daily reset and can call it
+  `SURPLUS` in the last day (`orch guide budget`).
 - `busy` is set automatically for a model at provider capacity and lifts by itself.
 - After any change, move unstarted subtasks off unavailable slots to their fallback.
 - Stored in `~/.lanewise/availability.json`, shared by all projects. If unreadable, reads warn and assume no restrictions; quota changes refuse until the file is fixed.

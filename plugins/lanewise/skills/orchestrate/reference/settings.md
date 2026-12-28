@@ -129,13 +129,14 @@ Among slots that suit a task, subscriptions go before API-billed executors unles
 rule in `SKILL.md`, with `prefer for` as the per-profile way to rank a provider first for a task type.
 
 - Thresholds live in the profile: `orch profile set claude <name> --opt reserve=25 --opt week_reserve=15
-  --opt surplus=40 --opt week_surplus=25` (Codex: `reserve`, `week_reserve` only, no surplus), then
+  --opt surplus=40 --opt week_surplus=25` (Codex: `reserve`, `week_reserve`, `week_surplus`), then
   `orch profile use claude <name>` for a project or `--default` (the budget reads only the bound profile).
 - `orch budget` shows the numbers, the active consumers and the thresholds; without the status line, report them with
   `orch budget set --used 40 --resets 18:00`.
 - An announced offer on the limits: `orch promo add claude --factor 0.5 --from WHEN --until WHEN` (usage counts half),
   `orch promo reset claude --by WHEN` (a free limit reset; `--used`, `--remove`), `orch promo` (the list),
-  `orch promo remove claude --index N`. `codex` works the same way.
+  `orch promo remove claude --index N`. `codex` works the same way. Codex resets every day for a while:
+  `orch promo daily codex --at HH:MM --until WHEN` (`--remove`).
 - The numbers come from the status line (below) and are account-wide.
 
 ## Availability — `orch guide quota`

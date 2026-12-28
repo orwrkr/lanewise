@@ -479,7 +479,7 @@ def profile_fields(provider):
     if provider.lower() == "claude":
         extra = list(BUDGET_DEFAULTS) + list(WATCH_DEFAULTS)    # budget mode + the limit watch's settings
     elif provider.lower() == "codex":
-        extra = ["reserve", "week_reserve"]       # Codex budget mode: reserve thresholds only, no surplus
+        extra = ["reserve", "week_reserve", "week_surplus"]       # Codex budget: reserves and the week's surplus
     else:
         extra = []
     env = list(profile_env_map(directives))

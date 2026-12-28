@@ -4,7 +4,8 @@
 # cap stays 100%), and a free limit reset the person may use once before a deadline. orch learns of either only from
 # the operator: `orch promo add|reset`, kept in ~/.lanewise/promotions.json under a lock of its own:
 #   {"version": 1, "windows": [{provider, factor, from, until, note, added}],
-#    "resets": [{provider, by, note, added, used, auto, reminded: [24, 3], planned}]}  (times in UTC; reminded: hours)
+#    "resets": [{provider, by, note, added, used, auto, reminded: [24, 3], planned}],
+#    "daily": [{provider, at, until, note, added}]}  (times in UTC; reminded: hours; daily at: local wall clock HH:MM)
 # Let f(t) be a provider's factor at time t, 1 outside every window. A rise of the used share over [a, b] is the work
 # rise × (b − a) / ∫ₐᵇ f dt (promo_work), so the forecast's paces are work rates; a projection adds rate × ∫ f dt
 # over the span ahead (promo_seconds), and promo_reach solves the same equation for the time a cap is reached. Every
@@ -25,7 +26,7 @@ PROMO_SOON_H = 24                # a window is announced this many hours before 
 PROMO_RESET_DROP = 10            # points the week falls by, its reset time unchanged: a limit reset was used
 PROMO_SAME_RESET_SECONDS = 600   # reset times closer than this are one window's, told more or less exactly
 PROMO_REMIND_H = (3, 24)         # hours left before a free reset's deadline at which a reminder goes out, once each
-_promo_parsed = {"text": None, "data": ([], [])}
+_promo_parsed = {"text": None, "data": ([], [], [])}
 
 
 def promo_base(provider):
@@ -53,29 +54,61 @@ def promo_reset_of(entry):
     return (entry["provider"], by) if by and entry.get("provider") in PROMO_PROVIDERS else None
 
 
+def promo_daily_clock(text):
+    """'HH:MM' (two digits each) of a local time of day, or None."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(text or "").strip())
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    return "%02d:%02d" % (h, mi) if 0 <= h < 24 and 0 <= mi < 60 else None
+
+
+def promo_daily_of(entry):
+    """(provider, at 'HH:MM', until, added) of a stored daily reset; None when it is malformed."""
+    if not isinstance(entry, dict) or entry.get("provider") not in PROMO_PROVIDERS:
+        return None
+    at = promo_daily_clock(entry.get("at"))
+    until, added = parse_iso(str(entry.get("until") or "")), parse_iso(str(entry.get("added") or ""))
+    if at is None or until is None or added is None:
+        return None
+    return entry["provider"], at, until, added
+
+
 def promo_data():
-    """([(provider, from, until, factor)] by start, [(provider, deadline, entry)] by deadline) as stored now. A read
-    without a lock that never fails: no file, an unreadable one or an odd entry is no promotion. The file is read each
-    time (once in a status line run) and parsed only when its text changed."""
+    """([(provider, from, until, factor)] by start, [(provider, deadline, entry)] by deadline, [(provider, at,
+    until, added, entry)] of daily resets) as stored now. A read without a lock that never fails: no file, an
+    unreadable one or an odd entry is no promotion. The file is read each time (once in a status line run) and parsed
+    only when its text changed."""
     try:
         text = _read_text_retry(PROMO_FILE)
     except (OSError, ValueError):
-        return [], []
+        return [], [], []
     if text != _promo_parsed["text"]:
         try:
             raw = json.loads(text)
         except (ValueError, RecursionError):
             raw = None
         raw = raw if isinstance(raw, dict) else {}
-        lists = [raw.get(k) if isinstance(raw.get(k), list) else [] for k in ("windows", "resets")]
+        lists = [raw.get(k) if isinstance(raw.get(k), list) else [] for k in ("windows", "resets", "daily")]
         windows = []
         for w in sorted((w for w in map(promo_window_of, lists[0]) if w), key=lambda w: w[1]):
             if not any(o[0] == w[0] and o[2] > w[1] for o in windows):     # an overlap edited in by hand: the first counts
                 windows.append(w)
         resets = [r + (e,) for r, e in ((promo_reset_of(e), e) for e in lists[1]) if r]
-        _promo_parsed["data"] = windows, sorted(resets, key=lambda r: r[1])
+        daily = [d + (e,) for d, e in ((promo_daily_of(e), e) for e in lists[2]) if d]
+        _promo_parsed["data"] = windows, sorted(resets, key=lambda r: r[1]), daily
         _promo_parsed["text"] = text
     return _promo_parsed["data"]
+
+
+def promo_daily(provider):
+    """The stored daily reset record of the provider ({provider, at, until, note, added}), else None. At most one is
+    stored per provider: the last one in the file stands."""
+    base, out = promo_base(provider), None
+    for p, _, _, _, e in promo_data()[2]:
+        if p == base:
+            out = e
+    return out
 
 
 def promo_windows(provider):
@@ -234,7 +267,7 @@ def promo_load():
     """The whole file for a command that shows or changes it; StateError when it cannot be read or an entry in it is
     malformed: a change must not drop what it does not understand."""
     data = read_json(PROMO_FILE, {}, object_required=True)
-    for key, valid in (("windows", promo_window_of), ("resets", promo_reset_of)):
+    for key, valid in (("windows", promo_window_of), ("resets", promo_reset_of), ("daily", promo_daily_of)):
         entries = data.setdefault(key, [])
         if not isinstance(entries, list) or not all(valid(e) for e in entries):
             raise StateError("cannot read %s: a malformed entry in `%s`; fix it or remove the file" % (PROMO_FILE, key))
@@ -376,8 +409,9 @@ def promo_stamp(t):
 
 
 def promo_rows(data):
-    """([window rows], [reset rows]) for the list and --json, newest first; a window's index is counted per provider."""
-    t, count, windows, resets = now(), {}, [], []
+    """([window rows], [reset rows], [daily rows]) for the list and --json, newest first; a window's index is counted
+    per provider."""
+    t, count, windows, resets, daily = now(), {}, [], [], []
     for e in sorted(data["windows"], key=lambda e: promo_window_of(e)[1], reverse=True):
         provider, lo, hi, factor = promo_window_of(e)
         count[provider] = count.get(provider, 0) + 1
@@ -392,18 +426,23 @@ def promo_rows(data):
                        "used": iso(used.astimezone()) if used else None, "auto": bool(e.get("auto")),
                        "planned": iso(planned.astimezone()) if planned else None,
                        "state": "used" if e.get("used") else "expired" if by <= t else "available"})
-    return windows, resets
+    for e in sorted(data.get("daily") or [], key=lambda e: promo_daily_of(e)[3], reverse=True):
+        provider, at, until, added = promo_daily_of(e)
+        daily.append({"provider": provider, "at": at, "until": iso(until.astimezone()), "note": e.get("note"),
+                      "added": iso(added.astimezone()), "state": "ended" if until <= t else "in force"})
+    return windows, resets, daily
 
 
 def promo_show(as_json):
-    windows, resets = promo_rows(promo_load())
+    windows, resets, daily = promo_rows(promo_load())
     if as_json:
         print(json.dumps({"windows": [{k: v for k, v in w.items() if k != "entry"} for w in windows],
-                          "resets": resets}, indent=2, ensure_ascii=False))
+                          "resets": resets, "daily": daily}, indent=2, ensure_ascii=False))
         return 0
-    if not windows and not resets:
+    if not windows and not resets and not daily:
         print("No limit promotions recorded. An offer: orch promo add claude --factor 0.5 --from WHEN --until WHEN; "
-              "a free limit reset: orch promo reset claude --by WHEN")
+              "a free limit reset: orch promo reset claude --by WHEN; a daily reset: orch promo daily codex --at HH:MM "
+              "--until WHEN")
         return 0
     if windows:
         print("Usage windows (what a unit of usage counts as):")
@@ -421,6 +460,11 @@ def promo_show(as_json):
                 state += ", planned for %s" % promo_stamp(parse_iso(r["planned"]))
             print("  %-7s until %s  %s%s" % (r["provider"], promo_stamp(parse_iso(r["by"])), state,
                                             " · " + r["note"] if r["note"] else ""))
+    if daily:
+        print("Daily resets (the limits reset every day for a while):")
+        for d in daily:
+            print("  %-7s daily about %s until %s%s" % (
+                d["provider"], d["at"], promo_stamp(parse_iso(d["until"])), " · " + d["note"] if d["note"] else ""))
     return 0
 
 
@@ -568,14 +612,53 @@ def promo_reset(a):
     return 0
 
 
+def promo_daily_cmd(a):
+    """orch promo daily codex --at HH:MM --until WHEN [--note TEXT] | --remove: record (or drop) that the provider's
+    limits reset every day for a while. Only the operator records it; orch never guesses it."""
+    provider = promo_provider(a.provider)
+    if provider != "codex":
+        raise SystemExit("orch: a daily reset is recorded for Codex only for now (not %s): use `orch promo daily codex "
+                         "--at HH:MM --until WHEN`" % provider)
+    if a.remove:
+        with state_lock(PROMO_LOCK):
+            data = promo_load()
+            kept = [e for e in data["daily"] if isinstance(e, dict) and e.get("provider") != provider]
+            if len(kept) == len(data["daily"]):
+                raise SystemExit("orch: no daily reset of %s is recorded (orch promo list)" % provider)
+            data["daily"] = kept
+            promo_save(data)
+        print("%s: the daily reset is removed; the week ends at its natural reset again." % display_name(provider))
+        return 0
+    if not a.at or not a.until:
+        raise SystemExit("orch: orch promo daily %s --at HH:MM --until WHEN (or --remove)" % provider)
+    at = promo_daily_clock(a.at)
+    if at is None:
+        raise SystemExit("orch: --at is the earliest local time the reset is expected (HH:MM, about 02:00), got %r"
+                         % a.at)
+    until = promo_when(a.until, "--until")
+    if until <= now():
+        raise SystemExit("orch: the daily reset's --until (%s) must lie ahead" % promo_stamp(until))
+    entry = {"provider": provider, "at": at, "until": promo_iso(until), "note": a.note, "added": promo_iso(now())}
+    with state_lock(PROMO_LOCK):
+        data = promo_load()
+        data["daily"] = [e for e in data["daily"] if isinstance(e, dict) and e.get("provider") != provider] + [entry]
+        promo_save(data)
+    print("%s: the limits are expected to reset daily about %s, until %s. Clear it: orch promo daily %s --remove." % (
+        display_name(provider), at, promo_stamp(until), provider))
+    return 0
+
+
 def cmd_promo(a):
-    """orch promo [list] | add | remove | reset: usage factor windows and free limit resets of the subscriptions."""
+    """orch promo [list] | add | remove | reset | daily: usage factor windows, free limit resets and daily resets of
+    the subscriptions."""
     if a.action == "add":
         return promo_add(a)
     if a.action == "remove":
         return promo_remove(a)
     if a.action == "reset":
         return promo_reset(a)
+    if a.action == "daily":
+        return promo_daily_cmd(a)
     return promo_show(a.json)
 
 

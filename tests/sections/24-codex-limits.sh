@@ -445,10 +445,15 @@ rm -f "$ORCH_HOME/profiles.json"
 
 # ── an early reset: the week falls before its own reset time, detected from the fall, shown once, lifts automatic blocks
 res_out=$($PY -B - "$(native "$PLUGIN/bin/orch")" "$(native "$T/cxres")" <<'CODEX_RESET_TEST'
-import datetime as dt, importlib.machinery, importlib.util, json, os, sys, traceback
+import contextlib, datetime as dt, importlib.machinery, importlib.util, json, os, sys, traceback
 from pathlib import Path
+from unittest import mock
 
 orch, base = sys.argv[1], Path(sys.argv[2])
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 home, proj, cxA, cxB = base / "home", base / "proj", base / "codexA", base / "codexB"
 for d in (home, proj, cxA, cxB):
     d.mkdir(parents=True, exist_ok=True)
@@ -736,6 +741,216 @@ check("codex reset: automatic exhausted blocks of this account are lifted, manua
       availability_lifting)
 check("codex reset: nothing is lifted while a window stands at 90% or more", no_lift_when_window_high)
 check("codex reset: a failed lift keeps the measurement", lift_failure_keeps_measurement)
+
+# ── a daily reset the operator recorded (orch promo daily codex): the week's end, the missed row and SURPLUS ──
+DAILY_RESET = dt.datetime(2027, 1, 3, 0, 0, tzinfo=LOCAL)
+DAILY_UNTIL = dt.datetime(2027, 1, 4, 9, 0, tzinfo=LOCAL)
+
+def daily_rec(at="02:00", added=None, until=None, note=None):
+    return {"provider": "codex", "at": at, "until": m.promo_iso(until or DAILY_UNTIL), "note": note,
+            "added": m.promo_iso(added)}
+
+def hist(*rows):
+    return [[m.iso(ts), float(u), m.iso(r)] for ts, u, r in rows]
+
+def write_daily(rec):
+    if rec is None:
+        with contextlib.suppress(FileNotFoundError):
+            m.PROMO_FILE.unlink()
+        return
+    m.write_json(m.PROMO_FILE, {"version": 1, "windows": [], "resets": [], "daily": [rec]})
+
+def daily_entry(home_path, used, reset, measured, history, five=10.0, five_h=2.0):
+    entry = {"five_hour": {"used": float(five), "resets_at": m.iso(measured + dt.timedelta(hours=five_h)),
+                           "measured": m.iso(measured)},
+             "seven_day": {"used": float(used), "resets_at": m.iso(reset), "measured": m.iso(measured)},
+             "week_history": history, "updated": m.iso(measured)}
+    m.write_json(m.CODEX_USAGE_FILE, {home_path: entry})
+    os.environ["CODEX_HOME"] = home_path
+    return entry
+
+def surplus_setup(name, t0, week_used=8.0, five=10.0, measured=None):
+    h = fresh_home(name)
+    clock[0] = t0
+    write_daily(daily_rec(added=t0 - dt.timedelta(hours=13)))
+    meas = measured or t0
+    hst = hist((meas - dt.timedelta(hours=24), week_used - 8, DAILY_RESET),
+               (meas - dt.timedelta(hours=12), week_used - 4, DAILY_RESET),
+               (meas, week_used, DAILY_RESET))
+    daily_entry(h, week_used, DAILY_RESET, meas, hst, five=five)
+    return h
+
+
+def daily_end_pure():
+    t = dt.datetime(2026, 12, 28, 3, 0, tzinfo=LOCAL)
+    added = t - dt.timedelta(hours=15)
+    rec = daily_rec(added=added)
+    P = dt.datetime(2026, 12, 28, 2, 0, tzinfo=LOCAL)
+    nextd = dt.datetime(2026, 12, 29, 2, 0, tzinfo=LOCAL)
+    # the reset was seen: a fall at or after P - 6 h
+    h = hist((P - dt.timedelta(hours=2), 45, DAILY_RESET), (P + dt.timedelta(minutes=10), 0, DAILY_RESET))
+    assert m.codex_daily_week_end(rec, h, t, t, DAILY_RESET) == (nextd, "daily", False)
+    # … or the week stood under CODEX_RESET_DROP at P (nothing to see)
+    h2 = hist((P - dt.timedelta(hours=2), 2, DAILY_RESET), (P + dt.timedelta(minutes=10), 1, DAILY_RESET))
+    assert m.codex_daily_week_end(rec, h2, t, t, DAILY_RESET) == (nextd, "daily", False)
+    # not seen, P less than 3 hours ago: still expected, end P + 3 h
+    h3 = hist((P - dt.timedelta(hours=2), 20, DAILY_RESET), (P + dt.timedelta(minutes=50), 22, DAILY_RESET))
+    assert m.codex_daily_week_end(rec, h3, t, t, DAILY_RESET) == (
+        P + dt.timedelta(hours=3), "daily", False)
+    # not seen, a measurement 3 h or more after P: missed, the natural reset until a fall is seen again
+    t4 = P + dt.timedelta(hours=4)
+    assert m.codex_daily_week_end(rec, h3, t4, t4, DAILY_RESET) == (DAILY_RESET, "natural", True)
+    h4 = h3 + [[m.iso(P + dt.timedelta(hours=3.5)), 0.0, m.iso(DAILY_RESET)]]
+    assert m.codex_daily_week_end(rec, h4, t4, t4, DAILY_RESET) == (nextd, "daily", False)
+    # not seen and no measurement since P: nobody knows, the next daily moment
+    assert m.codex_daily_week_end(rec, h3, P - dt.timedelta(minutes=30), t4, DAILY_RESET) == (
+        nextd, "daily", False)
+    # the next daily moment after the natural reset, or at/after until, does not end the week
+    assert m.codex_daily_week_end(rec, h, t, t, nextd) == (nextd, "natural", False)
+    short = daily_rec(added=added, until=P + dt.timedelta(hours=5))
+    assert m.codex_daily_week_end(short, h, t, t, DAILY_RESET) == (DAILY_RESET, "natural", False)
+    assert m.codex_daily_week_end(daily_rec(added=added, until=t), h, t, t, DAILY_RESET) is None
+    # before the first expected moment after the record was added: the next daily moment
+    t0 = dt.datetime(2026, 12, 28, 1, 0, tzinfo=LOCAL)
+    assert m.codex_daily_week_end(rec, [], t0, t0, DAILY_RESET) == (
+        dt.datetime(2026, 12, 28, 2, 0, tzinfo=LOCAL), "daily", False)
+
+
+def daily_block_and_compact():
+    h = fresh_home("cx_daily_block")
+    t0 = dt.datetime(2026, 12, 28, 1, 0, tzinfo=LOCAL)
+    clock[0] = t0
+    write_daily(daily_rec(added=t0 - dt.timedelta(hours=13)))
+    hst = hist((t0 - dt.timedelta(hours=24), 60, DAILY_RESET),
+               (t0 - dt.timedelta(hours=12), 72, DAILY_RESET), (t0, 85, DAILY_RESET))
+    entry = daily_entry(h, 85, DAILY_RESET, t0, hst)
+    cfg = {"reserve": 10, "week_reserve": 10, "week_surplus": 20}
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(cfg)):
+        assert m.codex_week_end(entry, DAILY_RESET) == (t0 + dt.timedelta(hours=1), "daily")
+        mode, block = m.codex_block()
+        text = " ".join(m.status_text([block], width=None).split())
+        part = m.codex_status_part()
+    assert mode == "normal", (mode, text)
+    assert "week 85% now, ≈86% by 02:00" in text, text
+    assert "a reset is expected daily about 02:00, until Jan 4" in text, text
+    assert "week 85% → ≈86% by 02:00" in part and "surplus" not in part, part
+    # missed: the natural reset ends the week and the block names the reset not seen
+    t1 = dt.datetime(2026, 12, 28, 6, 0, tzinfo=LOCAL)
+    clock[0] = t1
+    miss_reset = dt.datetime(2026, 12, 29, 0, 0, tzinfo=LOCAL)
+    hst2 = hist((t0 - dt.timedelta(hours=2), 79, miss_reset), (t0 + dt.timedelta(hours=3), 79.5, miss_reset))
+    daily_entry(h, 80, miss_reset, t1, hst2)
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(cfg)):
+        mode, block = m.codex_block()
+        text = " ".join(m.status_text([block], width=None).split())
+    assert mode == "normal" and "reset expected daily about 02:00, not seen this time" in text, text
+    assert "a reset is expected daily about 02:00" not in text, text
+
+
+def surplus_mode():
+    t0 = dt.datetime(2026, 12, 28, 1, 0, tzinfo=LOCAL)
+    surplus_setup("cx_surplus", t0)
+    cfg = {"reserve": 10, "week_reserve": 10, "week_surplus": 20}
+    rate = 8.0 / (24 * 60)
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(cfg)), \
+            mock.patch.object(m, "preferred_api_profiles", lambda where=None: []):
+        mode, block = m.codex_block()
+        text = " ".join(m.status_text([block], width=None).split())
+        compact = m.codex_status_part()
+        phone = m.status_html([block])
+    spare = m.codex_week_surplus(cfg, 8.0, t0 + dt.timedelta(hours=1), t0, rate)
+    assert mode == "surplus" and block["verdict"] == "SURPLUS", (mode, text)
+    assert 90.5 < spare < 91.0, spare
+    assert ("→ until 02:00 give Codex the work that waits for it, reviews first: ≈91% of the week would expire"
+            in text), text
+    assert "give Codex the work that waits for it: ≈91% of the week would expire" in phone, phone
+    assert compact.endswith(" · surplus: Codex first"), compact
+
+
+def surplus_off_and_tight():
+    t0 = dt.datetime(2026, 12, 28, 1, 0, tzinfo=LOCAL)
+    surplus_setup("cx_surplus_off", t0)
+    off = {"reserve": 10, "week_reserve": 10, "week_surplus": 0}
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(off)):
+        mode, block = m.codex_block()
+        text = " ".join(m.status_text([block], width=None).split())
+        compact = m.codex_status_part()
+    assert mode == "normal" and block["verdict"] == "OK", (mode, text)
+    assert "give Codex the work" not in text and "surplus" not in (compact or ""), (text, compact)
+    assert m.codex_week_surplus(off, 8.0, t0 + dt.timedelta(hours=1), t0, 8.0 / (24 * 60)) is None
+    assert m.parse_profile_value("week_surplus", "25") == 25
+    assert m.parse_profile_value("week_surplus", "off") == "off"
+    assert "week_surplus" in m.profile_fields("codex")
+    # a warm 5-hour window that is TIGHT keeps the block TIGHT
+    surplus_setup("cx_surplus_tight", t0, five=95.0)
+    on = {"reserve": 10, "week_reserve": 10, "week_surplus": 20}
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(on)):
+        mode, block = m.codex_block()
+        text = " ".join(m.status_text([block], width=None).split())
+        compact = m.codex_status_part()
+    assert mode == "tight" and block["verdict"] == "TIGHT", (mode, text)
+    assert "give Codex the work" not in text, text
+    assert "tight: 5h" in (compact or "") and "surplus" not in (compact or ""), compact
+
+
+def surplus_none_stale_or_no_record():
+    t0 = dt.datetime(2026, 12, 28, 1, 0, tzinfo=LOCAL)
+    meas = t0 - dt.timedelta(minutes=30)
+    surplus_setup("cx_surplus_stale", t0, measured=meas)
+    cfg = {"reserve": 10, "week_reserve": 10, "week_surplus": 20}
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(cfg)):
+        mode, block = m.codex_block()
+    assert mode == "normal" and "give Codex the work" not in m.status_text([block])
+    assert m.codex_week_surplus(cfg, 8.0, t0 + dt.timedelta(hours=1), meas, 8.0 / (24 * 60)) is None
+    # no record and a week end over 24 h away: the outputs keep the natural reset and no daily row
+    write_daily(None)
+    h = fresh_home("cx_daily_none")
+    clock[0] = t0
+    hst = hist((t0 - dt.timedelta(hours=24), 68, DAILY_RESET),
+               (t0 - dt.timedelta(hours=12), 69, DAILY_RESET), (t0, 70, DAILY_RESET))
+    daily_entry(h, 70, DAILY_RESET, t0, hst)
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(cfg)):
+        mode, block = m.codex_block()
+        text = m.status_text([block], width=None)
+        part = m.codex_status_part()
+    assert mode == "normal" and "daily" not in text and "surplus" not in text, text
+    assert m.status_when(DAILY_RESET) in text and m.reset_day(DAILY_RESET) in part, (text, part)
+    # an expired daily record behaves as with no record at all
+    write_daily(daily_rec(added=t0 - dt.timedelta(hours=13), until=t0 - dt.timedelta(minutes=5)))
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(cfg)):
+        mode2, block2 = m.codex_block()
+        assert mode2 == mode and m.status_text([block2], width=None) == text
+        assert m.codex_status_part() == part
+
+
+def daily_event_surplus():
+    t0 = dt.datetime(2026, 12, 28, 1, 0, tzinfo=LOCAL)
+    surplus_setup("cx_surplus_ev", t0)
+    on = {"reserve": 10, "week_reserve": 10, "week_surplus": 20}
+    off = {"reserve": 10, "week_reserve": 10, "week_surplus": 0}
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(off)), \
+            mock.patch.object(m, "preferred_api_profiles", lambda where=None: []):
+        assert m.codex_event("s-sur", announce=False) is None
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(on)), \
+            mock.patch.object(m, "preferred_api_profiles", lambda where=None: []):
+        e = m.codex_event("s-sur")
+        assert e is not None and "🔵 Codex subscription — SURPLUS" in e and "give Codex the work" in e, repr(e)
+        assert m.codex_event("s-sur") is None
+    with mock.patch.object(m, "codex_reserve", lambda where=None: dict(off)), \
+            mock.patch.object(m, "preferred_api_profiles", lambda where=None: []):
+        e2 = m.codex_event("s-sur")
+        assert e2 is not None and "🟢 Codex subscription — OK" in e2, repr(e2)
+        assert m.codex_event("s-sur") is None
+
+
+check("codex daily: the week's end in its four cases, the seen reset, until and a new record", daily_end_pure)
+check("codex daily: the changed end in the block and compact line, the daily detail, the missed row",
+      daily_block_and_compact)
+check("codex daily: SURPLUS on a week ending within 24 h with a fresh pace", surplus_mode)
+check("codex daily: week_surplus off, --opt accepted for codex, TIGHT wins", surplus_off_and_tight)
+check("codex daily: a stale measurement gives no SURPLUS; no or expired record changes nothing",
+      surplus_none_stale_or_no_record)
+check("codex daily: the 💡 event on a change to and from SURPLUS", daily_event_surplus)
 CODEX_RESET_TEST
 ); res_rc=$?
 while IFS= read -r res_line; do

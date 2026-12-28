@@ -196,6 +196,19 @@ reports one, record it, with the announcement's own time zone, and show them the
   week stands: until one after it arrives, the forecast assumes the reset was used then and counts the week from 0%
   at that time at the usual pace (`week  0% from Fri 09:30
   (assumed), …`, a row `week reset  assumed, not measured: …`, `↺ reset assumed Fri 09:30` on the status line).
+- `orch promo daily codex --at HH:MM --until WHEN [--note TEXT]` when the operator says Codex resets every day for a
+  while (a holiday, a promotion): `--at` is the earliest local time of day a reset is expected, `--until` when the
+  daily resets end, `--remove` drops it. `orch promo` lists it (`codex  daily about 02:00 until Jan 4 09:00`). Only
+  the operator records it; Codex only for now (`claude` is refused). The forecast ends the Codex week at the next
+  expected daily moment when that comes first and lies before `until` (local wall clock, right across a clock
+  change), so the week's projection, its shrinking reserve and TIGHT use that end, and what is left at it counts as
+  expiring. Around the last expected moment P after the record was added: a fall of 5 points or more in
+  `week_history` at a sample at or after P − 6 h, or the week standing under 5% at P (nothing to see), shows the
+  reset and the end is the next daily moment; not seen and P less than 3 hours ago is still expected (the end is
+  P + 3 h); not seen with a measurement taken 3 hours or more after P is missed, so the natural reset ends the week
+  until a reset is seen again and the block says `reset  expected daily about 02:00, not seen this time`; not seen
+  and no measurement since P: the end is the next daily moment. The week row notes `a reset is expected daily about
+  02:00, until Jan 4`.
 
 **The factor in the forecast.** A rise measured while usage counted half is twice the work, and the time ahead counts
 at the factor it will have: the pace before the offer is not projected into it at the full rate, nor the halved one
@@ -402,11 +415,20 @@ The mode reuses the Claude thresholds (`reserve`, `week_reserve` from the `codex
 when a window's used share is at or above its cap, or its projection at reset is, with the same rule that a weekly
 projection counts only after 24 h of the week and a five-hour projection only after 60 minutes of its window. Codex
 keeps its own `week_history` in its cached entry, so its weekly projection and the shrinking effective reserve work
-exactly as for Claude. Treat Codex as `low` then — offload to
-other providers; a window at 100% reads `🔴 Codex subscription — TIGHT (exhausted)` with a `why` row naming it. There
-is no SURPLUS mode for Codex. The block and its `💡` event only appear with current data and
-while the `codex` profile isn't `off`; `orch run codex` itself is not blocked by this (real exhaustion is still the
-adapter's exit 75).
+exactly as for Claude. A recorded daily reset (`orch promo daily codex`, above) ends the week at its next expected
+moment: the week's projection, its reserve and TIGHT go to that end, and the row notes `a reset is expected daily
+about 02:00, until Jan 4`; a missed one adds `reset  expected daily about 02:00, not seen this time` and leaves the
+natural reset. Treat Codex as `low` then — offload to
+other providers; a window at 100% reads `🔴 Codex subscription — TIGHT (exhausted)` with a `why` row naming it.
+
+Codex has a **SURPLUS** mode too: when the block is not TIGHT, the week's end (natural or daily) is at most 24 hours
+away, the weekly measurement is fresh (not stale), there is a pace, and the share left beyond the week reserve at
+that end is at least `week_surplus` (a `codex` profile field like `reserve`, default 20, `off` turns it off), the
+verdict is `🔵 Codex subscription — SURPLUS` with the advice `until 02:00 give Codex the work that waits for it,
+reviews first: ≈61% of the week would expire`, and the status line says `surplus: Codex first` (`surplus` where a key
+profile's `prefer for` holds). A warm 5-hour window still decides TIGHT over it: one at its reserve keeps the block
+TIGHT. The block and its `💡` event only appear with current data and while the `codex` profile isn't `off`;
+`orch run codex` itself is not blocked by this (real exhaustion is still the adapter's exit 75).
 
 The status line shows the limits on a line of their own, and a further `Session in/out:` block with this session's
 tokens per account: one account per line, the first on the heading line and each further one indented by two spaces.
@@ -443,6 +465,6 @@ and the `stale: <age>` at the end dates it with the used share:
   95% · tight: week over reserve`; just `Codex` when no model is logged, an unknown model id as-is). It has no session
   count.
 - the mode text is the same on both (`tight: 5h`, `tight: week`, or `tight: week N% projected` when the week's
-  projection is not shown beside the window, `tight: week over reserve`; Claude also
-  `surplus: Claude first`, or just `surplus` where a key profile's `prefer for` holds), and both append
+  projection is not shown beside the window, `tight: week over reserve`; Claude also `surplus: Claude first`, Codex
+  `surplus: Codex first`, or just `surplus` where a key profile's `prefer for` holds), and both append
   `stale: <age>` once the older measurement of the windows shown is older than 20 minutes.

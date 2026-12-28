@@ -200,6 +200,14 @@ def build_parser():
                                                    "there (" + when + ")")
     xg.add_argument("--unplan", action="store_true", help="no longer planned: the week ends at its natural reset")
     x.add_argument("--at", metavar="WHEN", help="with --used: when: HH:MM (a later time means yesterday) or an ISO time")
+    x = ps.add_parser("daily", help="a provider's limits reset every day for a while (about HH:MM local): the forecast "
+                                    "ends the week at the next reset")
+    x.add_argument("provider", help="codex for now")
+    x.add_argument("--at", metavar="HH:MM", help="the earliest local time of day the reset is expected (02:00)")
+    x.add_argument("--until", metavar="WHEN", help="when the daily resets end: " + when)
+    x.add_argument("--note", metavar="TEXT")
+    xg = x.add_mutually_exclusive_group()
+    xg.add_argument("--remove", action="store_true", help="drop it: the week ends at its natural reset again")
 
     x = sub.add_parser("statusline", help="Claude Code statusLine command: records rate_limits, prints a short line")
     x.add_argument("--then", metavar="CMD", help="your own status line command; its output comes first")

@@ -25,7 +25,9 @@ Detailed sections of this skill: `orch guide <section>` (`manual`, `quota`, `pro
    `🔵 Claude subscription — SURPLUS` (or a `💡` event) — the 5-hour window would expire with much unused beyond the
    reserve: Claude goes first (except the task types an API key with budget has `prefer for` — its `→` names them),
    also ahead of Codex on a tie, within your session's share; `TIGHT` — treat Claude as
-   `low`. `🟡 Codex subscription — TIGHT` (or its `💡` event) — Codex is `low`. On a `⚠ Lanewise` limit-watch event,
+   `low`. `🟡 Codex subscription — TIGHT` (or its `💡` event) — Codex is `low`. `🔵 Codex subscription — SURPLUS` (or
+   its `💡` event) — its waiting work first; what the registry's notes reserve Codex for still holds. On a
+   `⚠ Lanewise` limit-watch event,
    stop at a safe point; ask its one question with three options; record via `orch watch answer
    pause|continue|continue-session`. On pause, finish the step, say where work stopped and what comes next; start
    nothing new until the pause ends or the user says continue. The operator reports an offer on the limits (usage counts

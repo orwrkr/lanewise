@@ -546,8 +546,62 @@ def resets():
     expect(1, "--at goes with --used", "promo", "reset", "claude", "--by", second, "--at", "10:00")
 
 
+def daily_resets():
+    promos()
+    until1, until2 = "2037-01-04T09:00Z", "2037-02-01T09:00Z"
+    expect(0, "reset daily about 02:00, until ", "promo", "daily", "codex", "--at", "02:00", "--until", until1,
+           "--note", "holiday")
+    data = stored()
+    assert len(data["daily"]) == 1, data
+    d = data["daily"][0]
+    assert (d["provider"], d["at"], d["until"], d["note"]) == (
+        "codex", "02:00", "2037-01-04T09:00:00+00:00", "holiday"), d
+    assert d.get("added"), d
+    stamp = m.promo_stamp(m.parse_iso(d["until"]))
+    expect(0, "codex  daily about 02:00 until %s · holiday" % stamp, "promo", "list")
+    rows = json.loads(expect(0, "daily", "promo", "--json"))["daily"]
+    assert len(rows) == 1 and rows[0]["provider"] == "codex" and rows[0]["at"] == "02:00" \
+        and rows[0]["until"] == m.iso(m.parse_iso(d["until"]).astimezone()) and rows[0]["note"] == "holiday", rows
+    expect(0, "reset daily about 03:30, until ", "promo", "daily", "codex", "--at", "3:30", "--until", until2)
+    data = stored()
+    assert len(data["daily"]) == 1 and data["daily"][0]["at"] == "03:30" and data["daily"][0]["note"] is None, data
+    expect(0, "daily about 03:30", "promo", "list")
+    expect(0, "usage counts", "promo", "add", "claude", "--factor", "0.5", "--from", "2036-12-21T11:00-08:00",
+           "--until", "2037-01-03T16:00-08:00")
+    assert len(stored()["daily"]) == 1 and stored()["daily"][0]["at"] == "03:30", stored()
+    expect(0, "Removed: claude", "promo", "remove", "claude", "--all")
+    assert len(stored()["daily"]) == 1, "another command keeps the daily record when it saves"
+    expect(1, "Codex only for now", "promo", "daily", "claude", "--at", "02:00", "--until", until1)
+    expect(1, "Codex only for now", "promo", "daily", "claude", "--remove")
+    expect(1, "HH:MM", "promo", "daily", "codex", "--at", "25:00", "--until", until1)
+    expect(1, "HH:MM", "promo", "daily", "codex", "--at", "soon", "--until", until1)
+    expect(1, "must lie ahead", "promo", "daily", "codex", "--at", "02:00", "--until", "2020-01-01")
+    expect(1, "--at HH:MM --until WHEN", "promo", "daily", "codex", "--at", "02:00")
+    assert len(stored()["daily"]) == 1, "the refused commands changed nothing"
+    expect(0, "daily reset is removed", "promo", "daily", "codex", "--remove")
+    assert stored()["daily"] == [], stored()
+    expect(1, "no daily reset", "promo", "daily", "codex", "--remove")
+    out = expect(0, "No limit promotions", "promo")
+    assert "daily about" not in out, out
+
+
+def daily_old_file():
+    with contextlib.suppress(FileNotFoundError):
+        m.PROMO_FILE.unlink()
+    m.write_json(m.PROMO_FILE, {"version": 1, "windows": [], "resets": []})     # a file from before daily
+    assert m.promo_daily("codex") is None
+    expect(0, "No limit promotions recorded", "promo")
+    rows = json.loads(expect(0, "daily", "promo", "--json"))
+    assert rows["daily"] == [] and rows["windows"] == [] and rows["resets"] == [], rows
+    expect(0, "Claude", "promo", "reset", "claude", "--by", ahead(30))
+    assert stored().get("daily") == [], stored()
+    expect(0, "daily about 02:00", "promo", "daily", "codex", "--at", "02:00", "--until", ahead(30))
+    assert len(stored()["daily"]) == 1, stored()
+
+
 def unreadable():
-    for text in ("{not json", "[]", '{"windows": [{"provider": "claude"}]}', '{"resets": 5}'):
+    for text in ("{not json", "[]", '{"windows": [{"provider": "claude"}]}', '{"resets": 5}',
+                 '{"daily": 5}', '{"daily": [{"provider": "codex"}]}'):
         m.PROMO_FILE.write_text(text, encoding="utf-8")
         for args in (["promo"], ["promo", "reset", "claude", "--by", ahead(9)], ["promo", "remove", "claude", "--all"]):
             expect(1, "cannot read", *args)
@@ -585,6 +639,8 @@ def shown():
 cli("orch promo add, list, remove: UTC in the file, newest first, an overlap refused", add_list_remove)
 cli("orch promo refuses a bad factor, provider, time and a passed deadline", refused)
 cli("orch promo reset: several deadlines, --used, --remove", resets)
+cli("orch promo daily: record, replace, list, --json, refuse Claude and bad times, remove", daily_resets)
+cli("orch promo daily: an old file without the key, other commands keeping it", daily_old_file)
 cli("orch status, the session start, orch budget and the status line show the offers", shown)
 cli("an unreadable file: an error in orch promo, no promotion elsewhere", unreadable)
 PROMOTIONS_TEST

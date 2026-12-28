@@ -15,6 +15,9 @@ CODEX_WINDOWS = ((300, "five_hour"), (10080, "seven_day"))
 CODEX_RESET_DROP = 5            # points the week falls by before its own reset: an early limit reset
 CODEX_RESET_KEEP = 86400        # seconds a reset stays in the entry, is shown and is announced
 CODEX_RESET_TOLD_CAP = 30       # sessions whose told reset is remembered (like `announced`)
+CODEX_DAILY_GRACE_H = 3         # hours after an expected daily reset it is still awaited and ends the week
+CODEX_DAILY_SEEN_H = 6          # hours before an expected daily reset a fall in week_history shows the reset
+CODEX_WEEK_SURPLUS_H = 24       # hours before the week's end week_surplus can make Codex SURPLUS
 
 
 def codex_home(where=None, prof=None):
@@ -400,8 +403,9 @@ def codex_store(home, measured, windows, plan_type, model):
 
 
 def codex_reserve(where=None):
-    """reserve / week_reserve (%) from the codex profile, else 10/10; None when Codex is off for the project."""
-    out = {"reserve": 10, "week_reserve": 10}
+    """reserve / week_reserve / week_surplus (%) from the codex profile, else 10/10/20; None when Codex is off for the
+    project. `off` (or no/false) turns week_surplus off (0)."""
+    out = {"reserve": 10, "week_reserve": 10, "week_surplus": 20}
     try:
         prof = resolve_profile("codex", where or project_dir())
     except ProfileError as ex:
@@ -416,6 +420,124 @@ def codex_reserve(where=None):
         v = str(prof.data.get(k, out[k])).lower()
         out[k] = 0 if v in ("off", "no", "false") else int(v) if v.isdigit() else out[k]
     return out
+
+
+# ───────────── the week's end: a daily reset the operator recorded (orch promo daily codex) ─────────────
+
+def codex_daily_moment(day, hhmm):
+    """The local wall-clock moment at `hhmm` ('HH:MM') on local date `day`. Built naive and localized by astimezone(),
+    so the wall-clock time stays right on days with a clock change."""
+    hh, mm = promo_daily_clock(hhmm).split(":")
+    return dt.datetime.combine(day, dt.time(int(hh), int(mm))).astimezone()
+
+
+def codex_daily_week_end(record, history, measured, t, reset):
+    """(end, kind, missed) of the week for a stored daily reset record, else None. A small pure function of the record,
+    week_history, the latest measurement time, now and the natural reset: the week ends at the natural reset, or at the
+    next expected daily moment when that comes first and lies before the record's `until` (kind 'daily'). Around the
+    last expected moment P after the record was `added`: seen (a fall in week_history at a sample at or after P - 6 h,
+    or the week under CODEX_RESET_DROP at P) means the end is the next daily moment; not seen and P less than 3 hours
+    ago means still expected at P + 3 h; not seen, with a measurement taken 3 hours or more after P, means missed: the
+    end is the natural reset and `missed` is True; not seen and nobody measured since P: the end is the next daily
+    moment."""
+    parsed = promo_daily_of(record)
+    if parsed is None or reset is None:
+        return None
+    _, at, until, added = parsed
+    if until <= t:
+        return None
+
+    def at_day(day):
+        return codex_daily_moment(day, at)
+
+    today = t.astimezone().date()
+    P = None
+    for back in range(0, 10):                  # the last expected moment after `added` and at or before `t`
+        m = at_day(today - dt.timedelta(days=back))
+        if added < m <= t:
+            P = m
+            break
+
+    def next_moment(after):
+        day = after.astimezone().date() + dt.timedelta(days=1)
+        m = at_day(day)
+        for _ in range(3):                     # a clock change never skips a day; stay defensive
+            if m > t and m > added:
+                break
+            day += dt.timedelta(days=1)
+            m = at_day(day)
+        return m
+
+    def daily_or_natural(candidate):
+        return (candidate, "daily", False) if candidate < reset and candidate < until else (reset, "natural", False)
+
+    if P is None:                              # the record is new: no daily reset was due yet
+        day = today
+        moment = at_day(day)
+        while moment <= t or moment <= added:
+            day += dt.timedelta(days=1)
+            moment = at_day(day)
+        return daily_or_natural(moment)
+
+    rows = []
+    for h in history or []:
+        if not (isinstance(h, list) and len(h) == 3):
+            continue
+        ts = parse_iso(str(h[0]))
+        try:
+            u = float(h[1])
+        except (TypeError, ValueError):
+            continue
+        if ts:
+            rows.append((ts, u))
+    rows.sort(key=lambda r: r[0])
+    fell = any(prev - u >= CODEX_RESET_DROP and ts >= P - dt.timedelta(hours=CODEX_DAILY_SEEN_H)
+               for (_, prev), (ts, u) in zip(rows, rows[1:]))
+    at_p = [u for ts, u in rows if ts <= P]
+    under = bool(at_p) and at_p[-1] < CODEX_RESET_DROP
+    if fell or under:
+        return daily_or_natural(next_moment(P))
+    if (t - P).total_seconds() < CODEX_DAILY_GRACE_H * 3600:
+        return daily_or_natural(P + dt.timedelta(hours=CODEX_DAILY_GRACE_H))
+    if measured is not None and (measured - P).total_seconds() >= CODEX_DAILY_GRACE_H * 3600:
+        return reset, "natural", True
+    return daily_or_natural(next_moment(P))
+
+
+def codex_week_state(entry, reset, daily=None, t=None):
+    """(end, kind, missed) of the week from the codex cache entry and the stored daily record; `daily` (or None for no
+    record) and `t` may be given for a pure call."""
+    if reset is None:
+        return None, "natural", False
+    if daily is None:
+        daily = promo_daily("codex")
+    if not daily or not isinstance(entry, dict):
+        return reset, "natural", False
+    t = t or now()
+    state = codex_daily_week_end(daily, entry.get("week_history"), codex_entry_measured(entry), t, reset)
+    return state if state else (reset, "natural", False)
+
+
+def codex_week_end(entry, reset):
+    """(end, kind) of the Codex week, the one rule of every view: the natural reset, or the next expected daily reset
+    when that comes first and lies before the daily record's `until` ('daily')."""
+    end, kind, _ = codex_week_state(entry, reset)
+    return end, kind
+
+
+def codex_week_surplus(cfg, used, end, measured, rate, t=None):
+    """Share (%) of the Codex week that would be left beyond the week reserve at its end at the current pace, when the
+    week ends within 24 hours, the measurement is fresh, there is a pace and week_surplus is on and met; else None."""
+    threshold = cfg.get("week_surplus", 0)
+    t = t or now()
+    if threshold <= 0 or rate is None or measured is None or end is None or is_stale(measured):
+        return None
+    left = (end - t).total_seconds()
+    if not 0 < left <= CODEX_WEEK_SURPLUS_H * 3600:
+        return None
+    projected = max(used, projected_at_reset(used, end, rate, measured, "codex"))
+    spare = 100 - week_reserve(cfg["week_reserve"], end, measured) - projected
+    return spare if spare >= threshold else None
 
 
 def codex_window(entry, name):
@@ -462,7 +584,8 @@ def codex_projections(entry):
             proj = codex_projected(used, reset, m, 300)
         else:
             rate, _ = week_rate(entry.get("week_history"), used, reset, m, provider="codex")
-            proj = projected_at_reset(used, reset, rate, m, "codex") if rate is not None else None
+            end, _ = codex_week_end(entry, reset)
+            proj = projected_at_reset(used, end, rate, m, "codex") if rate is not None and end is not None else None
         if proj is not None:
             out[name] = max(used, proj)
     return out
@@ -531,8 +654,11 @@ def codex_block(where=None):
     model = codex_work_model(entry.get("model"))
     block = status_block("Codex subscription", short="Codex", tag=display_name(model) if model else None)
     projections = codex_projections(entry)
+    week_info = None
+    daily = promo_daily("codex")
+    daily_hm = promo_daily_of(daily)[1] if daily else None
 
-    def row(label, short_label, used, reset, projection, countdown):
+    def row(label, short_label, used, reset, projection, countdown, note=None):
         when = status_when(reset) if reset else None
         if projection is not None and when:
             value = "%d%% now, ≈%d%% by %s" % (pct(used), pct(projection), when)
@@ -542,7 +668,7 @@ def codex_block(where=None):
             short = "%s: %d%%%s" % (short_label, pct(used), ", resets " + when if when else "")
         if countdown and when:
             value += " (%s)" % human_delta(reset)
-        status_row(block, label, value, phone=short)
+        status_row(block, label, value, note=note, keep_note=bool(note), phone=short)
 
     if five:
         used, reset, m = five
@@ -553,16 +679,26 @@ def codex_block(where=None):
         row("5-hour window", "5h window", used, reset, projections.get("five_hour"), True)
     if week:
         used, reset, m = week
-        cap = 100 - week_reserve(cfg["week_reserve"], reset, m)
+        end, kind = codex_week_end(entry, reset)
+        cap = 100 - week_reserve(cfg["week_reserve"], end, m)
         rate, _ = week_rate(entry.get("week_history"), used, reset, m, provider="codex")
-        weekly = max(used, projected_at_reset(used, reset, rate, m, "codex")) if rate is not None else used
+        weekly = max(used, projected_at_reset(used, end, rate, m, "codex")) if rate is not None and end else used
         elapsed = (m - (reset - dt.timedelta(minutes=10080))).total_seconds() if m and reset else 0
         if used >= cap or (elapsed >= 86400 and weekly >= cap):
             tight = True
-        row("week", "Week", used, reset, projections.get("seven_day"), False)
+        note = None
+        if kind == "daily" and end and daily_hm:
+            until = promo_daily_of(daily)[2].astimezone()
+            note = "a reset is expected daily about %s, until %s %d" % (daily_hm, until.strftime("%b"), until.day)
+        row("week", "Week", used, end, projections.get("seven_day"), False, note=note)
+        week_info = {"used": used, "end": end, "measured": m, "rate": rate}
     reset = codex_reset_of(entry)
     if reset:
         codex_reset_row(block, reset)
+    if daily and daily_hm:
+        _, _, missed = codex_week_state(entry, week[1] if week else None)
+        if missed:
+            status_row(block, "reset", "expected daily about %s, not seen this time" % daily_hm)
     if is_stale(measured):     # an old measurement says how old and what refreshes it (nothing is fetched)
         age = ("%s, %s" % (watch_clock(measured), human_delta(measured)) if isinstance(measured, dt.datetime)
                else "at an unknown time")
@@ -577,31 +713,49 @@ def codex_block(where=None):
         if full:
             status_row(block, "why", full[0], phone=full[1])
         status_advice(block, "treat Codex as low; offload to other providers", phone="treat Codex as low")
-    return ("tight" if tight else "normal"), block
+        return "tight", block
+    if week_info:
+        spare = codex_week_surplus(cfg, week_info["used"], week_info["end"], week_info["measured"],
+                                   week_info["rate"])
+        if spare is not None:
+            block["verdict"] = "SURPLUS"
+            when = status_when(week_info["end"]) or "the reset"
+            status_advice(block,
+                          "until %s give Codex the work that waits for it, reviews first: ≈%d%% of the week "
+                          "would expire" % (when, pct(spare)),
+                          phone="give Codex the work that waits for it: ≈%d%% of the week would expire" % pct(spare))
+            return "surplus", block
+    return "normal", block
 
 
-def codex_short_mode(cfg, entry, week_shown=False):
+def codex_short_mode(cfg, entry, week_shown=False, where=None):
     """The compact Codex mode text: 'tight: week' while the week's projection stands beside the window (week_shown),
-    else 'tight: week N% projected'; 'tight: week over reserve', 'tight: 5h', or None. Mirrors codex_budget: a
-    weekly cap is checked first, then the five-hour window."""
+    else 'tight: week N% projected'; 'tight: week over reserve', 'tight: 5h', 'surplus: Codex first' ('surplus' where a
+    key profile's `prefer for` holds), or None. Mirrors codex_budget: a weekly cap is checked first, then the
+    five-hour window, then the week's surplus."""
     five = codex_window(entry, "five_hour")
     week = codex_window(entry, "seven_day")
+    week_info = None
     if week:
         used, reset, m = week
-        cap = 100 - week_reserve(cfg["week_reserve"], reset, m)
+        end, _ = codex_week_end(entry, reset)
+        cap = 100 - week_reserve(cfg["week_reserve"], end, m)
         if used >= cap:
             return "tight: week over reserve"
         rate, _ = week_rate(entry.get("week_history"), used, reset, m, provider="codex")
-        weekly = max(used, projected_at_reset(used, reset, rate, m, "codex")) if rate is not None else used
+        weekly = max(used, projected_at_reset(used, end, rate, m, "codex")) if rate is not None and end else used
         elapsed = (m - (reset - dt.timedelta(minutes=10080))).total_seconds() if m and reset else 0
         if elapsed >= 86400 and rate is not None and weekly >= cap:
             return "tight: week" if week_shown else "tight: week %d%% projected" % pct(weekly)
+        week_info = (used, end, m, rate)
     if five:
         used, reset, m = five
         cap = 100 - cfg["reserve"]
         proj = codex_projected(used, reset, m, 300)
         if used >= cap or (proj is not None and proj >= cap):
             return "tight: 5h"
+    if week_info and codex_week_surplus(cfg, *week_info) is not None:
+        return "surplus" if preferred_api_profiles(where) else "surplus: Codex first"
     return None
 
 
@@ -617,11 +771,12 @@ def codex_status_part(where=None):
     projections = codex_projections(entry)
     m = codex_work_model(entry.get("model"))
     name = (display_name(m) if m else None) or m or "Codex"   # a known id → display name, an unknown id as-is, no model → Codex
+    end = codex_week_end(entry, week[1])[0] if week and week[1] else (week[1] if week else None)
     return provider_line(
         name,
         (five[0], five[1]) if five else None,
-        (week[0], week[1]) if week else None,
-        codex_short_mode(cfg, entry, week_shown="seven_day" in projections),
+        (week[0], end) if week else None,
+        codex_short_mode(cfg, entry, week_shown="seven_day" in projections, where=where),
         measured,
         five_projection=projections.get("five_hour"),
         week_projection=projections.get("seven_day"),
@@ -631,8 +786,8 @@ def codex_status_part(where=None):
 
 @locked("home")
 def codex_event(session, announce=True):
-    """A hook event when this session's Codex budget mode changes (tight / normal) or a limit reset younger than
-    24 hours was not yet told to it; mode and reset together make one event. announce=False only records them."""
+    """A hook event when this session's Codex budget mode changes (surplus / tight / normal) or a limit reset younger
+    than 24 hours was not yet told to it; mode and reset together make one event. announce=False only records them."""
     mode, block = codex_block()
     if mode == "unknown":
         return None

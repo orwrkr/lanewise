@@ -12,6 +12,9 @@ CODEX_TAIL_BYTES = 256 * 1024
 CODEX_MODEL_BYTES = (2 * 1024 * 1024, 16 * 1024 * 1024)   # how far back the model of a long session is looked for
 CODEX_REFRESH_SECONDS = 60
 CODEX_WINDOWS = ((300, "five_hour"), (10080, "seven_day"))
+CODEX_RESET_DROP = 5            # points the week falls by before its own reset: an early limit reset
+CODEX_RESET_KEEP = 86400        # seconds a reset stays in the entry, is shown and is announced
+CODEX_RESET_TOLD_CAP = 30       # sessions whose told reset is remembered (like `announced`)
 
 
 def codex_home(where=None, prof=None):
@@ -223,15 +226,109 @@ def codex_entry_measured(entry):
     return max([t for t in times if t and t <= now() + dt.timedelta(minutes=1)], default=None)
 
 
+def codex_reset_of(entry, t=None):
+    """The early limit reset recorded in a cached account entry while it is younger than 24 hours, else None."""
+    reset = entry.get("reset") if isinstance(entry, dict) else None
+    if not isinstance(reset, dict):
+        return None
+    at = parse_iso(str(reset.get("at") or ""))
+    t = t or now()
+    if at is None or at > t + dt.timedelta(minutes=1) or (t - at).total_seconds() >= CODEX_RESET_KEEP:
+        return None
+    return reset
+
+
+def codex_told_key(session, home):
+    """The `resets_told` key of a session on one Codex account: sessions of different accounts never share a key."""
+    return "%s\n%s" % (canon_path(home), session or "-")
+
+
+def codex_avail_home(key):
+    """The Codex home (`codex_home`) of the account an availability key belongs to, or None when the key is not
+    Codex's: `codex` is the built-in default profile, `codex@<profile>` that profile's, model keys included."""
+    head = norm_key(key).split("/")[0]
+    provider, _, name = head.partition("@")
+    if provider != "codex":
+        return None
+    if not name:
+        prof = Profile("codex", "default", {}, "built-in", False)
+    else:
+        data, err = load_profiles()
+        if err:
+            return None
+        profiles = provider_section(data, "codex")[1]
+        if name == "default" and not isinstance(profiles.get(name), dict):
+            prof = Profile("codex", "default", {}, "built-in", False)
+        else:
+            d = profiles.get(name)
+            if not isinstance(d, dict):
+                return None
+            prof = Profile("codex", name, d, "profiles", True)
+    return codex_home(None, prof)
+
+
+def codex_lift_exhausted(home, measured):
+    """Remove the automatic exhausted availability entries of the Codex account at `home` that were set before
+    `measured`; returns their keys. Never raises: a busy or unreadable file lifts nothing."""
+    try:
+        target = canon_path(home)
+        with state_lock(ORCH_HOME / ".state.lock"):
+            try:
+                data = load_avail(strict=True)
+            except StateError:
+                return []
+            entries = data.get("entries")
+            if not isinstance(entries, dict):
+                return []
+            lifted = []
+            for key in sorted(entries):
+                row = entries.get(key)
+                if not isinstance(row, dict) or row.get("status") != "exhausted" or row.get("source") != "auto":
+                    continue
+                set_at = parse_iso(str(row.get("set_at") or ""))
+                if set_at is None or set_at >= measured:
+                    continue
+                key_home = codex_avail_home(key)
+                if key_home is not None and canon_path(key_home) == target:
+                    lifted.append(key)
+            if lifted:
+                for key in lifted:
+                    del entries[key]
+                write_json(AVAIL_FILE, data)
+            return lifted
+    except Exception:
+        return []
+
+
+def codex_record_lifted(home, reset, lifted):
+    """Keep the keys the reset lifted in its stored record (when it is still the entry's reset). Returns the entry."""
+    try:
+        with state_lock(ORCH_HOME / ".state.lock"):
+            snap, entry = read_codex_cache(home)
+            current = entry.get("reset") if isinstance(entry, dict) else None
+            if not isinstance(current, dict) or current.get("at") != reset.get("at"):
+                return None
+            current["lifted"] = lifted
+            snap[home] = entry
+            write_json(CODEX_USAGE_FILE, snap)
+            return entry
+    except Exception:
+        return None
+
+
 def codex_store(home, measured, windows, plan_type, model):
     """Save a measurement of an account's windows, from its logs or from Codex itself (15-codex-limits-query.py).
-    Whichever was measured later stays: the logs of a resting Codex are older than its answer. Returns the entry."""
+    Whichever was measured later stays: the logs of a resting Codex are older than its answer. A week that fell
+    CODEX_RESET_DROP points or more before its own reset time is kept as `reset` for 24 hours. Returns the entry."""
+    detected = False
     with state_lock(ORCH_HOME / ".state.lock"):
         snap, entry = read_codex_cache(home)
         old_model = codex_work_model(entry.get("model"))      # an entry saved with the auto-review model: none
         old_week_history, old_week = entry.get("week_history"), entry.get("seven_day")
+        old_reset = entry.get("reset")
         newest = codex_entry_measured(entry)
-        if newest and newest > measured:
+        latched = bool(newest and newest > measured)
+        if latched:
             entry = {k: entry[k] for k in ("five_hour", "seven_day", "plan_type") if k in entry}
             measured = newest
         else:
@@ -239,30 +336,66 @@ def codex_store(home, measured, windows, plan_type, model):
         before = parse_iso(str(old_week.get("measured") or "")) if isinstance(old_week, dict) else None
         if before and before < measured:      # a week that fell marks a free limit reset used (04-limit-promotions.py)
             promo_mark_used("codex", old_week, entry.get("seven_day"), measured)
+        t = now()
+        reset = old_reset
+        new_week = entry.get("seven_day")
+        if not latched and isinstance(old_week, dict) and isinstance(new_week, dict) and before and before < measured \
+                and (newest is None or measured > newest):
+            old_reset_at = parse_iso(str(old_week.get("resets_at") or ""))
+            try:
+                drop = float(old_week["used"]) - float(new_week["used"])
+            except (KeyError, TypeError, ValueError):
+                drop = -1
+            if old_reset_at and old_reset_at > measured and drop >= CODEX_RESET_DROP:
+                reset = {"at": iso(measured), "after": iso(before),
+                         "from": old_week["used"], "to": new_week["used"]}
+                detected = True
+        current = codex_reset_of({"reset": reset}, t)
+        if current is not None:
+            entry["reset"] = current          # carried over while younger than 24 hours (a week-less reading too)
+        else:
+            detected = False
         if model:
             entry["model"] = model
         elif old_model:
             entry["model"] = old_model       # no turn_context within reach: keep the last seen model
         entry["week_history"] = week_history_update(old_week_history, entry.get("seven_day"), measured)
-        entry["updated"] = iso(now())
+        entry["updated"] = iso(t)
         snap[home] = entry
-        t = now()      # drop accounts untouched for over a day (but keep the 💡 announcement state)
+        # drop accounts untouched for over a day (but keep the 💡 announcement state)
         announced = snap.get("announced")
+        resets_told = snap.get("resets_told")
         started = snap.get("scanning") if isinstance(snap.get("scanning"), dict) else {}
         started = {k: v for k, v in started.items() if k != home and isinstance(v, str) and parse_iso(v)
                    and (t - parse_iso(v)).total_seconds() < 86400}
         asked = snap.get("asked") if isinstance(snap.get("asked"), dict) else {}      # when Codex was last asked
         asked = {k: v for k, v in asked.items() if isinstance(v, str) and parse_iso(v)
                  and (t - parse_iso(v)).total_seconds() < 86400}
-        snap = {k: v for k, v in snap.items() if k not in ("scanning", "asked") and isinstance(v, dict) and (k == home or (
-            parse_iso(v.get("updated") or "") and (t - parse_iso(v["updated"])).total_seconds() < 86400))}
+        snap = {k: v for k, v in snap.items() if k not in ("scanning", "asked", "resets_told")
+                and isinstance(v, dict) and (k == home or (
+                    parse_iso(v.get("updated") or "") and (t - parse_iso(v["updated"])).total_seconds() < 86400))}
         if isinstance(announced, dict):
             snap["announced"] = announced
+        if isinstance(resets_told, dict):
+            snap["resets_told"] = resets_told
         if started:
             snap["scanning"] = started
         if asked:
             snap["asked"] = asked
         write_json(CODEX_USAGE_FILE, snap)
+    if detected:
+        try:
+            five, week = entry.get("five_hour"), entry.get("seven_day")
+            below = all(isinstance(w, dict) and isinstance(w.get("used"), (int, float))
+                        and not isinstance(w.get("used"), bool) and float(w["used"]) < 90 for w in (five, week))
+            if below:
+                lifted = codex_lift_exhausted(home, measured)
+                if lifted:
+                    updated = codex_record_lifted(home, entry["reset"], lifted)
+                    if updated is not None:
+                        entry = updated
+        except Exception:
+            pass                             # lifting never costs the measurement that was just saved
     return entry
 
 
@@ -354,6 +487,31 @@ def codex_budget(where=None):
     return mode, status_text([block], width=None) if block else None
 
 
+def codex_reset_row(block, reset):
+    """The reset rows of the Codex block: what the week went back from and to and when it was seen, then the keys
+    whose automatic "exhausted" block it lifted. Never in the compact status line."""
+    at = parse_iso(str(reset.get("at") or ""))
+    if at is None:
+        return
+    try:
+        was, now_used = float(reset.get("from")), float(reset.get("to"))
+    except (TypeError, ValueError):
+        return
+    local_at = at.astimezone()
+    value = "the week went back from %d%% to %d%%, seen %s" % (pct(was), pct(now_used), watch_clock(at))
+    after = parse_iso(str(reset.get("after") or ""))
+    if after is not None:
+        local_after = after.astimezone()
+        start, end = ((local_after.strftime("%H:%M"), local_at.strftime("%H:%M"))
+                      if local_after.date() == local_at.date() else (watch_clock(local_after), watch_clock(local_at)))
+        value += " (between %s and %s)" % (start, end)
+    status_row(block, "reset", value,
+               phone="limits reset: week %d%% → %d%%, seen %s" % (pct(was), pct(now_used), local_at.strftime("%H:%M")))
+    lifted = reset.get("lifted")
+    if isinstance(lifted, list) and lifted:
+        status_row(block, "lifted", 'the recorded "exhausted" of codex: %s' % ", ".join(str(k) for k in lifted))
+
+
 def codex_block(where=None):
     """(mode, status block) of the Codex subscription: TIGHT when a window's used share or its projection reaches its
     reserve (a weekly projection counts only after 24 h). No current data → no block and no mode."""
@@ -402,6 +560,9 @@ def codex_block(where=None):
         if used >= cap or (elapsed >= 86400 and weekly >= cap):
             tight = True
         row("week", "Week", used, reset, projections.get("seven_day"), False)
+    reset = codex_reset_of(entry)
+    if reset:
+        codex_reset_row(block, reset)
     if is_stale(measured):     # an old measurement says how old and what refreshes it (nothing is fetched)
         age = ("%s, %s" % (watch_clock(measured), human_delta(measured)) if isinstance(measured, dt.datetime)
                else "at an unknown time")
@@ -470,7 +631,8 @@ def codex_status_part(where=None):
 
 @locked("home")
 def codex_event(session, announce=True):
-    """A hook event when this session's Codex budget mode changes (tight / normal), once per change."""
+    """A hook event when this session's Codex budget mode changes (tight / normal) or a limit reset younger than
+    24 hours was not yet told to it; mode and reset together make one event. announce=False only records them."""
     mode, block = codex_block()
     if mode == "unknown":
         return None
@@ -479,11 +641,30 @@ def codex_event(session, announce=True):
         snap = {}
     seen = snap.get("announced") if isinstance(snap.get("announced"), dict) else {}
     key = session or "-"
-    if seen.get(key) == mode:
+    home = codex_home()
+    entry = snap.get(home) if isinstance(snap.get(home), dict) else {}
+    reset = codex_reset_of(entry)
+    reset_at = reset.get("at") if reset else None
+    told = snap.get("resets_told") if isinstance(snap.get("resets_told"), dict) else {}
+    told_key = codex_told_key(session, home)
+    mode_changed = seen.get(key) != mode
+    reset_new = bool(reset_at and told.get(told_key) != reset_at)
+    if not mode_changed and not reset_new:
         return None
-    seen.pop(key, None)
-    seen[key] = mode
-    snap["announced"] = dict(list(seen.items())[-30:])
+    t = now()
+    told = {k: v for k, v in told.items() if isinstance(k, str) and isinstance(v, str) and parse_iso(v)
+            and -60 <= (t - parse_iso(v)).total_seconds() < CODEX_RESET_KEEP}
+    if mode_changed:
+        seen.pop(key, None)
+        seen[key] = mode
+        snap["announced"] = dict(list(seen.items())[-30:])
+    if reset_at:
+        told.pop(told_key, None)
+        told[told_key] = reset_at
+    if told:
+        snap["resets_told"] = dict(list(told.items())[-CODEX_RESET_TOLD_CAP:])
+    else:
+        snap.pop("resets_told", None)
     write_json(CODEX_USAGE_FILE, snap)
     return EventText([block], "💡 ") if announce else None
 

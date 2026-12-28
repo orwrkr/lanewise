@@ -246,7 +246,11 @@ A **limit reset** lowers a figure before its scheduled reset, in these ways: a f
 window, a lower week with the same reset time); a Fable limit reset ("Reset for free"), which refills the 5-hour
 window and gives back to the week only what Fable models used, so the weekly figure drops part of the way (62% →
 12%) and rises again in the same week; a promotional reset by Anthropic or OpenAI, which drops a figure to about
-zero or starts a new window early. Lanewise counts consumption, never the drop: the recent weekly pace and the
+zero or starts a new window early. A Codex early reset (the week falls 5 points or more while its stored reset time
+is still ahead) adds a row `reset   the week went back from 45% to 0%, seen …`, and one `💡` event tells each
+session once, also when the mode did not change; a `lifted` row names the automatic `exhausted` blocks of that
+account that were set before the reading and removed because both windows are now below 90% (manual blocks and
+another account's stay). Lanewise counts consumption, never the drop: the recent weekly pace and the
 week's average add up the rises within the window (the average from the window start; a drop adds nothing, hours
 at 100% end at it); daily limit points count the same rises, and `orch usage --daily` lists what each reset gave
 back (`2026-12-17: a limit reset gave back 50 points of the weekly limit`). A reset time that moves by seconds
@@ -271,8 +275,8 @@ of different ages are shown together, the age is the older one's:
   new one may have opened unseen: `5-hour window   the last one reset at 09:10`;
 - the Codex subscription block gives the date and age: `measured   Nov 12 23:57, 1d 14h ago · stale: the next Codex
   run refreshes it`. Over 20 minutes old, it is asked of Codex itself (no model runs): in the background at the session
-  start and on a prompt, at once by `orch status` and `orch quota refresh`. So this row means Codex gave no answer, or
-  `ORCH_CODEX_LIMITS=off`;
+  start, on a prompt and after a tool call during work, at once by `orch status`, `orch quota refresh` and
+  `orch quota wait`. So this row means Codex gave no answer, or `ORCH_CODEX_LIMITS=off`;
 - the pause question and `orch watch` say it after the used share: `44% used (measured 14h ago)`.
 
 Account balances show their age as well: `account $0.47 (5m ago)` in the API keys block (on the phone only once it is

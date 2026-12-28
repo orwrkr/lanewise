@@ -60,7 +60,8 @@ and `orch migrate` moves it to the new name.
   In the same environment it runs `codex app-server` to ask Codex for the limits of your ChatGPT subscription
   (`account/rateLimits/read`), which Codex fetches from OpenAI with your login; no model runs, and nothing about a
   project is sent. That happens when the last known figure is over 20 minutes old, at most once in 20 minutes, at a
-  session's start, on a prompt and on `orch status`, and when you run `orch quota refresh`; on its own not for an
+  session's start, on a prompt and after a tool call during work, on `orch status`, and when you run `orch quota refresh`
+  or `orch quota wait codex` (which asks at intervals while it waits); on its own not for an
   account whose Codex has never been used; never for a profile that is off, bills to a key or has a `--codex-profile`,
   or in a private session. The figures stay
   in `~/.lanewise/codex_usage.json`; `ORCH_CODEX_LIMITS=off` turns it off.

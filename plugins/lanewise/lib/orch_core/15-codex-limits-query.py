@@ -186,9 +186,111 @@ def cmd_quota_refresh(a):
 
 
 def codex_start_limits_refresh():
-    """SessionStart / UserPromptSubmit: when the Codex figure is old, start `orch quota refresh --quiet` detached and go on."""
+    """SessionStart / UserPromptSubmit / PostToolUse: when the Codex figure is old, start `orch quota refresh --quiet`
+    detached and go on. Nothing fresh means no subprocess and no write."""
     try:
         if codex_ask_due():
             start_detached(["quota", "refresh", "--quiet"])
     except Exception:
         pass
+
+
+CODEX_WAIT_EVERY_MIN = 20        # minutes between the questions of `orch quota wait codex`
+CODEX_WAIT_MIN_EVERY_MIN = 5
+CODEX_WAIT_FAILS = 6             # failed readings in a row before the wait gives up
+
+
+def codex_wait_interval(every_min):
+    """Seconds between readings of `orch quota wait`: --every minutes, or ORCH_CODEX_WAIT_STEP seconds for the tests."""
+    step = os.environ.get("ORCH_CODEX_WAIT_STEP")
+    if step not in (None, ""):
+        try:
+            seconds = float(step)
+        except ValueError:
+            seconds = None
+        if seconds is not None and seconds >= 0 and seconds == seconds and seconds < float("inf"):
+            return seconds
+    return every_min * 60.0
+
+
+def codex_wait_reading(home, prof, interval):
+    """One reading for `orch quota wait`: a stored figure younger than half the interval is used instead of asking
+    Codex again; else the same question `orch quota refresh` asks (codex_ask_and_store). Returns (entry, failed)."""
+    _, entry = read_codex_cache(home)
+    measured = codex_entry_measured(entry)
+    if measured is not None and 0 <= (now() - measured).total_seconds() < interval / 2.0:
+        return entry, False
+    if codex_ask_and_store(home, prof):
+        return read_codex_cache(home)[1], False
+    return entry, True
+
+
+def cmd_quota_wait(a):
+    """orch quota wait codex [--every MIN] [--timeout TIME]: wait for an early reset of Codex's limits. Prints one
+    line and exits 0 when the week fell CODEX_RESET_DROP points or more, 124 at the timeout, 1 after 6 failures."""
+    provider = str(getattr(a, "provider", None) or "codex").lower()
+    if provider != "codex":
+        print("orch: quota wait waits for a Codex limit reset: use `orch quota wait codex`", file=sys.stderr)
+        return 1
+    if codex_limits_off():
+        print("Codex is not asked for its limits here (ORCH_CODEX_LIMITS=off, an executor or a private session).")
+        return 1
+    if codex_reserve() is None:
+        print("Codex is off for this project or bills to an API key: it has no subscription limits to read.")
+        return 1
+    try:
+        prof = resolve_profile("codex", project_dir())
+    except ProfileError as ex:
+        raise SystemExit("orch: %s" % ex)
+    if prof.data.get("codex_profile"):
+        print("Codex cannot be asked for the limits of a profile with --codex-profile: its next run shows them.")
+        return 1
+    every = CODEX_WAIT_EVERY_MIN if a.every is None else int(a.every)
+    if every < CODEX_WAIT_MIN_EVERY_MIN:
+        raise SystemExit("orch: --every must be at least %d minutes" % CODEX_WAIT_MIN_EVERY_MIN)
+    interval = codex_wait_interval(every)
+    deadline = parse_until(a.timeout if a.timeout is not None else "+24h")
+    home = codex_home(None, prof)
+    highest = None
+    _, entry = read_codex_cache(home)
+    week = codex_window(entry, "seven_day")
+    if week and week[0] is not None:
+        highest = float(week[0])          # the week at the start
+    failures = 0
+    while True:
+        if deadline is not None and now() >= deadline:
+            print("TIMEOUT: Codex limits were not reset within the wait.")
+            return EXIT_TIMEOUT
+        entry, failed = codex_wait_reading(home, prof, interval)
+        if failed:
+            failures += 1
+            if failures >= CODEX_WAIT_FAILS:
+                print("orch: Codex did not give its limits %d times in a row; stopped waiting" % failures,
+                      file=sys.stderr)
+                return 1
+        else:
+            failures = 0
+        week = codex_window(entry, "seven_day")
+        if week and week[0] is not None:
+            used = float(week[0])
+            if highest is None:
+                highest = used
+            elif used > highest:
+                highest = used
+            if highest - used >= CODEX_RESET_DROP:
+                five = codex_window(entry, "five_hour")
+                seen = week[2] or now()
+                five_part = (", 5-hour window %d%%" % pct(five[0])
+                             if five and five[0] is not None else "")
+                print("Codex limits were reset: week %d%% → %d%%%s (seen %s)" % (
+                    pct(highest), pct(used), five_part, seen.astimezone().strftime("%H:%M")))
+                return 0
+        t = now()
+        if deadline is not None and t >= deadline:
+            print("TIMEOUT: Codex limits were not reset within the wait.")
+            return EXIT_TIMEOUT
+        wait = interval
+        if deadline is not None:
+            wait = min(wait, max(0.0, (deadline - t).total_seconds()))
+        if wait > 0:
+            time.sleep(wait)             # no lock held while it sleeps

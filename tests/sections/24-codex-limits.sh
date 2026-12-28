@@ -443,3 +443,365 @@ out=$(cx_status); grep -q "Codex" <<<"$out" && bad "codex: line shown while the 
 out=$($ORCH status); grep -q "Codex subscription" <<<"$out" && bad "codex: status line while the profile is off" || ok "codex: profile off → no Codex status line"
 rm -f "$ORCH_HOME/profiles.json"
 
+# ── an early reset: the week falls before its own reset time, detected from the fall, shown once, lifts automatic blocks
+res_out=$($PY -B - "$(native "$PLUGIN/bin/orch")" "$(native "$T/cxres")" <<'CODEX_RESET_TEST'
+import datetime as dt, importlib.machinery, importlib.util, json, os, sys, traceback
+from pathlib import Path
+
+orch, base = sys.argv[1], Path(sys.argv[2])
+home, proj, cxA, cxB = base / "home", base / "proj", base / "codexA", base / "codexB"
+for d in (home, proj, cxA, cxB):
+    d.mkdir(parents=True, exist_ok=True)
+os.environ.update(ORCH_HOME=str(home), ORCH_PROJECT_DIR=str(proj), CODEX_HOME=str(cxA), ORCH_CODEX_LIMITS="off",
+                  ORCH_BALANCE="off", ORCH_TELEGRAM="off")
+for var in ("ORCH_PROFILES", "ORCH_WORKER", "ORCH_LEAD", "ORCH_LEAD_PRIVATE"):
+    os.environ.pop(var, None)
+loader = importlib.machinery.SourceFileLoader("cx_reset", orch)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("cx_reset", loader))
+loader.exec_module(m)
+LOCAL = dt.datetime.now().astimezone().tzinfo
+BASE_T = dt.datetime(2026, 12, 28, 12, 0, tzinfo=LOCAL)
+clock = [BASE_T]
+m.now = lambda: clock[0]
+
+def check(name, fn):
+    try:
+        fn()
+        print("OK " + name)
+    except Exception:
+        print("NO " + name + " :: " + traceback.format_exc().replace("\n", " | "))
+
+def fresh_home(name):
+    d = base / name
+    d.mkdir(parents=True, exist_ok=True)
+    return str(d)
+
+def store(home_path, at, five, week, five_reset, week_reset):
+    return m.codex_store(home_path, at, {
+        300: {"used": float(five), "resets_at": m.iso(five_reset)},
+        10080: {"used": float(week), "resets_at": m.iso(week_reset)}}, "plus", None)
+
+def two_stores(home_path, old_week, new_week, old_five=10.0, new_five=10.0, old_reset_in=None, new_reset_in=None):
+    t0 = BASE_T
+    clock[0] = t0
+    old_reset = t0 + (old_reset_in if old_reset_in is not None else dt.timedelta(days=7))
+    store(home_path, t0, old_five, old_week, t0 + dt.timedelta(hours=2), old_reset)
+    t1 = t0 + dt.timedelta(minutes=10)
+    clock[0] = t1
+    new_reset = t1 + (new_reset_in if new_reset_in is not None else dt.timedelta(days=7))
+    entry = store(home_path, t1, new_five, new_week, t1 + dt.timedelta(hours=2), new_reset)
+    return t0, t1, entry
+
+
+def drop_four():
+    h = fresh_home("cx_drop4")
+    _, _, e = two_stores(h, 45, 41)
+    assert "reset" not in e, e
+
+
+def drop_five():
+    h = fresh_home("cx_drop5")
+    t0, t1, e = two_stores(h, 45, 40)
+    r = e.get("reset")
+    assert isinstance(r, dict), e
+    assert r.get("at") == m.iso(t1) and r.get("after") == m.iso(t0), r
+    assert float(r.get("from")) == 45.0 and float(r.get("to")) == 40.0, r
+
+
+def natural_reset():
+    h = fresh_home("cx_natural")
+    _, _, e = two_stores(h, 90, 0, old_reset_in=dt.timedelta(minutes=5))
+    assert "reset" not in e, e
+
+
+def out_of_order():
+    h = fresh_home("cx_ooo")
+    t0, t1, e = two_stores(h, 45, 40)
+    r = e.get("reset")
+    assert r, e
+    older = t0 - dt.timedelta(minutes=5)
+    clock[0] = t1
+    e2 = store(h, older, 50, 95, older + dt.timedelta(hours=2), t1 + dt.timedelta(days=7))
+    assert float(e2["seven_day"]["used"]) == 40.0, e2
+    assert e2.get("reset", {}).get("at") == r["at"], e2
+    h2 = fresh_home("cx_ooo2")
+    clock[0] = t0
+    store(h2, t0, 10, 45, t0 + dt.timedelta(hours=2), t0 + dt.timedelta(days=7))
+    e3 = store(h2, t0 - dt.timedelta(minutes=5), 50, 95, t0 + dt.timedelta(hours=1), t0 + dt.timedelta(days=7))
+    assert "reset" not in e3, e3
+
+
+def no_week_keeps_reset():
+    h = fresh_home("cx_noweek")
+    _, t1, e = two_stores(h, 45, 40)
+    r = e.get("reset")
+    assert r, e
+    clock[0] = t1 + dt.timedelta(minutes=5)
+    e2 = m.codex_store(h, clock[0], {300: {"used": 20.0, "resets_at": m.iso(clock[0] + dt.timedelta(hours=2))}},
+                       "plus", None)
+    assert "seven_day" not in e2, e2
+    assert e2.get("reset", {}).get("at") == r["at"], e2
+
+
+def carry_and_expire():
+    h = fresh_home("cx_carry")
+    _, t1, e = two_stores(h, 45, 40)
+    r = e.get("reset")
+    assert r, e
+    clock[0] = t1 + dt.timedelta(minutes=20)
+    e2 = store(h, clock[0], 12, 42, clock[0] + dt.timedelta(hours=2), clock[0] + dt.timedelta(days=7))
+    assert e2.get("reset", {}).get("at") == r["at"], e2
+    clock[0] = t1 + dt.timedelta(hours=24, minutes=1)
+    e3 = store(h, clock[0], 12, 43, clock[0] + dt.timedelta(hours=2), clock[0] + dt.timedelta(days=7))
+    assert "reset" not in e3, e3
+    assert m.codex_reset_of(e, t=clock[0]) is None
+
+
+def sessions_told_once():
+    h = fresh_home("cx_ev_sessions")
+    os.environ["CODEX_HOME"] = h
+    t0 = BASE_T
+    t1 = t0 + dt.timedelta(minutes=10)
+    clock[0] = t0
+    store(h, t0, 10, 45, t0 + dt.timedelta(hours=2), t0 + dt.timedelta(days=7))
+    assert m.codex_event("s1", announce=False) is None
+    assert m.codex_event("s2", announce=False) is None
+    clock[0] = t1
+    store(h, t1, 10, 0, t1 + dt.timedelta(hours=2), t1 + dt.timedelta(days=7))
+    clock[0] = t1
+    e1 = m.codex_event("s1")
+    assert e1 is not None and "the week went back from 45% to 0%" in e1, repr(e1)
+    assert m.codex_event("s1") is None
+    e2 = m.codex_event("s2")
+    assert e2 is not None and "the week went back from 45% to 0%" in e2, repr(e2)
+    assert m.codex_event("s2") is None
+    assert m.codex_event("s3", announce=False) is None          # starts later: no event, told already
+    assert m.codex_event("s3") is None
+    mode, block = m.codex_block()
+    assert "the week went back from 45% to 0%" in m.status_text([block], width=None), mode
+    snap = json.loads(m.CODEX_USAGE_FILE.read_text(encoding="utf-8"))
+    assert isinstance(snap.get("resets_told"), dict) and len(snap["resets_told"]) == 3, snap.get("resets_told")
+    assert "cx_ev_sessions" in json.dumps(snap["resets_told"]), snap["resets_told"]
+
+
+def mode_and_reset_one_event():
+    h = fresh_home("cx_ev_mode")
+    os.environ["CODEX_HOME"] = h
+    t0 = BASE_T
+    t1 = t0 + dt.timedelta(minutes=10)
+    clock[0] = t0
+    store(h, t0, 10, 95, t0 + dt.timedelta(hours=2), t0 + dt.timedelta(days=7))     # TIGHT
+    assert m.codex_event("s4", announce=False) is None
+    clock[0] = t1
+    store(h, t1, 0, 0, t1 + dt.timedelta(hours=2), t1 + dt.timedelta(days=7))       # reset to OK
+    clock[0] = t1
+    e = m.codex_event("s4")
+    assert isinstance(e, m.EventText) and len(e.blocks) == 1, repr(e)
+    assert "the week went back from 95% to 0%" in e and "Codex subscription — OK" in e, str(e)
+    assert str(e).count("Codex subscription") == 1, str(e)
+    assert m.codex_event("s4") is None
+
+
+def accounts_isolated():
+    hA, hB = fresh_home("cx_acc_a"), fresh_home("cx_acc_b")
+    t0 = BASE_T
+    t1 = t0 + dt.timedelta(minutes=10)
+    for h in (hA, hB):
+        os.environ["CODEX_HOME"] = h
+        clock[0] = t0
+        store(h, t0, 10, 45, t0 + dt.timedelta(hours=2), t0 + dt.timedelta(days=7))
+    clock[0] = t1
+    for h in (hA, hB):
+        os.environ["CODEX_HOME"] = h
+        store(h, t1, 10, 0, t1 + dt.timedelta(hours=2), t1 + dt.timedelta(days=7))
+    clock[0] = t1
+    os.environ["CODEX_HOME"] = hA
+    assert m.codex_event("same") is not None
+    assert m.codex_event("same") is None
+    os.environ["CODEX_HOME"] = hB
+    assert m.codex_event("same") is not None, "another account's reset was taken as told"
+    assert m.codex_event("same") is None
+    os.environ["CODEX_HOME"] = hA
+    assert m.codex_event("same") is None
+    snap = json.loads(m.CODEX_USAGE_FILE.read_text(encoding="utf-8"))
+    told = snap.get("resets_told") if isinstance(snap.get("resets_told"), dict) else {}
+    same_keys = [k for k in told if k.endswith("\nsame")]
+    assert len(same_keys) == 2 and len(set(same_keys)) == 2, told
+
+
+def block_rows():
+    h = fresh_home("cx_rows")
+    os.environ["CODEX_HOME"] = h
+    t0, t1, _ = two_stores(h, 45, 0)
+    clock[0] = t1
+    mode, block = m.codex_block()
+    assert mode == "normal", mode
+    text = m.status_text([block], width=None)
+    local0, local1 = t0.astimezone(), t1.astimezone()
+    span = ((local0.strftime("%H:%M"), local1.strftime("%H:%M")) if local0.date() == local1.date()
+            else (m.watch_clock(local0), m.watch_clock(local1)))
+    want = "the week went back from 45%% to 0%%, seen %s (between %s and %s)" % (
+        m.watch_clock(t1), span[0], span[1])
+    assert want in text, (want, text)
+    phone = "limits reset: week 45%% → 0%%, seen %s" % local1.strftime("%H:%M")
+    assert phone in m.status_html([block]), (phone, m.status_html([block]))
+    part = m.codex_status_part()
+    assert part and "reset" not in part and "went back" not in part, part
+
+
+def availability_lifting():
+    m.write_json(m.PROFILES_FILE, {"providers": {"codex": {"profiles": {"work": {"home": str(cxB)}}}},
+                                   "projects": {}, "project_rules": {}})
+    os.environ["CODEX_HOME"] = str(cxA)
+    t0 = BASE_T
+    t1 = t0 + dt.timedelta(minutes=10)
+    before = t1 - dt.timedelta(minutes=5)
+    row = lambda status, source, at: {"status": status, "until": None, "note": None,
+                                      "set_at": m.iso(at), "source": source}
+    m.write_json(m.AVAIL_FILE, {"entries": {
+        "codex": row("exhausted", "auto", before),
+        "codex/astra": row("exhausted", "auto", before),
+        "codex/sol": row("exhausted", "manual", before),
+        "codex/busy": row("busy", "auto", before),
+        "codex/disabled": row("disabled", "auto", before),
+        "codex/low": row("low", "auto", before),
+        "codex/late": row("exhausted", "auto", t1),
+        "codex@work": row("exhausted", "auto", before),
+        "codex@work/sol": row("exhausted", "auto", before),
+        "deepseek": row("exhausted", "auto", before),
+    }})
+    clock[0] = t0
+    store(str(cxA), t0, 50, 95, t0 + dt.timedelta(hours=2), t0 + dt.timedelta(days=7))
+    clock[0] = t1
+    e = m.codex_store(str(cxA), t1, {
+        300: {"used": 10.0, "resets_at": m.iso(t1 + dt.timedelta(hours=2))},
+        10080: {"used": 20.0, "resets_at": m.iso(t1 + dt.timedelta(days=7))}}, "plus", None)
+    left = json.loads(m.AVAIL_FILE.read_text(encoding="utf-8"))["entries"]
+    assert "codex" not in left and "codex/astra" not in left, sorted(left)
+    for keep in ("codex/sol", "codex/busy", "codex/disabled", "codex/low", "codex/late", "codex@work",
+                 "codex@work/sol", "deepseek"):
+        assert keep in left, (keep, sorted(left))
+    assert sorted(e["reset"].get("lifted") or []) == ["codex", "codex/astra"], e.get("reset")
+    clock[0] = t1
+    _, block = m.codex_block()
+    text = m.status_text([block], width=None)
+    assert 'the recorded "exhausted" of codex' in text and "codex, codex/astra" in text, text
+    ev = m.codex_event("lift-session")
+    assert ev is not None and "lifted" in ev and "codex, codex/astra" in ev, repr(ev)
+
+
+def no_lift_when_window_high():
+    h = fresh_home("cx_high")
+    os.environ["CODEX_HOME"] = h
+    t0 = BASE_T
+    t1 = t0 + dt.timedelta(minutes=10)
+    before = t1 - dt.timedelta(minutes=5)
+    m.write_json(m.AVAIL_FILE, {"entries": {"codex": {
+        "status": "exhausted", "until": None, "note": None, "set_at": m.iso(before), "source": "auto"}}})
+    clock[0] = t0
+    store(h, t0, 50, 100, t0 + dt.timedelta(hours=2), t0 + dt.timedelta(days=7))
+    clock[0] = t1
+    e = store(h, t1, 50, 95, t1 + dt.timedelta(hours=2), t1 + dt.timedelta(days=7))
+    assert e.get("reset") and not e["reset"].get("lifted"), e
+    left = json.loads(m.AVAIL_FILE.read_text(encoding="utf-8"))["entries"]
+    assert "codex" in left, left
+
+
+def lift_failure_keeps_measurement():
+    h = fresh_home("cx_bad")
+    os.environ["CODEX_HOME"] = h
+    m.AVAIL_FILE.write_text("not json", encoding="utf-8")
+    t0 = BASE_T
+    t1 = t0 + dt.timedelta(minutes=10)
+    clock[0] = t0
+    store(h, t0, 50, 95, t0 + dt.timedelta(hours=2), t0 + dt.timedelta(days=7))
+    clock[0] = t1
+    e = store(h, t1, 10, 20, t1 + dt.timedelta(hours=2), t1 + dt.timedelta(days=7))
+    assert "reset" in e and float(e["seven_day"]["used"]) == 20.0, e
+    snap = json.loads(m.CODEX_USAGE_FILE.read_text(encoding="utf-8"))
+    assert snap[h]["reset"]["at"] == m.iso(t1), snap[h]
+
+
+check("codex reset: a drop of 4 points before the reset time gives none", drop_four)
+check("codex reset: a drop of 5 points records from, to, at and after", drop_five)
+check("codex reset: the natural weekly reset gives none", natural_reset)
+check("codex reset: an out-of-order older reading never creates one and keeps the record", out_of_order)
+check("codex reset: a reading without the week keeps the record", no_week_keeps_reset)
+check("codex reset: carried over by later stores, dropped after 24 hours", carry_and_expire)
+check("codex reset: two sessions told once each, a later session sees the row without an event", sessions_told_once)
+check("codex reset: a mode change and a reset together make one event", mode_and_reset_one_event)
+check("codex reset: accounts (homes) do not tell each other's reset", accounts_isolated)
+check("codex reset: the reset row and phone line, not in the compact status line", block_rows)
+check("codex reset: automatic exhausted blocks of this account are lifted, manual and other accounts stay",
+      availability_lifting)
+check("codex reset: nothing is lifted while a window stands at 90% or more", no_lift_when_window_high)
+check("codex reset: a failed lift keeps the measurement", lift_failure_keeps_measurement)
+CODEX_RESET_TEST
+); res_rc=$?
+while IFS= read -r res_line; do
+  res_line=${res_line%$'\r'}
+  case "$res_line" in
+    "OK "*) ok "${res_line#OK }" ;;
+    "NO "*) bad "${res_line#NO }" ;;
+    "") ;;
+    *) printf '%s\n' "$res_line" ;;
+  esac
+done <<<"$res_out"
+[[ $res_rc -eq 0 ]] && ok "codex reset checks completed" || bad "codex reset checks aborted (rc=$res_rc)"
+
+# ── the post-tool hook asks Codex when the figure is old and nothing when it is fresh
+cxq_home
+printf '{"session_id":"cxq-pt","cwd":"%s"}' "$(native "$REPO")" | FAKE_CODEX_LIMITS=10,4,3,160 cxq hook post-tool >/dev/null
+for _ in $(seq 60); do grep -q '"used": 3.0' "$T/cxqh/codex_usage.json" 2>/dev/null && break; sleep 0.5; done
+grep -q '"used": 3.0' "$T/cxqh/codex_usage.json" && ok "codex reset: a post-tool hook with an old figure asks Codex in the background" || bad "post-tool hook brought no figure"
+[[ "$(cxq_asked)" == 1 ]] && ok "codex reset: the post-tool hook asks once" || bad "post-tool asked Codex $(cxq_asked) times"
+pt_asked=$(cxq_asked)
+printf '{"session_id":"cxq-pt","cwd":"%s"}' "$(native "$REPO")" | FAKE_CODEX_LIMITS=50,4,60,160 cxq hook post-tool >/dev/null
+sleep 1.5
+[[ "$(cxq_asked)" == "$pt_asked" ]] && ok "codex reset: a post-tool hook with a fresh figure asks nothing" || bad "post-tool asked with a fresh figure"
+grep -q '"used": 3.0' "$T/cxqh/codex_usage.json" && ok "codex reset: the fresh figure stays after a post-tool hook" || bad "the fresh figure was replaced"
+
+# ── orch quota wait codex: 0 on a drop, 124 at the timeout, 1 after 6 failed readings, refusals at once
+cxq_home
+FAKE_CODEX_LIMITS=10,4,45,160 cxq quota refresh >/dev/null; expect_rc 0 $? "codex wait: seeded the week at 45%"
+out=$(ORCH_CODEX_WAIT_STEP=1 FAKE_CODEX_LIMITS=10,4,0,160 cxq quota wait codex --every 5 --timeout +1m); rc=$?
+expect_rc 0 $rc "codex wait: an early reset ends it with 0"
+contains "$out" "Codex limits were reset: week 45% → 0%, 5-hour window 10% (seen [0-9][0-9]:[0-9][0-9])" "codex wait: the one reset line"
+[[ "$(printf '%s\n' "$out" | grep -c .)" == 1 ]] && ok "codex wait: exactly one line on success" || bad "codex wait printed $(printf '%s\n' "$out" | grep -c .) lines"
+cxq_home
+FAKE_CODEX_LIMITS=10,4,45,160 cxq quota refresh >/dev/null
+out=$(ORCH_CODEX_WAIT_STEP=1 FAKE_CODEX_LIMITS=10,4,45,160 cxq quota wait codex --every 5 --timeout +0m); rc=$?
+expect_rc 124 $rc "codex wait: the timeout ends it with 124"
+contains "$out" "TIMEOUT" "codex wait: the timeout line"
+[[ "$(printf '%s\n' "$out" | grep -c .)" == 1 ]] && ok "codex wait: exactly one line at the timeout" || bad "codex wait: timeout printed several lines"
+cxq_home
+ORCH_CODEX_WAIT_STEP=0 FAKE_CODEX_LIMITS=fail cxq quota wait codex --every 5 --timeout +1m >"$T/cxw.out" 2>"$T/cxw.err"; rc=$?
+expect_rc 1 $rc "codex wait: 6 failed readings end it with 1"
+grep -q "did not give its limits 6 times in a row" "$T/cxw.err" && ok "codex wait: the failure line is on stderr" || bad "codex wait: stderr was $(cat "$T/cxw.err")"
+[[ ! -s "$T/cxw.out" ]] && ok "codex wait: nothing on stdout on failure" || bad "codex wait: stdout on failure $(cat "$T/cxw.out")"
+[[ "$(grep -c . "$T/cxw.err")" == 1 ]] && ok "codex wait: exactly one failure line" || bad "codex wait: failure printed several lines"
+[[ "$(cxq_asked)" == 6 ]] && ok "codex wait: gives up after exactly 6 failed readings" || bad "codex wait asked $(cxq_asked) times"
+cxq_home
+out=$(CXQ=off cxq quota wait codex --timeout +0m); rc=$?
+expect_rc 1 $rc "codex wait: ORCH_CODEX_LIMITS=off refuses at once with 1"
+contains "$out" "not asked for its limits here" "codex wait: the refusal names ORCH_CODEX_LIMITS=off"
+out=$(ORCH_WORKER=1 FAKE_CODEX_LIMITS=10,4,0,160 cxq quota wait codex --timeout +0m); rc=$?
+expect_rc 1 $rc "codex wait: an executor refuses at once with 1"
+out=$(ORCH_LEAD=1 ORCH_LEAD_PRIVATE=1 FAKE_CODEX_LIMITS=10,4,0,160 cxq quota wait codex --timeout +0m); rc=$?
+expect_rc 1 $rc "codex wait: a private session refuses at once with 1"
+[[ "$(cxq_asked)" == 0 ]] && ok "codex wait: a refused wait asks nothing" || bad "codex wait asked Codex while refusing"
+cxq profile use codex off >/dev/null
+out=$(FAKE_CODEX_LIMITS=10,4,0,160 cxq quota wait codex --timeout +0m); rc=$?
+expect_rc 1 $rc "codex wait: a profile off refuses at once with 1"
+rm -f "$T/cxqh/profiles.json"
+cxq profile set codex apikey --key CODEX_API_KEY >/dev/null; cxq profile use codex apikey >/dev/null
+out=$(FAKE_CODEX_LIMITS=10,4,0,160 cxq quota wait codex --timeout +0m); rc=$?
+expect_rc 1 $rc "codex wait: an API-key profile refuses at once with 1"
+contains "$out" "bills to an API key" "codex wait: the refusal names the API key"
+rm -f "$T/cxqh/profiles.json"
+cxq profile set codex layered --codex-profile other >/dev/null; cxq profile use codex layered >/dev/null
+out=$(FAKE_CODEX_LIMITS=10,4,0,160 cxq quota wait codex --timeout +0m); rc=$?
+expect_rc 1 $rc "codex wait: a profile with --codex-profile refuses at once with 1"
+contains "$out" "codex-profile" "codex wait: the refusal names --codex-profile"
+rm -f "$T/cxqh/profiles.json" "$ORCH_HOME/profiles.json"
+

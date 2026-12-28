@@ -114,6 +114,7 @@ def cmd_hook(a):
             telegram_changes(sid, events, watch, data.get("transcript_path"))     # the same strings, queued
             return 0
         if a.event == "post-tool":
+            codex_start_limits_refresh()     # on a tool call too, when the figure is old; nothing fresh or in a worker
             spending = spend_event()
             try:
                 watch = watch_event(sid, "post-tool")         # a question, or the pause's end; at most once per 2 min

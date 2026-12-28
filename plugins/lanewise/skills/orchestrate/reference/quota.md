@@ -12,7 +12,7 @@ No reset time given — don't make one up: set it without `--until` and say the 
 | "the weekly Argon quota is used up, resets on Wednesday" | `orch quota set antigravity/gemini-4-argon exhausted --until "<Wednesday's date> 09:00"` |
 | "Opus is running low" | `orch quota set claude/opus low --note "conserve"` |
 | "Codex works again" | `orch quota clear codex` |
-| "Codex's limits were reset early" | `orch quota refresh` (asks Codex, runs no model); if it is still restricted, `orch quota clear codex` |
+| "Codex's limits were reset early" | `orch quota refresh` (asks Codex, runs no model); an early reset it sees lifts the automatic "exhausted" blocks of that account when both windows are below 90%; if it is still restricted, `orch quota clear codex` |
 | "topped up DeepSeek" / "DeepSeek is available again" | `orch quota clear deepseek` (also lifts blocks on `deepseek@…` profiles) |
 | "topped up the DeepSeek work key" | `orch quota clear deepseek@work` |
 | "leave DeepSeek alone today" | `orch quota set deepseek disabled --until "tomorrow 09:00"` |
@@ -24,6 +24,11 @@ No reset time given — don't make one up: set it without `--until` and say the 
   family runs as its newest version (`orch registry models`): a block on that version stops it too.
 - Restrictions with `--until` are lifted automatically when the time comes. `orch run` catches the Codex limit and
   the DeepSeek balance itself (exit 75) and records them on the profile's key.
+- Codex's early reset is noticed when the stored week had not reached its reset time and its share fell 5 points or
+  more: the block and a `💡` event show it, and the account's automatic `exhausted` blocks set before the new reading
+  are lifted when both windows are then below 90% (manual blocks and another account's stay).
+  `orch quota wait codex [--every MIN] [--timeout TIME]` waits for one in the background: one line and exit 0 on a
+  reset, 124 at the timeout (default +24h), 1 after 6 failed readings.
 - `busy` is set automatically for a model at provider capacity and lifts by itself.
 - After any change, move unstarted subtasks off unavailable slots to their fallback.
 - Stored in `~/.lanewise/availability.json`, shared by all projects. If unreadable, reads warn and assume no restrictions; quota changes refuse until the file is fixed.

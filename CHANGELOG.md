@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.64.0
+
+- **An early reset of the Codex limits now reaches every session while it works.** OpenAI sometimes resets the Codex
+  week before its reset time (in the holidays perhaps every day), so the week can fall from 45% to 0% and its reset
+  time jump to seven days ahead while a session is busy. `orch` asks Codex for the figures after a tool call too (at
+  most once in 20 minutes, as before), notices the fall when the stored week had not yet reached its own reset time
+  and its share dropped by 5 points or more, and keeps that reset for 24 hours: the Codex block adds a `reset` row
+  and a phone line, and a `💡` event tells each session once, also when the mode did not change (mode and reset
+  together make one event). Sessions of different accounts are not told of each other's reset.
+- **The blocks a reset ended lift by themselves.** When such a reset is seen and both windows of the new reading
+  stand below 90%, the automatic `exhausted` entries of that Codex account in `availability.json` that were set
+  before the reading are removed; blocks set by the operator, `busy`, `disabled`, `low` and
+  another account's entries stay. The `lifted` row of the reset event names the keys removed.
+- **A background task can wait for the reset.** `orch quota wait codex [--every MIN] [--timeout TIME]` remembers the
+  week's share at the start and prints one line and exits 0 when it falls 5 points or more; at the timeout (default
+  `+24h`) it exits 124, and after 6 failed readings 1. It asks Codex at the interval (20 minutes by default) and
+  refuses at once where `orch quota refresh` does.
+
 ## 0.63.1
 
 - **The private-path guard no longer takes a search pattern or a `sed` script for a folder.** `sed 's/name:/title:/' x.md`

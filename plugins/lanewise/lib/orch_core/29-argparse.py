@@ -78,8 +78,17 @@ def build_parser():
     x.add_argument("key")
     x = qs.add_parser("refresh", help="ask Codex for its subscription limits now (runs no model)")
     x.add_argument("--quiet", action="store_true", help="only when the known figure is old; no output, always exit 0")
-    q.set_defaults(fn=cmd_quota)
     x.set_defaults(fn=cmd_quota_refresh)       # not cmd_quota: that holds the home lock, and Codex takes seconds
+    x = qs.add_parser("wait", help="wait for an early reset of Codex's limits (week falls %d points or more)"
+                      % CODEX_RESET_DROP)
+    x.add_argument("provider", nargs="?", default="codex", help="codex")
+    x.add_argument("--every", type=int, default=CODEX_WAIT_EVERY_MIN, metavar="MIN",
+                   help="minutes between questions (minimum %d, default %d)" % (CODEX_WAIT_MIN_EVERY_MIN,
+                                                                                 CODEX_WAIT_EVERY_MIN))
+    x.add_argument("--timeout", default="+24h", metavar="TIME",
+                   help="how long to wait: +8h, a clock time (default +24h); exit 124 at its end")
+    x.set_defaults(fn=cmd_quota_wait)          # not cmd_quota: it sleeps without holding the home lock
+    q.set_defaults(fn=cmd_quota)
 
     r = sub.add_parser("run", help="run automated executor via adapter")
     r.add_argument("provider")

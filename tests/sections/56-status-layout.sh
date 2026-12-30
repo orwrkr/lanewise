@@ -3,9 +3,11 @@ echo "── a readable status: blocks by source, verdicts in headings, one mode
 # The block model and its renderers run in process on hand-made blocks; the Claude, plan credits and API keys blocks are
 # built by the real code in a home of their own (the credits' forecast is fixed). Emits OK/NO lines, turned into checks.
 sl_out=$($PY -B - "$(native "$PLUGIN/bin/orch")" "$(native "$T/status-layout")" <<'STATUS_LAYOUT_TEST'
+import contextlib
 import datetime as dt
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -486,6 +488,166 @@ def event():
     assert m.status_html(e.blocks).startswith("<b>🔵 Claude — SURPLUS</b>"), "the event's blocks render for the phone"
 
 
+def run(*argv):
+    """(exit code or message, stdout) of an orch command run in process."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            rc = m.main(list(argv))
+        except SystemExit as ex:
+            rc = ex.code
+    return rc, out.getvalue()
+
+
+def options():
+    f = HOME / "status.json"
+    defaults = {"yesterday": False, "today": False, "overlap": True, "outside_orch": False}
+    assert not f.exists() and m.status_options() == (defaults, None)
+    rc, out = run("status", "set", "today=on", "overlap=OFF")
+    assert rc == 0 and json.loads(f.read_text(encoding="utf-8")) == {"version": 1, "today": True, "overlap": False}, out
+    assert m.status_options()[0] == dict(defaults, today=True, overlap=False)
+    for bad, says in (("nope=on", "unknown status option 'nope' (options: yesterday, today, overlap, outside_orch)"),
+                      ("today=maybe", "today=on|off"), ("today", "is not FIELD=on|off")):
+        before = f.read_bytes()
+        rc, out = run("status", "set", "yesterday=on", bad)
+        assert says in str(rc) and f.read_bytes() == before, (rc, "nothing is written when one of them is refused")
+    assert "fields: yesterday, today, overlap, outside_orch" in str(run("status", "set")[0])
+    rc, out = run("status", "settings", "--json")
+    rows = {o["field"]: o for o in json.loads(out)["options"]}
+    assert rc == 0 and list(rows) == list(defaults) and all(o["shows"] for o in rows.values()), out
+    assert rows["today"]["value"] is True and rows["today"]["is_default"] is False, out
+    assert rows["yesterday"]["value"] is False and rows["yesterday"]["is_default"] is True, out
+    text = run("status", "settings")[1].split("\n")
+    assert [l.split()[:2] for l in text[1:5]] == [["yesterday", "off"], ["today", "on"], ["overlap", "off"], ["outside_orch", "off"]], text
+    assert "(default)" in text[1] and "(default)" not in text[2], text
+    run("status", "set", "today=", "overlap=")
+    assert json.loads(f.read_text(encoding="utf-8")) == {"version": 1} and m.status_options()[0] == defaults
+    f.write_text('{"today": "yes", "yesterday": true, "later": 1}', encoding="utf-8")
+    assert m.status_options()[0] == dict(defaults, yesterday=True), "a value that is no on/off reads as the default"
+    run("status", "set", "yesterday=")
+    assert json.loads(f.read_text(encoding="utf-8"))["later"] == 1, "a field of a newer version stays"
+    err = io.StringIO()
+    f.write_text("{ broken", encoding="utf-8")
+    with contextlib.redirect_stderr(err):
+        assert m.status_options()[0] == defaults and m.status_options()[1]
+        assert run("status", "set", "today=on")[0] == 1 and f.read_text(encoding="utf-8") == "{ broken"
+        assert run("status", "settings")[0] == 0
+    assert "cannot read" in err.getvalue(), err.getvalue()
+    f.unlink()
+
+
+DAY = dt.datetime(2025, 10, 8, 11, 0)          # "now" of the activity checks: a fixed local time
+
+
+def at(day, h, mi, s=0):
+    return dt.datetime(2025, 10, day, h, mi, s).astimezone()
+
+
+def session(sid, recs, project=None):
+    """A session's activity file: (time, event, fields) lines, the first with its project."""
+    lines = [dict({"t": t.isoformat(timespec="milliseconds"), "e": e}, **kw) for t, e, kw in recs]
+    lines[0]["project"] = project or m.canon_path(m.project_root(PROJ))
+    (HOME / "activity").mkdir(exist_ok=True)
+    (HOME / "activity" / (sid + ".jsonl")).write_text("".join(json.dumps(l) + "\n" for l in lines), encoding="utf-8")
+
+
+def day_block(day_now=DAY, **options):
+    (HOME / "status.json").write_text(json.dumps(dict(options, version=1)), encoding="utf-8")
+    try:
+        with mock.patch.object(m, "now", lambda: day_now.astimezone()):
+            block = m.status_day_block(PROJ)
+    finally:
+        (HOME / "status.json").unlink()
+    return m.status_text([block], width=None).split("\n") if block else None, m.status_html([block]) if block else None
+
+
+def day_figures():
+    # a: yesterday 22:00 – today 01:00, a turn 23:30–00:20 over midnight; b beside it; c in another project
+    session("day-a", [(at(7, 22, 0), "start", {"src": "startup"}), (at(7, 23, 30), "prompt", {"kind": "operator"}),
+                      (at(8, 0, 20, 40), "stop", {}), (at(8, 1, 0), "end", {"why": "other"})])
+    session("day-b", [(at(7, 23, 0), "start", {"src": "startup"}), (at(7, 23, 45), "prompt", {"kind": "operator"}),
+                      (at(8, 0, 10), "stop", {}), (at(8, 0, 30), "end", {"why": "other"})])
+    session("day-c", [(at(8, 5, 0), "start", {"src": "startup"}), (at(8, 5, 0), "prompt", {"kind": "operator"}),
+                      (at(8, 9, 0), "end", {"why": "other"})], project="/some/other")
+    text, phone = day_block(yesterday=True, today=True)
+    # yesterday: a 90 idle + 30 work, b 45 idle + 15 work; today: a 20:40 work + 39:20 idle, b 10 work + 20 idle
+    assert text == ["Activity (this project)", "   Yesterday   work 45m · idle 2h 15m", "   Today       work 30m · idle 59m"], text
+    assert phone == "<b>Activity (this project)</b>\nYesterday: work 45m · idle 2h 15m\nToday: work 30m · idle 59m", phone
+    with mock.patch.object(m, "now", lambda: DAY.astimezone()):
+        rc, out = run("activity", "--day", "2025-10-07", "--totals")
+    assert "Work: 30m 00s" in out and "Work: 15m 00s" in out and "All 2 sessions: work 30m 00s" in out, out
+    text, _ = day_block(yesterday=True, today=True, overlap=False)       # together: a's work covers b's, a's span covers b's
+    assert text[1:] == ["   Yesterday   work 30m · idle 1h 30m", "   Today       work 20m · idle 39m"], text
+    text, _ = day_block(today=True)
+    assert text == ["Activity (this project)", "   Today   work 30m · idle 59m"], text
+    calls, real = [], m.activity_totals
+    with mock.patch.object(m, "activity_totals", lambda days, **kw: calls.append(days) or real(days, **kw)):
+        day_block(yesterday=True, today=True)
+        assert calls == [["2025-10-07", "2025-10-08"]], "one reading for both days: %s" % calls
+        assert day_block() == (None, None) and day_block(overlap=False) == (None, None) and len(calls) == 1
+
+
+def day_edges():
+    text, _ = day_block(dt.datetime(2025, 10, 9, 0, 0, 30), yesterday=True, today=True)     # half a minute into a new day
+    assert text[1:] == ["   Yesterday   work 30m · idle 59m", "   Today       no session ran"], text
+    text, _ = day_block(dt.datetime(2025, 10, 20, 12, 0), yesterday=True, today=True)
+    assert text[1:] == ["   Yesterday   no session ran", "   Today       no session ran"], text
+    day = {"day": "2025-10-08", "work": 59, "idle": 3661, "undecided": 59,
+           "all_sessions": {"work": 0, "idle": 36000, "undecided": 750}}
+    with mock.patch.object(m, "activity_totals", lambda days, **kw: {"days": [day]}):
+        assert day_block(today=True)[0][1] == "   Today   work 0m · idle 1h 01m", "under a minute undecided is not shown"
+        assert day_block(today=True, overlap=False)[0][1] == "   Today   work 0m · idle 10h 00m · undecided 12m"
+
+
+def day_sleep():
+    """A flusher that lives through a sleep reads it for its next block: asleep is not idle."""
+    session("day-s", [(at(9, 8, 0), "start", {"src": "startup"}), (at(9, 8, 0), "prompt", {"kind": "operator"}),
+                      (at(9, 8, 30), "stop", {}), (at(9, 10, 30), "end", {"why": "other"})])
+    log, noon = BASE / "sleep.txt", dt.datetime(2025, 10, 9, 12, 0)
+    log.write_text("", encoding="utf-8")
+    z = lambda h, mi: at(9, h, mi).isoformat(timespec="microseconds")
+    try:
+        with mock.patch.dict(os.environ, {"ORCH_SLEEP": str(log)}):
+            assert day_block(noon, today=True)[0][1] == "   Today   work 30m · idle 2h 00m"
+            log.write_text("%s host systemd-sleep[1]: Entering sleep state 'suspend'...\n"
+                           "%s host systemd-sleep[1]: System returned from sleep state.\n" % (z(9, 0), z(10, 0)), encoding="utf-8")
+            assert day_block(noon, today=True)[0][1] == "   Today   work 30m · idle 1h 00m", day_block(noon, today=True)
+    finally:
+        m._activity_sleep_memo.clear()
+        (HOME / "activity" / "day-s.jsonl").unlink()
+        if (HOME / "activity" / "sleep.json").exists():
+            (HOME / "activity" / "sleep.json").unlink()
+
+
+def day_placed():
+    keys = m.status_block("API keys")
+    full = lambda: [b["title"] for b in m.status_blocks(False)]
+    asked = []
+    marker = lambda where: asked.append(1) or m.status_block("Activity (this project)")
+    with mock.patch.object(m, "api_keys_block", lambda where: keys):
+        plain = m.status_text(m.status_blocks(False))
+        for name in ("yesterday", "today", "outside_orch"):
+            run("status", "set", name + "=off")
+        assert m.status_text(m.status_blocks(False)) == plain and "Activity" not in plain, "every option off: as without a file"
+        assert run("status") == (0, plain + "\n") and run("status", "--brief")[0] == 0
+        (HOME / "status.json").unlink()
+        with mock.patch.object(m, "status_day_block", marker):
+            titles = full()
+            assert titles[titles.index("API keys") + 1] == "Activity (this project)", titles
+            asked[:] = []
+            assert "Activity (this project)" not in [b["title"] for b in m.status_blocks(True)] and not asked, "never in --brief"
+            with mock.patch.object(m, "session_counters", lambda *a: [("claude", "Claude", "1k/1k")]):
+                out = m.telegram_status_text(PROJ, "sid")
+            assert out.index("API keys") < out.index("Activity (this") < out.index("Session in/out"), out
+        with mock.patch.object(m, "status_day_block", mock.Mock(side_effect=OSError("unreadable"))):
+            assert m.status_text(m.status_blocks(False)) == plain and "API keys" in m.telegram_status_text(PROJ), "an error costs only the block"
+
+
+check("status options: set, refused, defaults, settings; an unreadable file reads as the defaults and is not overwritten", options)
+check("work and idle of the day: across midnight, this project's sessions, overlap on and off, one reading", day_figures)
+check("work and idle of the day: just after midnight, a day without a session, undecided time, whole minutes", day_edges)
+check("work and idle of the day: a sleep since the last reading in the same process is not idle", day_sleep)
+check("work and idle of the day: after the API keys, not in --brief; every option off leaves the status as it was", day_placed)
 check("terminal: rows aligned within a block, the advice after →, secondary details after ·", aligned)
 check("terminal: wrapped at 100 columns, continuation lines under the value; a whole heading stays on one line", wrapped)
 check("a marker and a verdict word per verdict, none without one; a blank line between blocks", markers)

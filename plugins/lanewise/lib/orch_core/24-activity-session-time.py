@@ -32,7 +32,7 @@
 ACTIVITY_DIR = ORCH_HOME / "activity"
 ACTIVITY_TR_DIR = ACTIVITY_DIR / "transcripts"
 ACTIVITY_TR_CACHE_BYTES = 1 << 20  # a smaller transcript is read whole each time: a few milliseconds
-ACTIVITY_TR_VERSION = 3            # raise it when what activity_transcript gives changes (activity_task_class too)
+ACTIVITY_TR_VERSION = 4            # raise it when what activity_transcript gives changes (activity_task_class too)
 ACTIVITY_TR_MARKERS = tuple(m.encode() for m in ('"origin"', '"tool_use"', '"tool_result"', "turn_duration",
                                                   "SessionStart:", "scheduled_task_fire", '"ai-title"',
                                                   "interrupted by user", "<command-name>"))
@@ -74,6 +74,8 @@ ACTIVITY_WORK_WORDS = re.compile(r"\b(?:ci|tests?|testing|suite|builds?|building
 ACTIVITY_WAIT_START = re.compile(r"\s*(?:wait|sleep|poll)", re.I)
 ACTIVITY_WAIT_WORDS = re.compile(r"\b(?:wait(?:s|ing)?|wakes?|wake-?up|watch(?:es|er|ing)?|until|sleep(?:s|ing)?|"
                                  r"poll(?:s|ing)?|timer)\b", re.I)
+ACTIVITY_QUOTA_WAIT = re.compile(r"""(?:"([^"]+)"|'([^']+)'|(\S+))[ \t]+quota[ \t]+wait(?=\s|$)""")
+ACTIVITY_COMPOUND = re.compile(r"[;|`\n]|\$\(|(?<!>)&(?!>)")     # more than one command; 2>&1 and &> are redirections
 ACTIVITY_KIND_LABEL = {"operator": "waiting for the operator", "perm": "permission prompt",
                        "dialog": "question dialog", "task": "waiting task", "timer": "scheduled wake-up",
                        "limit": "limit or its reset", "error": "API error", "peer": "message from another session",
@@ -153,17 +155,30 @@ def activity_prompt_kind(prompt):
     return "operator"
 
 
+def activity_quota_wait(command):
+    """True for a command that is nothing but `orch quota wait …` (bare or by its path, orch.cmd too): it only waits
+    for a limit's reset."""
+    command = re.sub(r"^&[ \t]+", "", str(command or "").strip())           # PowerShell's call operator
+    m = ACTIVITY_QUOTA_WAIT.match(command)
+    if not m or ACTIVITY_COMPOUND.search(command):
+        return False
+    return re.split(r"[/\\]", m.group(1) or m.group(2) or m.group(3))[-1].lower() in ("orch", "orch.cmd")
+
+
 def activity_task_class(ttype, desc, command=""):
     """(class, rule) of a background task: ('work'|'wait'|None, why). A subagent or a workflow works; a shell or a
     monitor is read by its description (its command when it has none): one that names what makes a session idle (free
     memory, a limit, its reset, the operator) before any work waits; one that names a test, CI, build, executor or
     review run works; other waiting words (wait, watch, until, sleep) mean waiting; the rest of the shells work and the
     rest of the monitors wait. Naming memory or a limit alone is no wait ("Measure memory usage" works): it takes a
-    waiting word too. `orch activity mark` overrides it."""
+    waiting word too. A shell whose whole command is `orch quota wait …` waits, whatever its description says.
+    `orch activity mark` overrides it."""
     if ttype in ACTIVITY_SKIP_TYPES:
         return None, "type"
     if ttype in ACTIVITY_WORK_TYPES:
         return "work", "type"
+    if ttype == "shell" and activity_quota_wait(command):
+        return "wait", "command"
     text = str(desc or "").strip() or str(command or "")
     m = ACTIVITY_IDLE_OBJECT.search(text)
     if m and ACTIVITY_WAIT_WORDS.search(text) and not ACTIVITY_WORK_WORDS.search(text[:m.start()]):
@@ -266,14 +281,14 @@ def activity_record(event, data, sid):
                 tid, ttype, desc, command = launch
                 cls, by = activity_task_class(ttype, desc, command)
                 rec["bg"] = {"id": tid, "type": ttype, "cls": cls, "by": by, "desc": activity_cut(desc)}
-                op = cls == "wait" and activity_awaits(desc) == "operator" and \
+                op = cls == "wait" and by != "command" and activity_awaits(desc) == "operator" and \
                     (ttype != "monitor" or activity_waiting_command(desc))
                 notice = ("Lanewise activity: background task %s counts as %s while the session waits (by its %s). "
                           "Wrong? `orch activity mark %s %s`%s. A task that first waits (memory, a limit) and then "
                           "works: `orch guide activity`." % (
                               tid, "work" if cls == "work" else "waiting for the operator (the session is idle)" if op
                               else "waiting (the session is idle)",
-                              "words" if by == "words" else "type" if by == "type" else "default",
+                              by,
                               tid, "wait" if cls == "work" else "work",
                               "" if op else " (`operator` if it waits for the operator)"))
         elif short == "notice":
@@ -782,7 +797,7 @@ def activity_intervals(events, alive_until=None):
         tid = str(task["id"])
         if task.get("type") == "monitor":
             st["monitors"].add(tid)
-        st["descs"][tid] = str(task.get("desc") or "")
+        st["descs"][tid] = "" if task.get("by") == "command" else str(task.get("desc") or "")
         cls = st["sticky"].get(tid) or overrides.get(tid) or task.get("cls")
         return (tid, (("%s %s" % (tid, task.get("desc") or "")).strip(), cls)) if cls in ACTIVITY_MARK_CLASSES else None
 
@@ -1491,6 +1506,15 @@ def activity_maybe_live(sid, path):
         return True
     events, meta = activity_read(path)
     return bool(meta.get("pid") and activity_pid_alive(meta["pid"], meta.get("pid_t")))
+
+
+def session_live(sid, entry, t):
+    """True for a session of sessions.json seen within ACTIVE_MIN minutes, or whose process still runs."""
+    seen = parse_iso(str(entry.get("seen") or ""))
+    if seen is not None and (t - seen).total_seconds() < ACTIVE_MIN * 60:
+        return True
+    path = activity_path(sid)
+    return bool(path is not None and path.exists() and activity_maybe_live(sid, path))
 
 
 def activity_transcript_cwd(path):

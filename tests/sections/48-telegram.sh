@@ -669,6 +669,202 @@ report([q["method"] for q in reqs] == ["editMessageText", "editMessageText"]
        "a pinned status Telegram cannot parse is edited once more as plain text, without any tag")
 
 
+# ── a long turn: a tool call queues the pinned status once it is due, and not again before pinned_min
+set_answers({})
+def tool(minutes, env=None, **payload):
+    """A tool call `minutes` after the start of the turn → the flushers it started."""
+    t = turn + dt.timedelta(minutes=minutes)
+    with mock.patch.object(m, "now", lambda: t):
+        rc, out, sp = hook("post-tool", dict({"session_id": "s-tg", "tool_name": "Bash", "transcript_path": "/tr.jsonl"},
+                                             **payload), env=env)
+    assert rc == 0 and out == "", (rc, out)
+    return [s for s in sp if s[-4:] == ["telegram", "flush", "--quiet", "--wait"]]
+
+
+def flush_at(minutes, text):
+    t = turn + dt.timedelta(minutes=minutes)
+    with mock.patch.object(m, "now", lambda: t):
+        return flush_with(text)
+
+
+def new_turn():
+    global turn
+    turn = dt.datetime.now().astimezone()
+    def fn(s):
+        s["outbox"] = []
+        s["projects"][KEY].pop("midturn", None)
+        s["projects"][KEY]["pinned"].update(at=turn.isoformat(), sent=turn.isoformat(), text="proj: STATUS-T0")
+    edit_state(fn)
+    clear_log()
+
+
+new_turn()
+before = SF.read_bytes()
+report(tool(1) == [] and tool(4) == [] and SF.read_bytes() == before,
+       "long turn: before pinned_min a tool call queues nothing and writes nothing")
+sp = tool(6)
+ob = outbox()
+report(kinds() == ["pinned"] and len(sp) == 1 and ob[0]["sid"] == "s-tg" and ob[0]["transcript"] == "/tr.jsonl",
+       "long turn: once the pinned message is due a tool call queues it and starts one flusher")
+before = SF.read_bytes()
+report(tool(7) == [] and tool(10.9) == [] and SF.read_bytes() == before,
+       "long turn: nothing is queued or started while a pinned entry waits")
+# the flusher was killed: after pinned_min a tool call starts another one for the entry that waits
+with mock.patch.object(m, "telegram_flusher_running", lambda: True):
+    sp = tool(11.1)
+report(sp == [] and [e["id"] for e in outbox()] == [ob[0]["id"]], "a waiting pinned entry: no second flusher while one runs")
+starts = [len(tool(16.2 + n / 10.0)) for n in range(40)]
+report(starts == [1] + [0] * 39 and outbox() == ob,
+       "a waiting pinned entry no flusher is left for: one is started, with no second entry and not at every tool call")
+new_turn()
+tool(6)
+flush_at(6, "STATUS-T1")
+report([q["method"] for q in requests()] == ["editMessageText"] and requests()[0]["body"]["text"] == "proj: STATUS-T1",
+       "long turn: only the pinned message is edited, no message of its own")
+report(tool(8) == [] and len(tool(12)) == 1, "long turn: the next one comes pinned_min after the last")
+flush_at(12, "STATUS-T1")
+clear_log()
+starts = [len(tool(12 + n / 10.0)) for n in range(1, 40)]
+report(sum(starts) == 0 and outbox() == [], "long turn: an unchanged status starts no flusher at every tool call")
+report(len(tool(18)) == 1, "long turn: an unchanged status is asked for again after pinned_min")
+set_answers({"editMessageText": [{"status": 403, "description": "Forbidden"}]})
+flush_at(18, "STATUS-T2")
+report(outbox() == [] and sum(len(tool(18 + n / 10.0)) for n in range(1, 40)) == 0,
+       "long turn: a status that failed to send starts no flusher at every tool call")
+set_answers({})
+new_turn()
+held = []
+real_due = m.telegram_midturn_due
+def raced(state, key, cfg, t):
+    """Another session queues the status between the read without the lock and the one under it."""
+    held.append(m.os.path.normcase(str((m.ORCH_HOME / ".state.lock").resolve())) in m._held_locks)
+    due = real_due(state, key, cfg, t)
+    if len(held) == 1:
+        edit_state(lambda s: s["projects"][KEY].update(midturn=t.isoformat()))
+    return due
+with mock.patch.object(m, "telegram_midturn_due", raced):
+    sp = tool(6)
+report(held == [False, True] and sp == [] and outbox() == [],
+       "long turn: due without the lock, checked again under it: a second session queues nothing")
+new_turn()
+busy = subprocess.Popen([sys.executable, "-c", r'''
+import os, sys, time
+f = open(sys.argv[1], "a+b"); f.seek(0, 2)
+if f.tell() == 0:
+    f.write(b"\0"); f.flush()
+if os.name == "nt":
+    import msvcrt; f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl; fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("locked", flush=True)
+time.sleep(60)
+''', str(m.ORCH_HOME / ".state.lock")], stdout=subprocess.PIPE)
+try:
+    busy.stdout.readline()
+    with mock.patch.object(m, "QUIET_LOCK_WAIT", 0.1), mock.patch.object(m, "LOCK_WAIT", 0.1):
+        sp = tool(6)
+finally:
+    busy.kill()
+    busy.wait()
+report(sp == [] and outbox() == [], "long turn: a busy lock is skipped silently")
+report(tool(6, env={"ORCH_TELEGRAM": "off"}) == [] and tool(6, env={"ORCH_WORKER": "run-x"}) == []
+       and tool(6, env={"ORCH_LEAD_PRIVATE": "1", "ORCH_LEAD": "local"}) == [] and outbox() == [],
+       "long turn: nothing with ORCH_TELEGRAM=off, in a worker or in a private session")
+settings(status="change")
+report(tool(6) == [] and outbox() == [], "long turn: nothing without `pinned` among the status modes")
+settings(status="pinned", enabled=False)
+report(tool(6) == [] and outbox() == [], "long turn: nothing with Telegram off for the project")
+settings(enabled=True)
+report(len(tool(6)) == 1 and kinds() == ["pinned"], "long turn: and with both on again it is queued")
+clear_outbox()
+
+# the end of a turn is not held back by a refresh during it, once
+def stop_at(minutes):
+    with mock.patch.object(m, "now", lambda: turn + dt.timedelta(minutes=minutes)):
+        stop()
+
+
+def change_at(minutes):
+    with mock.patch.object(m, "now", lambda: turn + dt.timedelta(minutes=minutes)):
+        hook("user-prompt", {"session_id": "s-tg", "prompt": "x"},
+             patches={"budget_event": lambda sid, announce=True: "💡 changed"})
+
+
+sent = lambda: [q["body"]["text"].split("STATUS-")[-1] for q in requests()]
+settings(status="pinned", digest=False)
+new_turn()
+tool(6); flush_at(6, "STATUS-MID")
+change_at(7); flush_at(7, "STATUS-EVENT")
+report(sent() == ["MID"] and kinds() == ["pinned"], "a change after a refresh during the turn keeps to pinned_min")
+stop_at(7.5); flush_at(7.5, "STATUS-END")
+report(sent() == ["MID", "END"] and outbox() == [] and "midturn" not in state()["projects"][KEY]["pinned"],
+       "the end of a turn does not wait after a refresh during the turn, also when a change waits already")
+stop_at(8); flush_at(8, "STATUS-END2")
+report(sent() == ["MID", "END"] and kinds() == ["pinned"], "the next end of a turn keeps to pinned_min again")
+flush_at(12.6, "STATUS-END3")
+report(sent() == ["MID", "END", "END3"] and outbox() == [], "and goes out once it is due")
+new_turn()
+tool(6); stop_at(6.1); flush_at(6.2, "STATUS-BOTH")
+stop_at(7); flush_at(7, "STATUS-LATE")
+report(sent() == ["BOTH"] and kinds() == ["pinned"], "a refresh the end of the turn was merged into counts as the turn's end")
+
+# a request merged into the entry that is being sent is sent again
+def during(minutes, action, texts, wait=False):
+    """A flush whose first status is built while `action` happens: the texts are the statuses built in turn."""
+    built = []
+    def text(where, sid=None, transcript=None):
+        built.append(sid)
+        if len(built) == 1:
+            action()
+        return texts[len(built) - 1]
+    clock = [turn + dt.timedelta(minutes=minutes)]
+    def tick(seconds):
+        clock[0] += dt.timedelta(seconds=seconds)
+    with mock.patch.object(m, "now", lambda: clock[0]), mock.patch.object(time, "sleep", tick), \
+            mock.patch.object(m, "telegram_status_text", text):
+        m.telegram_flush(wait=wait)
+    return built, (clock[0] - turn).total_seconds() / 60.0
+
+
+new_turn()
+tool(6)
+built, _ = during(6, lambda: stop(sid="s-tg"), ["STATUS-MID", "STATUS-END"])
+report(sent() == ["MID", "END"] and outbox() == [], "a turn that ends while its refresh is being sent: its status follows at once")
+new_turn()
+stop_at(6)
+built, ended = during(6, lambda: stop(sid="s-two"), ["STATUS-ONE", "STATUS-TWO"], wait=True)
+report(sent() == ["ONE", "TWO"] and built == ["s-tg", "s-two"] and outbox() == [] and 11 <= ended < 11.2,
+       "a second end of a turn during the send: the flusher sends it too, after pinned_min (at %.1f)" % ended)
+new_turn()
+stop_at(6)
+built, _ = during(6, lambda: None, ["STATUS-ONE", "STATUS-NEVER"], wait=True)
+report(sent() == ["ONE"] and len(built) == 1 and outbox() == [], "an entry nothing was merged into goes once")
+new_turn()
+stop_at(6)
+built, _ = during(6, lambda: stop(sid="s-two"), ["STATUS-T0", "STATUS-NEW"])
+report(sent() == ["NEW"] and outbox() == [], "merged while an unchanged status was compared: built and sent again")
+new_turn()
+set_answers({"editMessageText": [{"status": 403, "description": "Forbidden"}]})
+stop_at(6)
+built, _ = during(6, lambda: stop(sid="s-two"), ["STATUS-ONE", "STATUS-TWO"], wait=True)
+report(sent() == ["ONE", "TWO"] and outbox() == [], "merged while the send is refused: the new request is tried on its own")
+new_turn()
+set_answers({"editMessageText": {"status": 403, "description": "Forbidden"}})
+stop_at(6)
+built, _ = during(6, lambda: stop(sid="s-two"), ["STATUS-ONE", "STATUS-TWO", "STATUS-NEVER"], wait=True)
+report(sent() == ["ONE", "TWO"] and outbox() == [], "refused again: dropped")
+set_answers({})
+
+# the clock was set back: a last update in the future does not stop the refreshes
+new_turn()
+report(len(tool(-60)) == 1 and kinds() == ["pinned"], "clock set back: a tool call queues the pinned status")
+flush_at(-60, "STATUS-BACK")
+report(sent() == ["BACK"] and state()["projects"][KEY]["pinned"]["at"] < turn.isoformat(), "clock set back: and it is sent")
+report(tool(-57) == [] and tool(-54.5) != [], "clock set back: pinned_min counts from the new time")
+clear_outbox()
+edit_state(lambda s: s["projects"][KEY].pop("midturn", None))
+
+
 # a day-old pinned status: the next change goes into a new message, pinned, and the old one is unpinned
 def backdate_sent(hours, drop=False):
     def fn(s):

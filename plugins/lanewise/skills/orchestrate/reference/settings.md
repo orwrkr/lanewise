@@ -31,6 +31,7 @@ project** (files under `~/.lanewise/`). Personal data never goes into a reposito
 | Account balances (the provider's figure, shared by all keys of an account) | `orch balance` → `balances.json` |
 | Limit promotions of a subscription (usage at a factor, a free limit reset) | `orch promo add|remove|reset` → `promotions.json` |
 | Availability ("away", "out until …") | `orch quota set|clear` → `availability.json` |
+| What `orch status` and the pinned Telegram status show | `orch status set FIELD=on|off` → `status.json` |
 | Status line | `"statusLine": { … "orch statusline" }` in Claude Code settings |
 | The Agent SDK behind `claude-sdk` (a plan's API credits) | `orch agent-sdk install` → `agent-sdk/` (its own virtual environment); `orch agent-sdk` and `orch doctor` show it |
 
@@ -83,6 +84,22 @@ counts `orch`'s runs from there (its pace, from the first use in the period). `o
 included; a project or folder that must not spend them gets `orch profile use claude-sdk off` (with `--path` for a
 folder of projects). `orch status` then shows the credits' forecast, and the routing rule spends them only while
 Claude is `TIGHT` or they say `SURPLUS` — `orch guide budget`, `orch guide spend`.
+
+## What the status shows — `orch status set`
+
+`orch status set FIELD=on|off …` chooses what `orch status` and the pinned Telegram status show on this machine; an
+empty value (`today=`) restores the default. `orch status settings [--json]` lists each option with its value.
+
+| Field | Default | Shows |
+|---|---|---|
+| `yesterday` | off | work and idle time of yesterday, this project's sessions |
+| `today` | off | work and idle time of today so far |
+| `overlap` | on | adds up every session's own time; off: time when several sessions run at once counts once |
+| `outside_orch` | off | what was spent on an API key outside `orch` (`orch guide spend`) |
+
+The two days make a block of their own after the API keys, `Activity (this project)`, with the figures of `orch
+activity --totals` (`orch guide activity`). Reading them takes seconds on a long history, so neither the session
+start (`orch status --brief`) nor the status line shows them.
 
 ## Telegram — `orch guide telegram`
 

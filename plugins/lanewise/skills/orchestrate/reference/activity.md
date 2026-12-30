@@ -9,7 +9,8 @@ everything else while it runs: turns, tool calls, and background tasks that do t
 executor, a subagent, a build). Not running: no Claude Code process for the session.
 
 **Background tasks.** When you start a background shell or monitor, the hook tells you, in the same turn, how the task
-counts while the session waits, and by what (its type, its words or the default). If that is wrong, correct it once:
+counts while the session waits, and by what (its type, its words, its command or the default). A shell whose whole
+command is `orch quota wait …` waits, whatever its description says. If a class is wrong, correct it once:
 `orch activity mark <task-id> wait` (it only waits), `orch activity mark <task-id> work` (it works) or
 `orch activity mark <task-id> operator` (it waits for the operator: their file, answer or approval).
 
@@ -39,6 +40,10 @@ output, thinking, gathering what to answer, or name the time their own work on t
 `orch activity fix HH:MM-HH:MM work --reason "<their words>"` (`--day YYYY-MM-DD` for another day, `--session ID` for
 another session; `idle` for the reverse). It counts as work, marked as the operator's time, also over a span the report
 cut out as the computer's sleep (the operator knows it was awake); ask for the span if they did not give it.
+
+**In the status.** `orch status set yesterday=on today=on` adds the work and idle time of those days to `orch status`
+and the pinned Telegram status (`orch guide settings`). `overlap=on`, the default, adds up each session's own time;
+`overlap=off` gives the report's "All N sessions": work while at least one works, idle while the running ones all wait.
 
 **The report.** `orch activity` (today, this project): every work and idle interval, what each wait was for, the sums,
 the time the session did not run, and a check that they add up to the day (24 hours; 23 or 25 when the clocks

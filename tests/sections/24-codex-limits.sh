@@ -481,10 +481,10 @@ def fresh_home(name):
     d.mkdir(parents=True, exist_ok=True)
     return str(d)
 
-def store(home_path, at, five, week, five_reset, week_reset):
+def store(home_path, at, five, week, five_reset, week_reset, **kw):
     return m.codex_store(home_path, at, {
         300: {"used": float(five), "resets_at": m.iso(five_reset)},
-        10080: {"used": float(week), "resets_at": m.iso(week_reset)}}, "plus", None)
+        10080: {"used": float(week), "resets_at": m.iso(week_reset)}}, "plus", None, **kw)
 
 def two_stores(home_path, old_week, new_week, old_five=10.0, new_five=10.0, old_reset_in=None, new_reset_in=None):
     t0 = BASE_T
@@ -511,6 +511,47 @@ def drop_five():
     assert isinstance(r, dict), e
     assert r.get("at") == m.iso(t1) and r.get("after") == m.iso(t0), r
     assert float(r.get("from")) == 45.0 and float(r.get("to")) == 40.0, r
+
+
+def unstarted_window():
+    """Codex, asked, says 0% with a reset 5 hours from then: no request has begun the window, so no reset time is shown.
+    The same figures in a run's log are a window that run has just begun."""
+    h = fresh_home("cx_unstarted")
+
+    def shown(used, five_reset_in, later=0, asked=True):
+        clock[0] = BASE_T
+        store(h, BASE_T, used, 20, BASE_T + dt.timedelta(seconds=five_reset_in), BASE_T + dt.timedelta(days=5),
+              asked=asked)
+        clock[0] = BASE_T + dt.timedelta(minutes=later)
+        with mock.patch.object(m, "codex_home", lambda *a, **k: h):
+            mode, block = m.codex_block()
+            entry = m.codex_state()[2]
+            return mode, m.status_text([block], width=None), m.status_html([block]), m.codex_status_part(), \
+                m.codex_projections(entry)
+
+    five = 5 * 3600
+    for off, later in ((0, 0), (90, 0), (-90, 0), (0, 15)):
+        mode, text, phone, line, proj = shown(0, five + off, later)
+        assert mode == "normal" and "\n   5-hour window   0% used, not started: 5 hours from the first request\n" in text, text
+        assert "\n5h window: not started\n" in phone and "5h 0% not started · week 20%" in line, (phone, line)
+        assert "five_hour" not in proj and "17:0" not in text + phone + line, (proj, text)
+        assert "\n   week            20%" in text and "\nWeek: 20%" in phone, text
+    # begun: its reset is fixed, so it lies less than 5 hours from a later measurement; or something is used
+    for used, reset_in, asked in ((0, five - 91, True), (0, five - 1800, True), (0, five + 91, True), (1, five, True),
+                                  (0, five, False)):
+        mode, text, phone, line, _ = shown(used, reset_in, asked=asked)
+        assert "not started" not in text + phone + line, (used, reset_in, text)
+        assert "%d%% used, resets " % used in text and "5h %d%% until " % used in line, (text, line)
+    # the mark is the answer's own: an older log does not take it away, a later log's figures do not have it
+    clock[0] = BASE_T + dt.timedelta(minutes=30)
+    later, reset, week = clock[0], clock[0] + dt.timedelta(hours=5), BASE_T + dt.timedelta(days=5)
+    with mock.patch.object(m, "codex_ask_limits", lambda prof, where: (
+            {300: {"used": 0.0, "resets_at": m.iso(reset)}, 10080: {"used": 20.0, "resets_at": m.iso(week)}}, "plus")):
+        assert m.codex_ask_and_store(h, None)
+    assert m.codex_unstarted(m.read_codex_cache(h)[1]), "Codex's own answer"
+    assert m.codex_unstarted(store(h, BASE_T + dt.timedelta(minutes=5), 3, 20, reset, week)), "an older log changes nothing"
+    clock[0] = later + dt.timedelta(minutes=1)
+    assert not m.codex_unstarted(store(h, clock[0], 0, 20, clock[0] + dt.timedelta(hours=5), week)), "a run began it"
 
 
 def natural_reset():
@@ -729,6 +770,7 @@ def lift_failure_keeps_measurement():
 
 check("codex reset: a drop of 4 points before the reset time gives none", drop_four)
 check("codex reset: a drop of 5 points records from, to, at and after", drop_five)
+check("codex 5-hour window not begun: said so, with no reset time or projection; a begun one keeps its reset", unstarted_window)
 check("codex reset: the natural weekly reset gives none", natural_reset)
 check("codex reset: an out-of-order older reading never creates one and keeps the record", out_of_order)
 check("codex reset: a reading without the week keeps the record", no_week_keeps_reset)

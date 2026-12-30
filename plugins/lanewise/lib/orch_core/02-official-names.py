@@ -99,15 +99,18 @@ def projection_part(projection, used, when=None):
 
 
 def provider_line(name, five, week, mode_text=None, measured=None, sessions=None,
-                  five_projection=None, week_projection=None, offers=None):
+                  five_projection=None, week_projection=None, offers=None, five_unstarted=False):
     """One provider's status line part, built the same way for Claude and Codex:
     name · 5h used% → ≈projected% by HH:MM · week used% → ≈projected% by <day> · [offers] · [N session(s)] · mode text ·
     stale: age. Without a projection the five-hour part reads '5h used% until HH:MM' and the weekly one 'week used%'.
-    `offers`: the short marks of a limit promotion ('×0.5', '↺ free reset by Fri'; promo_marks).
+    `offers`: the short marks of a limit promotion ('×0.5', '↺ free reset by Fri'; promo_marks). `five_unstarted`: no
+    request has begun the five-hour window ('5h 0% not started').
     five/week are (used %, reset time) or None; any part without data is left out. The projections are the budget
     code's own numbers at the reset, left out when they cannot be computed."""
     parts = [name] if name else []
-    if five and five[0] is not None and five[1]:
+    if five_unstarted:
+        parts.append("5h 0% not started")
+    elif five and five[0] is not None and five[1]:
         at = five[1].astimezone().strftime("%H:%M")
         parts.append("5h %d%%%s" % (pct(five[0]), projection_part(five_projection, five[0], at) or " until " + at))
     if week and week[0] is not None:

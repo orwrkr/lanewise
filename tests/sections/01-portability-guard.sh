@@ -41,19 +41,21 @@ git -C "$GT" -c core.hooksPath="$HOOKS" commit -qm "fine" >/dev/null 2>&1 && ok 
 # private names: read at run time from ~/.orchestra, never listed in the repository
 rm -f "$GT/msg"    # it holds a home path from above, and this repository is scanned and committed below
 GH="$T/guard-home"; mkdir -p "$GH" || die "cannot create guard home"
-printf 'Acmecorp\n# a comment\n\n' > "$GH/private_terms.txt"
+printf 'Acmecorp\n# a comment\nworkspace\n\n' > "$GH/private_terms.txt"
 cat > "$GH/profiles.json" <<'EOF'
-{"providers": {"deepseek": {"profiles": {"betacli": {"key": "KEY_OF_GAMMA"}, "personal": {"key": "DEEPSEEK_API_KEY"}}},
+{"providers": {"deepseek": {"profiles": {"betacli": {"key": "KEY_OF_GAMMA"}, "personal": {"key": "DEEPSEEK_API_KEY"}, "repos": {"key": "SRC"}}},
                "codex": {"profiles": {"work": {"key": "CODEX_API_KEY_WORK"}}}},
- "projects": {"/path/to/delta-app": {"deepseek": "betacli"}}, "project_rules": {"/path/to/epsilon-app": "rule"}}
+ "projects": {"/path/to/delta-app": {"deepseek": "betacli"}, "/path/to/code": {"deepseek": "betacli"}}, "project_rules": {"/path/to/epsilon-app": "rule", "/path/to/Projects": "rule"}}
 EOF
 guard_private() { printf '%s\n' "$1" > "$GT/f.txt"; ORCH_HOME="$(native "$GH")" $PY "$GUARD" --root "$(native "$GT")" >/dev/null 2>&1; }
-for text in "acmecorp" "ACMECORP-web" "x_acmecorp_y" "deepseek@betacli" "KEY_OF_GAMMA" "delta-app" "epsilon-app"; do
+for text in "acmecorp" "ACMECORP-web" "x_acmecorp_y" "deepseek@betacli" "KEY_OF_GAMMA" "delta-app" "epsilon-app" "workspace" "repos" "SRC"; do
   guard_private "see $text here" && bad "guard missed a private name: $text" || ok "guard flags a private name: $text"
 done
-for text in "macmecorpx" "personal" "deepseek@personal" "DEEPSEEK_API_KEY" "a comment" "client"; do
+for text in "macmecorpx" "personal" "deepseek@personal" "DEEPSEEK_API_KEY" "a comment" "client" "projects" "code"; do
   guard_private "see $text here" && ok "guard allows: $text" || bad "guard false alarm on a private name: $text"
 done
+# (a folder that only holds the projects names none; the same kind of word as a private term, a profile name or a key
+# variable was chosen by the operator and stays private)
 # a standard key name with a free label names no account: the label is generic, the key is the standard variable
 guard_private "see CODEX_API_KEY_WORK here" && ok "a standard key plus a generic label is not a private name" \
   || bad "guard flagged a standard key with a generic label"

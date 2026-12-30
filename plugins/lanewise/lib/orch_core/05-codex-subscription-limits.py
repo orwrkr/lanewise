@@ -18,6 +18,7 @@ CODEX_RESET_TOLD_CAP = 30       # sessions whose told reset is remembered (like 
 CODEX_DAILY_GRACE_H = 3         # hours after an expected daily reset it is still awaited and ends the week
 CODEX_DAILY_SEEN_H = 6          # hours before an expected daily reset a fall in week_history shows the reset
 CODEX_WEEK_SURPLUS_H = 24       # hours before the week's end week_surplus can make Codex SURPLUS
+CODEX_UNSTARTED_SLACK = 90      # seconds the reset of a 5-hour window not begun may lie off the measurement + 5 hours
 
 
 def codex_home(where=None, prof=None):
@@ -167,13 +168,16 @@ def scan_codex_limits(home):
         return None
 
 
-def codex_windows(measured, windows, plan_type):
-    """Cache entry {five_hour: {…}, seven_day: {…}, plan_type} with each window's own measurement time."""
+def codex_windows(measured, windows, plan_type, asked=False):
+    """Cache entry {five_hour: {…}, seven_day: {…}, plan_type} with each window's own measurement time. `asked`: the
+    figures are Codex's answer to a question, not a run's log; the windows say so (codex_unstarted)."""
     out = {}
     for wm, name in CODEX_WINDOWS:
         w = windows.get(wm)
         if w and parse_iso(w["resets_at"]) > now():
             out[name] = {"used": w["used"], "resets_at": w["resets_at"], "measured": iso(measured)}
+            if asked:
+                out[name]["asked"] = True
     if plan_type:
         out["plan_type"] = str(plan_type)
     return out
@@ -319,10 +323,11 @@ def codex_record_lifted(home, reset, lifted):
         return None
 
 
-def codex_store(home, measured, windows, plan_type, model):
-    """Save a measurement of an account's windows, from its logs or from Codex itself (15-codex-limits-query.py).
-    Whichever was measured later stays: the logs of a resting Codex are older than its answer. A week that fell
-    CODEX_RESET_DROP points or more before its own reset time is kept as `reset` for 24 hours. Returns the entry."""
+def codex_store(home, measured, windows, plan_type, model, asked=False):
+    """Save a measurement of an account's windows, from its logs or, `asked`, from Codex itself
+    (15-codex-limits-query.py). Whichever was measured later stays: the logs of a resting Codex are older than its
+    answer. A week that fell CODEX_RESET_DROP points or more before its own reset time is kept as `reset` for 24 hours.
+    Returns the entry."""
     detected = False
     with state_lock(ORCH_HOME / ".state.lock"):
         snap, entry = read_codex_cache(home)
@@ -335,7 +340,7 @@ def codex_store(home, measured, windows, plan_type, model):
             entry = {k: entry[k] for k in ("five_hour", "seven_day", "plan_type") if k in entry}
             measured = newest
         else:
-            entry = codex_windows(measured, windows, plan_type)
+            entry = codex_windows(measured, windows, plan_type, asked)
         before = parse_iso(str(old_week.get("measured") or "")) if isinstance(old_week, dict) else None
         if before and before < measured:      # a week that fell marks a free limit reset used (04-limit-promotions.py)
             promo_mark_used("codex", old_week, entry.get("seven_day"), measured)
@@ -551,6 +556,16 @@ def codex_window(entry, name):
     return float(w["used"]), reset, parse_iso(w.get("measured") or "")
 
 
+def codex_unstarted(entry):
+    """True when no request has begun the 5-hour window of a cache entry: asked for its limits, Codex reports it as 0%
+    with a reset 5 hours from that moment, which moves with every question and is no reset time. The same figures from
+    a run's log are a window that run has just begun."""
+    five = codex_window(entry, "five_hour")
+    if not five or five[0] != 0 or five[1] is None or five[2] is None or not entry["five_hour"].get("asked"):
+        return False
+    return abs((five[1] - five[2]).total_seconds() - 5 * 3600) <= CODEX_UNSTARTED_SLACK
+
+
 def codex_projected(used, reset, measured, window_minutes):
     """Projected used % at the reset, from the window average; None when it cannot be computed or when fewer
     than PROJECTION_MIN_ELAPSED minutes of the window have passed at the measurement (too early to tell). With a usage
@@ -569,9 +584,9 @@ def codex_projected(used, reset, measured, window_minutes):
 
 def codex_projections(entry):
     """{window: share at its reset} from the Codex budget's own estimates (codex_projected for the 5-hour window,
-    week_rate for the week), never below the used share. A window without one is absent: too little data, no rate
-    or no measurement time. A stale measurement still gives its projection, the one the mode is decided on; the
-    line carries its age."""
+    week_rate for the week), never below the used share. A window without one is absent: too little data, no rate,
+    no measurement time or a 5-hour window not begun. A stale measurement still gives its projection, the one the mode
+    is decided on; the line carries its age."""
     out = {}
     for name, hours in (("five_hour", 5), ("seven_day", 7)):
         w = codex_window(entry, name)
@@ -581,7 +596,7 @@ def codex_projections(entry):
         if m is None:
             continue
         if hours == 5:
-            proj = codex_projected(used, reset, m, 300)
+            proj = None if codex_unstarted(entry) else codex_projected(used, reset, m, 300)
         else:
             rate, _ = week_rate(entry.get("week_history"), used, reset, m, provider="codex")
             end, _ = codex_week_end(entry, reset)
@@ -676,7 +691,11 @@ def codex_block(where=None):
         proj = codex_projected(used, reset, m, 300)
         if used >= cap or (proj is not None and proj >= cap):
             tight = True
-        row("5-hour window", "5h window", used, reset, projections.get("five_hour"), True)
+        if codex_unstarted(entry):
+            status_row(block, "5-hour window", "0% used, not started: 5 hours from the first request",
+                       phone="5h window: not started")
+        else:
+            row("5-hour window", "5h window", used, reset, projections.get("five_hour"), True)
     if week:
         used, reset, m = week
         end, kind = codex_week_end(entry, reset)
@@ -781,6 +800,7 @@ def codex_status_part(where=None):
         five_projection=projections.get("five_hour"),
         week_projection=projections.get("seven_day"),
         offers=promo_marks("codex"),
+        five_unstarted=codex_unstarted(entry),
     )
 
 

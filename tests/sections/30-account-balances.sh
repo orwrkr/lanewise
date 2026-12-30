@@ -456,3 +456,181 @@ out=$(bal balance); contains "$out" "Codex@work .*\$12.50 .*typed in from the Co
 # a key is never written outside secrets.env
 leaks=$(grep -rl "sk-fake" "$BDIR" 2>/dev/null | grep -v "secrets.env$")
 [[ -z "$leaks" ]] && ok "no key value in any file under ORCH_HOME except secrets.env" || bad "a key is stored in: $leaks"
+
+# spent outside orch (orch status set outside_orch=on): what the account lacks beyond our count of a top-up
+OUT_OUT=$($PY -B - "$(native "$PLUGIN/bin/orch")" "$(native "$T/outside")" <<'OUTSIDE_TEST'
+import datetime as dt, importlib.machinery, importlib.util, json, os, sys, traceback
+from pathlib import Path
+from unittest import mock
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+orch, base = sys.argv[1], Path(sys.argv[2])
+home, proj, other = base / "home", base / "proj", base / "other"
+for d in (home, proj, other):
+    d.mkdir(parents=True)
+os.environ.update(ORCH_HOME=str(home), ORCH_PROJECT_DIR=str(proj), ORCH_BALANCE="off", DEEPSEEK_API_KEY="sk-fake-outside")
+for k in ("ORCH_WORKER", "ORCH_PROFILES", "ORCH_LEAD", "ORCH_LEAD_PRIVATE", "ORCH_USAGE_LOG"):
+    os.environ.pop(k, None)
+loader = importlib.machinery.SourceFileLoader("outside_orch", orch)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("outside_orch", loader))
+loader.exec_module(m)
+NOW = dt.datetime.now().astimezone()
+ago = lambda **kw: (NOW - dt.timedelta(**kw)).isoformat()
+
+
+def show(limit=20, spent=5.0, account=10.66, at=None, currency="USD", reset="manual", start=None, option=True,
+         elsewhere=0.0, own_limit=False, entry=None, defaults=None, project=None, records=None, live=(), sessions=None):
+    """(terminal, phone) of the API keys block with these figures."""
+    scope = {"limit": limit, "reset": reset}
+    limits = {"version": 1, "defaults": defaults or {}, "global": {"deepseek": scope} if scope["limit"] else {}, "projects": {},
+              "baselines": {"global": {"deepseek": start or ago(hours=5)}}}
+    if project is not None:
+        limits["projects"][m.canon_path(proj)] = {"deepseek": {"limit": project, "reset": "manual"}}
+        limits["baselines"][m.canon_path(proj)] = {"deepseek": ago(hours=5)}
+    (home / "sessions.json").write_text(json.dumps(sessions or {}), encoding="utf-8")
+    if own_limit:
+        limits["projects"][m.canon_path(other)] = {"deepseek": {"limit": 50, "reset": "manual"}}
+    (home / "spend_limits.json").write_text(json.dumps(limits), encoding="utf-8")
+    rec = {"deepseek": entry or {"amount": account, "currency": currency, "at": at or ago(minutes=5)}}
+    (home / "balances.json").write_text(json.dumps(rec), encoding="utf-8")
+    (home / "status.json").write_text(json.dumps({"version": 1, "outside_orch": option}), encoding="utf-8")
+    records = [{"id": "r1", "label": "deepseek", "project": m.canon_path(proj), "ts": ago(hours=1), "cost": spent},
+               {"id": "r2", "label": "deepseek", "project": m.canon_path(other), "ts": ago(hours=1), "cost": elsewhere}] + \
+        [dict({"label": "deepseek", "project": m.canon_path(proj)}, **r) for r in records or []]
+    runs = [(rid, {"label": "deepseek", "project": str(proj), "started": began}, "running", None, cost)
+            for rid, began, cost in live]
+    with mock.patch.object(m, "spend_cache_update", lambda: (records, None)), \
+            mock.patch.object(m, "live_runs", lambda strict=False: runs), \
+            mock.patch.object(m, "now", lambda: NOW):              # a slow machine must not change a live run's share
+        block = m.api_keys_block(proj)
+    return m.status_text([block], width=None), m.status_html([block])
+
+
+def check(name, fn):
+    try:
+        fn()
+        print("ok|" + name)
+    except Exception:
+        print("bad|" + name + " :: " + traceback.format_exc().replace("\n", " / ").replace("|", "/"))
+
+
+def nothing(**kw):
+    text, phone = show(**kw)
+    assert "API keys" in text and "spent outside" not in text + phone, (kw, text)
+
+
+def shown():
+    text, phone = show()
+    lines = [l.strip() for l in text.split("\n")]
+    i = [n for n, l in enumerate(lines) if l.startswith("account $10.66")][0]
+    assert lines[i + 1] == "≈$4.34 spent outside orch", text
+    assert "\naccount $10.66\n≈$4.34 spent outside orch" in phone, phone
+    failed = {"amount": 10.66, "currency": "USD", "at": ago(minutes=5), "error": {"message": "no answer", "at": ago(minutes=1)}}
+    text = " ".join(show(entry=failed)[0].split())
+    assert "ago) ≈$4.34 spent outside orch last fetch failed: no answer" in text, text
+
+
+def thresholds():
+    nothing(limit=10, spent=1.0, account=8.91)                   # $0.09
+    assert "≈$0.10 spent" in show(limit=10, spent=1.0, account=8.90)[0]
+    nothing(limit=20, spent=10.0, account=9.51)                  # $0.49, under 5% of $10
+    assert "≈$0.50 spent" in show(limit=20, spent=10.0, account=9.50)[0]
+    nothing(account=15.0)                                         # none
+    nothing(account=18.0)                                         # the account holds more than our count leaves
+
+
+def other_cases():
+    nothing(at=ago(hours=6))                                      # the figure is older than the counter
+    nothing(reset="month")
+    nothing(limit="off")
+    nothing(currency="CNY")
+    nothing(entry={"error": {"message": "no answer", "at": ago(minutes=1)}})
+
+
+def says(usd, **kw):
+    text, _ = show(**kw)
+    assert "≈$%.2f spent outside orch" % usd in text, (usd, kw, text)
+
+
+def led():
+    """What a running lead session spends reaches the ledger at its end: until then the gap may be its own."""
+    entry = lambda lead, **kw: {"s1": {"seen": ago(**kw), "since": ago(hours=3), "kind": "session", "lead": lead, "project": "p"}}
+    nothing(sessions=entry("deepseek", minutes=2))
+    says(4.34, sessions=entry("deepseek@work", minutes=2))         # another key's
+    says(4.34, sessions=entry(None, minutes=2))                    # led by Claude
+    says(4.34, sessions=entry("deepseek", minutes=20))             # crashed: not seen lately, no process known
+    act = home / "activity"
+    act.mkdir(exist_ok=True)
+    (act / "s1.jsonl").write_text(json.dumps({"t": ago(hours=2), "e": "start"}) + "\n", encoding="utf-8")
+    pid = {"pid": 4242, "pid_t": None}
+    for alive in (True, False):                                    # quiet for hours: its process decides
+        with mock.patch.object(m, "activity_read", lambda path: ([], pid)), \
+                mock.patch.object(m, "activity_pid_alive", lambda *a: alive):
+            (nothing if alive else lambda **kw: says(4.34, **kw))(sessions=entry("deepseek", hours=2))
+    (act / "s1.jsonl").unlink()
+    for lead, hidden in (("DeepSeek", True), ("deepseek@work", False)):
+        with mock.patch.dict(os.environ, {"ORCH_LEAD": lead}):
+            assert m.scope_leads("deepseek") is hidden, lead
+
+
+def measured():
+    """The account is compared with what orch had spent when it was read, 5 minutes ago."""
+    run = lambda began, ended, cost: {"id": "r3", "ts": ago(minutes=ended), "from": ago(minutes=began), "cost": cost}
+    says(4.34, records=[run(4, 1, 3.0)])                           # a run after the reading does not shrink the gap
+    says(3.34, records=[run(20, 6, 1.0)])                          # one before it is orch's
+    says(3.34, records=[run(20, 1, 1.0)])                          # one across it counts whole: never too much outside
+    nothing(records=[run(20, 1, 4.34)])
+    says(3.34, records=[{"sid": "lead", "ts": ago(minutes=1), "cost": 1.0}])     # a lead session: its start is not known
+    says(4.34, live=[("r4", ago(minutes=4), 3.0)])                 # in progress, begun after the reading
+    says(3.34, live=[("r4", ago(minutes=10), 2.0)])                # its share before the reading: half
+    says(3.34, live=[("r4", "", 1.0)])                             # no start known: whole
+    says(3.34, live=[("r3", ago(minutes=10), 1.0)], records=[run(10, 1, 1.0)])    # ended meanwhile: once
+    says(4.34, records=[{"id": "r5", "ts": ago(hours=6), "cost": 3.0}])           # before the counter's start
+
+
+def own_limit_only():
+    nothing(limit=None, spent=1.0, account=4.0)                    # the built-in default, $10
+    nothing(limit=None, spent=1.0, account=4.0, defaults={"limit": 20, "reset": "manual"})
+    says(5.0, limit=10, spent=1.0, account=4.0)                    # the same figure, set for the key
+    says(5.0, limit=None, project=10, spent=1.0, account=4.0)      # or for the key in this project
+    nothing(limit=20, project=10, spent=1.0, account=4.0)          # a project's share of an account with a limit
+
+
+def off():
+    with mock.patch.object(m, "api_key_outside_fact", side_effect=AssertionError("asked while off")):
+        a = show(option=False)
+        (home / "status.json").unlink()
+        with mock.patch.object(Path, "write_text", lambda *a, **k: 0), \
+                mock.patch.object(m, "spend_cache_update", lambda: ([{"id": "r1", "label": "deepseek",
+                                  "project": m.canon_path(proj), "ts": ago(hours=1), "cost": 5.0}], None)):
+            block = m.api_keys_block(proj)
+    assert a == (m.status_text([block], width=None), m.status_html([block])) and "outside" not in "".join(a), a
+
+
+def other_counter():
+    text, _ = show(own_limit=True, elsewhere=1.0)
+    assert "≈$3.34 spent outside orch" in text, "another project's own counter is orch's spending too: " + text
+    nothing(own_limit=True, elsewhere=4.34)
+
+
+check("outside orch: the gap between our count and the account, after the account, in the terminal and on the phone", shown)
+check("outside orch: nothing under $0.10 or under 5% of our own spent, nor when the account holds more", thresholds)
+check("outside orch: nothing for an account older than the counter, a monthly counter, no limit, another currency", other_cases)
+check("outside orch: what orch spent on another project's own counter is not outside", other_counter)
+check("outside orch: nothing while a session led by the key runs; a crashed lead does not silence it", led)
+check("outside orch: compared at the time of the account's figure; a run across it counts whole", measured)
+check("outside orch: only with a limit set for the key itself, not the default one", own_limit_only)
+check("outside orch off: the API keys block stays as it is", off)
+print("end|")
+OUTSIDE_TEST
+)
+_out_rc=$?
+[[ $_out_rc -eq 0 ]] && grep -q '^end|' <<< "$OUT_OUT" && ok "the outside-orch checks all ran" \
+  || { bad "the outside-orch checks stopped early (rc=$_out_rc)"; tail -20 <<< "$OUT_OUT"; }
+while IFS='|' read -r _kind _name; do
+  [[ -n "$_kind" && "${_kind%$'\r'}" != end ]] || continue
+  [[ "$_kind" == ok ]] && ok "${_name%$'\r'}" || bad "${_name%$'\r'}"
+done <<< "$OUT_OUT"

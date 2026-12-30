@@ -62,6 +62,12 @@ def build_parser():
     s = sub.add_parser("status", help="availability + open handoffs")
     s.add_argument("--brief", action="store_true")
     s.set_defaults(fn=cmd_status)
+    ss = s.add_subparsers(dest="action")
+    x = ss.add_parser("set", help="FIELD=on|off … (%s; an empty value restores the default)" % ", ".join(
+        f for f, _, _ in STATUS_OPTIONS))
+    x.add_argument("pairs", nargs="*", metavar="FIELD=on|off")
+    x = ss.add_parser("settings", help="what orch status shows: each option, its value and what it does")
+    x.add_argument("--json", action="store_true")
 
     q = sub.add_parser("quota", help="provider availability")
     qs = q.add_subparsers(dest="action", required=True)

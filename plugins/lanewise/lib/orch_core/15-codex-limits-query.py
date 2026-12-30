@@ -149,7 +149,7 @@ def codex_ask_and_store(home, prof, where=None):
     got = codex_ask_limits(prof, where or project_dir())
     if not got:
         return False
-    codex_store(home, now(), got[0], got[1], None)
+    codex_store(home, now(), got[0], got[1], None, asked=True)
     return True
 
 

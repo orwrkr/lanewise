@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.65.0
+
+- **The pinned Telegram status stays fresh during a long turn.** It was refreshed only at the end of a turn and with a
+  change, so for an hour of work it showed what was known when the prompt was sent. A tool call now queues it too once
+  the pinned message is `pinned_min` minutes old, at most once in that time. It only edits the pinned message, and the
+  end of the turn does not wait for the interval after such a refresh.
+- **A pinned status is no longer lost or stuck.** A turn that ended while the status was being sent got no update of its
+  own; one queued by a sender that was then killed waited for the next message; and after the computer's clock was set
+  back, the updates stopped until it caught up.
+- **Work and idle time of the day in the status.** `orch status set yesterday=on today=on` adds a block `Activity (this
+  project)` to `orch status` and the pinned Telegram status: `Today  work 1h 53m · idle 20h 15m`, the figures of `orch
+  activity --totals`. `overlap=off` counts the time when several sessions run at once only once.
+- **Options for what the status shows.** `orch status set FIELD=on|off …` and `orch status settings [--json]`, kept per
+  machine in `~/.lanewise/status.json`: `yesterday`, `today`, `overlap`, `outside_orch`. By default the status shows what
+  it did before.
+- **What was spent on a key outside `orch`** (`outside_orch=on`): `≈$4.34 spent outside orch` after the account's balance,
+  when a prepaid key's account holds less than `orch`'s own count leaves of the limit set for the key, by at least $0.10
+  and 5% of what `orch` spent.
+- **A Codex 5-hour window nobody has begun no longer shows a reset time.** Codex reports it as 0% with a reset "5 hours
+  from now", which moves with every question. The row now reads `0% used, not started: 5 hours from the first request`,
+  the status line `5h 0% not started`.
+- **Waiting for a Codex reset counts as waiting.** A background `orch quota wait …` was taken for work in `orch activity`
+  when its description named Codex; its command decides now. A command that does more than wait still goes by its words.
+- For contributors: the check for private names no longer takes a folder that only holds the projects (`Projects`,
+  `repos`, `src`) for the name of one, when project rules are kept on it.
+
 ## 0.64.0
 
 - **An early reset of the Codex limits now reaches every session while it works.** OpenAI sometimes resets the Codex

@@ -401,6 +401,69 @@ def api_key_account_facts(scope, entry, phone=False):
     return facts
 
 
+OUTSIDE_MIN_USD = 0.10        # a gap under this, or under this share of our own spent, is the error of our estimate
+OUTSIDE_MIN_SHARE = 0.05
+
+
+def api_key_outside_fact(config, scope, where, limit, entry):
+    """'≈$4.34 spent outside orch' (the option `outside_orch` of `orch status set`): how much less the provider's
+    account held when it was read than what orch had spent until then leaves of the top-up. None without a manual
+    counter and a limit of the scope's own (the default limit is no top-up), or an account figure in USD the provider
+    gave after the counter's start; for a gap within the error of our estimate; and while a session led by the scope
+    runs, whose spending reaches the ledger only at its end."""
+    if limit is None or resolve_reset(config, scope, where) != "manual" \
+            or scope.partition("@")[0] not in BALANCE_PROVIDERS or not spend_limit_own(config, scope, where):
+        return None
+    known, start = balance_known(entry), counter_start(config, scope, where)
+    at = parse_iso(str(entry.get("at") or "")) if known else None
+    if at is None or known[1].upper() != "USD" or start is None or at <= start or scope_leads(scope):
+        return None
+    own = spent_until(scope, start, at)
+    gap = round(limit - own - known[0], 4)
+    if gap < OUTSIDE_MIN_USD or gap < OUTSIDE_MIN_SHARE * own:
+        return None
+    return "≈$%.2f spent outside orch" % gap
+
+
+def spend_limit_own(config, scope, where):
+    """True when the limit of `scope` in a directory is set for the scope itself, in its global or its project entry.
+    Not in both: a project's limit beside a global one is a share of the same account, not what it held."""
+    entries = ((_project_settings(config, spend_where(where)) or {}).get(scope), (config.get("global") or {}).get(scope))
+    return sum(isinstance(e, dict) and e.get("limit") is not None for e in entries) == 1
+
+
+def scope_leads(scope):
+    """True while a session led by `scope` runs: this one, or one of sessions.json that is live (session_live), so a
+    lead that crashed does not count for ever."""
+    if (os.environ.get("ORCH_LEAD") or "").strip().lower() == scope.lower():
+        return True
+    data, t = read_json(SESSIONS_FILE, {}), now()
+    return any(isinstance(e, dict) and str(e.get("lead") or "").strip().lower() == scope.lower()
+               and session_live(sid, e, t) for sid, e in (data.items() if isinstance(data, dict) else []))
+
+
+def spent_until(scope, start, at):
+    """Dollars orch spent on `scope` from `start` to `at`, on every counter (a project's own limit too: it is one
+    account). A run in progress counts its share before `at` (share_after). A record of the ledger from after `at`
+    counts not at all when its run began after `at`, else whole: how its cost was spread is not known (nor when a lead
+    session began), and too much here only makes the gap smaller, while too little would invent spending outside orch.
+    It lasts until the next reading, which the end of every run asks for."""
+    runs = [r for r in live_runs() if r[1].get("label") == scope]      # first the list, then the ledger (scope_runs)
+    records, _ = spend_cache_update()
+    logged = {r.get("id") for r in records if r.get("id")}
+    t, total = now(), 0.0
+    for rid, entry, _, _, cost in runs:
+        began = parse_iso(str(entry.get("started") or ""))
+        if rid not in logged:
+            total += cost * (1.0 - share_after(began, t, at) if began else 1.0)
+    for r in records:
+        ts, began = parse_iso(str(r.get("ts") or "")), parse_iso(str(r.get("from") or ""))
+        if r.get("label") != scope or (ts is not None and ts < start) or (began is not None and began >= at):
+            continue
+        total += float(r.get("cost") or 0)
+    return total
+
+
 def api_key_phone_fact(fact):
     """A fact of a key on the phone: without its secondary note, and without the parenthesis past 40 characters."""
     fact = fact.split(" · ")[0]
@@ -410,8 +473,9 @@ def api_key_phone_fact(fact):
 def api_keys_block(where):
     """The 'API keys' block of `orch status` and the Telegram status: one entry per API-billed scope active in the
     directory, whether or not the provider has been asked — our estimate and limit (orch's own runs), the provider's
-    figure for the account with its age, the last failed fetch or that there is no balance API, a session budget, a
-    fallback. A Claude plan's API credits have their own block (credits_blocks). Never fails: None."""
+    figure for the account with its age, what was spent outside orch (an option), the last failed fetch or that there
+    is no balance API, a session budget, a fallback. A Claude plan's API credits have their own block
+    (credits_blocks). Never fails: None."""
     try:
         active = [(prof, scope) for prof, scope in active_profiles(where) if scope]
         notes = {prof.label: "fallback for %s (%s)" % (scope_name("%s@%s" % (prof.provider, prof.fallback_from)),
@@ -420,6 +484,7 @@ def api_keys_block(where):
         shown, cache = shown_api_scopes(where)
         rows = {prof.label: (scope, spent, limit) for prof, scope, spent, limit, _ in shown}
         config = load_spend_limits()[0]
+        show_outside = status_option("outside_orch")
         block = status_block("API keys")
         level, advice = 0, []
         for prof, _ in active:
@@ -432,6 +497,11 @@ def api_keys_block(where):
                 fact, note = api_key_spend_fact(config, scope, where, spent, limit)
                 facts = [fact + (" · " + note if note else "")] + api_key_account_facts(scope, cache.get(scope))
                 phone = [fact] + api_key_account_facts(scope, cache.get(scope), phone=True)
+                outside = quietly(api_key_outside_fact, config, scope, where, limit, cache.get(scope)) \
+                    if show_outside else None
+                if outside:                                # after the spend and the account
+                    facts.insert(2, outside)
+                    phone.insert(2, outside)
                 ratio = spent / limit if limit else None
                 blocked = _blocked_now(scope)
                 if ratio is not None and ratio >= 1:

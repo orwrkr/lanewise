@@ -510,7 +510,9 @@ gets an event, the same block, when it changes:
 `orch status` shows each source as such a block (plan credits, Codex, API keys, local models, private paths,
 restrictions, profiles, manual tasks), its verdict in the heading (`🔵 SURPLUS` spend it, `🟡 TIGHT` conserve,
 `🔴 TIGHT (exhausted)` a limit or the money used up, `🟢 OK`), one fact per line and the advice after `→`; `orch status --brief` (the session start) the
-same with less detail, and the Telegram status the same blocks in short lines for a phone. The numbers come from Claude Code itself, which passes them to the status line command (`rate_limits`). Set Lanewise's
+same with less detail, and the Telegram status the same blocks in short lines for a phone. `orch status set
+yesterday=on today=on` adds the work and idle time of those days, `outside_orch=on` what was spent on a key outside
+`orch`; `orch status settings` lists the options. The numbers come from Claude Code itself, which passes them to the status line command (`rate_limits`). Set Lanewise's
 command as your status line once, in `~/.claude/settings.json`:
 
 ```json
@@ -963,6 +965,7 @@ Effort levels change too: check `/model` in Claude Code and in Codex, the Antigr
 | `~/.lanewise/watch.json` | each session's limit-watch answer (pause until the reset, continue, continue-session) and the limits it answered for; removed at SessionEnd or once the session has been quiet for 7 days |
 | `~/.lanewise/promotions.json` | the limit promotions you recorded (`orch promo`): windows in which usage counts at a factor, free limit resets with their deadline, when you plan to use one, when one was used and which reminders were given; local only, nothing is fetched or sent for it |
 | `~/.lanewise/balances.json` | each API key's account balance as its provider reported it, and when (`orch balance`); and, for a Claude plan's API credits, the figure you typed in from the Console (`orch balance SCOPE --set`), with what each run going at that time had spent by then |
+| `~/.lanewise/status.json` | what `orch status` and the pinned Telegram status show beyond the default (`orch status set`): on/off per option |
 | `~/.lanewise/telegram.json` | Telegram settings per project (`orch telegram`): on/off, the variable name holding the bot token or the channel plugin's folder (`key` / `channel_dir`), chat, label, digest size, and the `waiting` and `status` modes |
 | `~/.lanewise/telegram_state.json` | the Telegram outbox: messages the hooks queued until the detached sender sends them, the last send result and error per project, and the pinned status message's ID |
 | `~/.lanewise/spend_limits.json` | spend limits, their mode and reset, per scope (`orch spend`) |

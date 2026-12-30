@@ -827,3 +827,51 @@ out=$(slept win.xml)
 same "$(spans "$out")" "work: 09:01-09:05 turn, 09:05-10:00 background work, 10:00-10:30 the operator's time, 11:00-12:00 background work, 12:00-12:10 turn | idle: 09:00-09:01 waiting for the operator, 12:10-12:30 waiting for the operator | undecided: " \
   "fix over sleep: the span is running time with the operator's class"
 same "$(asleep "$out")" "10:30-11:00 21:10-21:20 22:30-23:30 6000" "fix over sleep: the rest of the span stays asleep"
+
+# a background shell that is only `orch quota wait …` waits, whatever its description names; a compound command does not
+out=$(CLAUDE_CODE_SESSION_ID=sess-cls $ORCH hook post-tool <<<'{"session_id":"sess-cls","tool_name":"Bash","tool_input":{"command":"orch quota wait codex --timeout +24h","description":"Codex review once the limits are back","run_in_background":true},"tool_response":{"backgroundTaskId":"bq4"},"duration_ms":30}')
+contains "$out" "background task bq4 counts as waiting (the session is idle) while the session waits (by its command)" \
+  "orch quota wait in the background counts as waiting, by its command"
+contains "$out" "orch activity mark bq4 work" "…and the notice says how to correct it"
+$PY -B - "$(native "$PLUGIN/bin/orch")" "$(native "$T/quota-wait")" <<'EOF' && ok "orch quota wait: a path, .cmd and arguments wait; a compound command, another command and a monitor go by their words; a mark overrides" || bad "orch quota wait is classed wrong"
+import datetime as dt, importlib.machinery, importlib.util, json, os, sys
+from pathlib import Path
+base = Path(sys.argv[2]); base.mkdir(parents=True)
+os.environ["ORCH_HOME"] = str(base / "home")
+loader = importlib.machinery.SourceFileLoader("wait_orch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wait_orch", loader))
+loader.exec_module(m)
+desc = "Codex review once the limits are back"
+drive = "C" + ":"
+cls = lambda command, ttype="shell", d=desc: m.activity_task_class(ttype, d, command)
+for command in ("orch quota wait codex", "orch quota wait", "  orch quota wait codex --every 20 --timeout +24h \n",
+                "/opt/x/bin/orch quota wait codex", "~/.local/bin/orch quota wait codex", '"/path with space/orch" quota wait codex',
+                "orch.cmd quota wait codex", "%s\\tools\\orch.cmd quota wait codex" % drive, "& '%s\\my tools\\orch.cmd' quota wait codex" % drive,
+                "orch quota wait codex > wait.log 2>&1"):
+    assert cls(command) == ("wait", "command"), command
+    assert cls(command, d="Run the tests") == ("wait", "command"), command
+for command in ("orch quota wait codex && orch run codex x", "orch quota wait codex; pytest", "orch quota wait codex | tee log",
+                "orch quota wait codex\norch run codex x", "orch quota wait codex & pytest", "orch quota wait codex || pytest",
+                "orch quota wait $(pytest)", "orch quota wait `pytest`", "pytest; /bin/orch quota wait codex", "cd x && orch quota wait codex",
+                "orch quota waiting", "orch quota refresh", "orch run codex x", "myorch quota wait codex", "echo orch quota wait codex", ""):
+    assert cls(command) == ("work", "words"), command
+assert cls("orch quota wait codex", "monitor") == ("work", "words") and cls("orch quota wait codex", "subagent")[0] == "work"
+
+# the transcript alone, and the report: a wait on a limit even where its words name the operator; the mark wins
+z = lambda mi: dt.datetime(2025, 10, 10, 9, mi).astimezone().astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+rows = [{"type": "user", "timestamp": z(0), "cwd": str(base), "origin": {"kind": "human"}, "message": {"content": "go"}},
+        {"type": "assistant", "timestamp": z(1), "message": {"content": [{"type": "tool_use", "id": "u1", "name": "Bash", "input": {
+            "command": "orch quota wait codex", "description": "Codex review of the operator's file", "run_in_background": True}}]}},
+        {"type": "user", "timestamp": z(1), "message": {"content": [{"type": "tool_result", "tool_use_id": "u1",
+            "content": "Command running in background with ID: bw9"}]}},
+        {"type": "system", "subtype": "turn_duration", "timestamp": z(2)},
+        {"type": "user", "timestamp": z(30), "origin": {"kind": "human"}, "message": {"content": "more"}},
+        {"type": "system", "subtype": "turn_duration", "timestamp": z(31)}]
+tr = base / "s.jsonl"
+tr.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+events, _ = m.activity_transcript(tr)
+wait = [iv for iv in m.activity_intervals(events) if iv["cls"] == "idle"][0]
+assert wait["kind"] == "task" and "bw9 Codex review" in wait["detail"] and (wait["e"] - wait["s"]).total_seconds() == 28 * 60, wait
+mark = {"e": "mark", "task": "bw9", "cls": "work", "_t": events[0]["_t"], "_i": 99}
+assert not [iv for iv in m.activity_intervals(sorted(events + [mark], key=lambda r: r["_t"])) if iv["cls"] == "idle"], "a mark overrides it"
+EOF

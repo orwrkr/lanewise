@@ -11,7 +11,8 @@ account, no server, no telemetry and no analytics, and nothing about you or your
   providers' model lists and the version each model family ran (`models.json`: profile labels, model names, the
   times of each read and the text of a failed one; no key), each
   session's answer to the limit-watch question (`watch.json`), the limit promotions you record with `orch promo`
-  (`promotions.json`: factors, dates, your notes; no request is made for them), the runs in progress (`runs_live.json`:
+  (`promotions.json`: factors, dates, your notes; no request is made for them), what the status shows
+  (`status.json`: on or off per option), the runs in progress (`runs_live.json`:
   run ID, folder, provider, model, project, start and `--max-usd` cap, removed as each run ends), the usage log (which model did what, and how many
   tokens it spent), the daily totals: per day, project, provider, model and account the tokens and the estimated
   cost, with the subscription limit points used and each day's first and last account balance, kept for two months,

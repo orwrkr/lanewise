@@ -239,13 +239,25 @@ changes these settings.
 - **`change`** — a message whenever the hooks detect a change: the Claude budget mode, the Codex mode, spend at
   80% or 100%, the limit-watch question, the end of a pause, a move to a fallback profile. A pause itself sends no
   message: the reminder repeated at each prompt only refreshes the pinned status, which shows the pause.
-- **`pinned`** — the live status message: the Claude block, the pause, the plan credits, Codex, the API keys, this
-  session's tokens and which side to spend first when both would expire, rebuilt from saved state. It is edited in place when the text changes and the last update is at least
+- **`pinned`** — the live status message: the Claude block, the pause, the plan credits, Codex, the API keys, the
+  work and idle time of the day (off by default, below), this session's tokens and which side to spend first when both
+  would expire, rebuilt from saved state. It is refreshed at the end of each turn, with a change, and during a long
+  turn by a tool call, at most every `pinned_min` minutes. It is edited in place when the text changes and the last update is at least
   `pinned_min` minutes old (edits make no push notification); the first time, or when the message is gone, a new one
   is sent and pinned silently. Once the message is a day old, the next change goes into a new message pinned in its
   place, so the status does not sink far up the chat; the old one is unpinned and stays in the history (if the new one
   cannot be pinned, the old pin stays). A change during the interval stays queued and the waiting flusher sends the
-  newest status after the interval.
+  newest status after the interval. One exception: when the last update was such a refresh during a turn, the end of
+  the turn does not wait for the interval, once.
+
+  With `orch status set yesterday=on today=on` (`orch guide settings`) it also shows how long this project's sessions
+  worked and waited:
+
+  ```
+  Activity (this project)
+  Yesterday: work 5h 10m · idle 3h 02m
+  Today: work 1h 53m · idle 20h 15m
+  ```
 - **`ask`** — allows the status on request: `orch telegram send --status`. It does nothing by itself.
 
 ### Sending and errors

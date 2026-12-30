@@ -1,5 +1,107 @@
 # ───────────────────────── status / doctor ─────────────────────────
 
+# What `orch status` and the pinned Telegram status show beyond the default is chosen per machine in
+# ~/.lanewise/status.json (`orch status set FIELD=on|off`).
+STATUS_FILE = ORCH_HOME / "status.json"
+STATUS_OPTIONS = (             # field, default, what it does
+    ("yesterday", False, "work and idle time of yesterday, this project's sessions"),
+    ("today", False, "work and idle time of today so far, this project's sessions"),
+    ("overlap", True, "on: every session's own time adds up; off: time when several sessions run at once counts once"),
+    ("outside_orch", False, "what was spent on an API key outside orch, estimated from the account's balance"),
+)
+
+
+def status_options():
+    """({field: value}, error) of status.json: the default for a field that is not set or not on/off, and all defaults
+    with the error for a file that cannot be read."""
+    try:
+        data, error = read_json(STATUS_FILE, {}), None
+    except StateError as ex:
+        data, error = {}, str(ex)
+    return {f: data[f] if isinstance(data.get(f), bool) else default for f, default, _ in STATUS_OPTIONS}, error
+
+
+def status_option(field):
+    return status_options()[0][field]
+
+
+def cmd_status_set(pairs):
+    """orch status set FIELD=on|off …: all of them or none; an empty value restores the default."""
+    fields = ", ".join(f for f, _, _ in STATUS_OPTIONS)
+    if not pairs:
+        raise SystemExit("orch: orch status set FIELD=on|off … (fields: %s; an empty value restores the default)" % fields)
+    changes = {}
+    for pair in pairs:
+        field, sep, value = pair.partition("=")
+        field, value = field.strip().lower(), value.strip().lower()
+        if not sep:
+            raise SystemExit("orch: %r is not FIELD=on|off (fields: %s)" % (pair, fields))
+        if field not in [f for f, _, _ in STATUS_OPTIONS]:
+            raise SystemExit("orch: unknown status option %r (options: %s)" % (field, fields))
+        if value not in ("", "on", "yes", "true", "1", "off", "no", "false", "0"):
+            raise SystemExit("orch: %s=on|off (an empty value restores the default), got %r" % (field, value))
+        changes[field] = None if not value else value in ("on", "yes", "true", "1")
+    with state_lock(ORCH_HOME / ".state.lock"):
+        data = dict({"version": 1}, **read_json(STATUS_FILE, {}))      # unreadable: StateError, nothing overwritten
+        for field, value in changes.items():
+            if value is None:
+                data.pop(field, None)
+            else:
+                data[field] = value
+        write_json(STATUS_FILE, data)
+    values = status_options()[0]
+    print("Status options: %s." % ", ".join("%s %s" % (f, "on" if values[f] else "off") for f, _, _ in STATUS_OPTIONS))
+    return 0
+
+
+def cmd_status_settings(as_json):
+    values, error = status_options()
+    if as_json:
+        print(json.dumps({"file": str(STATUS_FILE), "error": error, "options": [
+            {"field": f, "value": values[f], "default": default, "is_default": values[f] == default, "shows": what}
+            for f, default, what in STATUS_OPTIONS]}, ensure_ascii=False, indent=2))
+        return 0
+    if error:
+        print("orch: warning: %s; the defaults are in use" % error, file=sys.stderr)
+    print("Status options of this machine (orch status set FIELD=on|off; an empty value restores the default):")
+    for f, default, what in STATUS_OPTIONS:
+        print("  %-13s %-4s %-10s %s" % (f, "on" if values[f] else "off",
+                                         "(default)" if values[f] == default else "", what))
+    return 0
+
+
+def status_minutes(sec):
+    """'5h 10m', '53m', '0m': whole minutes, cut off as `orch activity` cuts its hours and minutes."""
+    h, m = divmod(int(sec) // 60, 60)
+    return "%dh %02dm" % (h, m) if h else "%dm" % m
+
+
+def status_day_block(where):
+    """The work and idle time of yesterday and today (local days) of the sessions of a directory's project, the figures
+    of `orch activity --totals`; None with both options off. Reading a long history takes seconds: never in the status
+    line, a hook or the brief status."""
+    values = status_options()[0]
+    t = now()
+    shown = [(label, (t.date() - dt.timedelta(days=back)).isoformat())
+             for field, label, back in (("yesterday", "Yesterday", 1), ("today", "Today", 0)) if values[field]]
+    if not shown:
+        return None
+    _activity_sleep_memo.clear()       # a flusher may have lived through a sleep since it last read them
+    totals = activity_totals([day for _, day in shown], project=canon_path(project_root(where)), now_t=t)
+    found = {d["day"]: d for d in totals["days"]}
+    block = status_block("Activity (this project)")
+    for label, day in shown:
+        d = found.get(day)
+        if d is None:
+            status_row(block, label, "no session ran")
+            continue
+        d = d if values["overlap"] else d["all_sessions"]
+        status_row(block, label, "work %s · idle %s%s" % (
+            status_minutes(d["work"]), status_minutes(d["idle"]),
+            " · undecided %s" % status_minutes(d["undecided"]) if d["undecided"] >= 60 else ""))
+    return block
+
+
 def restrictions_block(data):
     """The availability restrictions, one per key; without any, that fact as the heading."""
     if not data["entries"]:
@@ -70,7 +172,9 @@ def status_blocks(brief):
     blocks.append(api_keys_block(project_dir()))
     if private:
         del blocks[paid:]
-    else:                              # a family that moved to a newer version: shown once
+    if not brief:                      # a session start must not wait for it
+        blocks.append(quietly(status_day_block, project_dir()))
+    if not private:                    # a family that moved to a newer version: shown once
         blocks.append(quietly(model_news_block))
     blocks.append(quietly(local_status_block, project_dir()))
     blocks.append(quietly(private_status_block, project_dir()))
@@ -94,6 +198,12 @@ def status_blocks(brief):
 
 
 def cmd_status(a):
+    """orch status [--brief] | set FIELD=on|off … | settings [--json]"""
+    action = getattr(a, "action", None)
+    if action == "set":
+        return cmd_status_set(a.pairs)
+    if action == "settings":
+        return cmd_status_settings(a.json)
     print(status_text(status_blocks(a.brief), brief=a.brief))
     return 0
 

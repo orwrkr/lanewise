@@ -3,6 +3,7 @@
 
 Subcommands
   status                     availability + open handoffs (used by SessionStart hook)
+  status set|settings        what the status shows beyond the default (work and idle of the day, …)
   quota set|clear|show|check provider/model availability (subscription limits, operator away)
   run PROVIDER ...           run an automated executor through adapters/<provider> (codex, deepseek, claude, …)
   launch PROVIDER ...        start Claude Code with another model as the lead (deepseek), optionally without Claude

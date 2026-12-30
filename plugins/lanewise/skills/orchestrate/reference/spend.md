@@ -229,6 +229,14 @@ profile has a `fallback` to that profile.
   spent, 15%) · manual, since Nov 03`, then `account $15.09 (3m ago)`, or `no balance API`, or `last fetch failed:
   ...`. A Claude plan's API credits have a block of their own. `orch spend` has an `account` column. The warning at 80%
   (the block's verdict and `→` line in `orch status`) and the 💡 events are unchanged.
+- **Spent outside `orch`** (`orch status set outside_orch=on`, off by default): for a key with a manual counter and a
+  limit set for it (`orch spend limit SCOPE N`; the default $10 is no top-up, nor is a project's limit beside a global
+  one), `≈$4.34 spent outside orch` after the
+  account in `orch status` and on the phone: the limit less the account, less what `orch` had spent when the account was
+  read. It shows only for a USD balance read after the counter began, and from $0.10 and 5% of our own spent (less is
+  the estimate's error). It is right only if the limit is what the account held when the counter began; another key of
+  the same account counts as outside. While a session led by the key runs, nothing shows: its spending is recorded at
+  its end (a lead session that crashed left none, so its spending counts as outside).
 - **When fetched**: `orch balance [SCOPE …] [--json]` always; `orch status` (its active scopes) and `orch spend` (every
   key) when the figure is older than 10 minutes; the end of each `orch run` for its scope; SessionStart and every user
   prompt start a detached `orch balance --quiet` when any key with a balance API is stale, at most one fetch every two

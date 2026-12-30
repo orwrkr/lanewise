@@ -411,6 +411,9 @@ The limits appear as a block after the Claude ones in `orch status`:
    → treat Codex as low; offload to other providers
 ```
 
+A 5-hour window no request has begun has no reset time yet (Codex reports 0% and "now + 5 hours", which moves with every
+question): the row reads `0% used, not started: 5 hours from the first request`, the status line `5h 0% not started`.
+
 The mode reuses the Claude thresholds (`reserve`, `week_reserve` from the `codex` profile, default 10): **TIGHT**
 when a window's used share is at or above its cap, or its projection at reset is, with the same rule that a weekly
 projection counts only after 24 h of the week and a five-hour projection only after 60 minutes of its window. Codex

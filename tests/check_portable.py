@@ -30,6 +30,9 @@ GENERIC_NAMES = {"root", "user", "admin", "administrator", "runner", "runneradmi
 # `mine` is the profile name the docs give the local lane's models (orch profile set local mine).
 GENERIC_LABELS = {"default", "personal", "work", "main", "off", "inherit", "login", "key", "client", "credits", "mine",
                   "orchestra", "orchestrator", "partitura", "lanewise"}
+# A folder that only holds the projects (rules for all of them are kept on it) names none of them. Only for folders: the
+# same word as a private term, a profile name or a key variable was chosen by the operator and stays private.
+GENERIC_FOLDERS = {"projects", "repos", "repositories", "workspace", "source", "src", "code"}
 STANDARD_KEYS = {"deepseek_api_key", "anthropic_api_key", "anthropic_auth_token", "openai_api_key", "codex_api_key",
                  "gemini_api_key", "google_api_key", "anthropic_credits_key"}
 # A drive path below these is the same on every machine.
@@ -91,6 +94,11 @@ def private_names(root):
     def add(name, source):
         names.setdefault(name, source)
 
+    def add_folder(path, source):
+        name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        if name.lower() not in GENERIC_FOLDERS:
+            add(name, source)
+
     try:
         terms = (home / "private_terms.txt").read_text(encoding="utf-8-sig").splitlines()
     except OSError:
@@ -114,10 +122,10 @@ def private_names(root):
                 add(profile["key"], "a key variable in profiles.json")
     projects = data.get("projects") if isinstance(data.get("projects"), dict) else {}
     for p in projects:
-        add(p.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1], "a folder bound in profiles.json")
+        add_folder(p, "a folder bound in profiles.json")
     rules = data.get("project_rules") if isinstance(data.get("project_rules"), dict) else {}
     for p in rules:
-        add(p.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1], "a folder with project rules in profiles.json")
+        add_folder(p, "a folder with project rules in profiles.json")
     skip = GENERIC_LABELS | STANDARD_KEYS | {root.name.lower()}
     return {n: src for n, src in names.items() if n and len(n) >= 3 and n.lower() not in skip}
 

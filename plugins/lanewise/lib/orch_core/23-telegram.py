@@ -14,6 +14,8 @@
 # left to send, and a hook checks that lock while it holds the home lock: so what a hook queues is either seen by the
 # running flusher or starts a new one. A waiting flusher retries failures and drops them after
 # TELEGRAM_ATTEMPTS attempts or TELEGRAM_MAX_AGE seconds; the last error stays for `orch telegram status`.
+# The pinned status is queued at Stop, with an event, and during a turn by a tool call once pinned_min minutes passed
+# (telegram_midturn); the project's `midturn` in the state is when a tool call last did so.
 
 TELEGRAM_FILE = ORCH_HOME / "telegram.json"
 TELEGRAM_STATE_FILE = ORCH_HOME / "telegram_state.json"
@@ -85,7 +87,7 @@ def telegram_save(data):
 
 
 def telegram_state():
-    """{outbox: [entry], projects: {key: {last, last_error, pinned}}, replied: {sid: time}}; a corrupt file is
+    """{outbox: [entry], projects: {key: {last, last_error, pinned, midturn}}, replied: {sid: time}}; a corrupt file is
     preserved as .corrupt and starts empty (it holds only queued messages and send results)."""
     data = read_json(TELEGRAM_STATE_FILE, {}, recover_corrupt=True)
     out = data if isinstance(data, dict) else {}
@@ -552,8 +554,9 @@ def telegram_codex_block(where):
 
 def telegram_status_text(where, sid=None, transcript=None):
     """The status as Telegram HTML, from the blocks `orch status` renders: Claude (with the pause), the plan credits,
-    Codex, the API keys, this session's tokens, and which to spend first when both the Claude week and the plan
-    credits would expire."""
+    Codex, the API keys, the work and idle time of the day (when it is on: it may take seconds, so this runs in the
+    flusher or a command, never in a hook), this session's tokens, and which to spend first when both the Claude week
+    and the plan credits would expire."""
     blocks = [quietly(telegram_claude_block, where)]
     pause = quietly(watch_pause_line, sid)
     if pause:
@@ -561,6 +564,7 @@ def telegram_status_text(where, sid=None, transcript=None):
     blocks += quietly(credits_blocks, where) or []
     blocks.append(quietly(telegram_codex_block, where))
     blocks.append(quietly(api_keys_block, where))
+    blocks.append(quietly(status_day_block, where))
     counters = session_counters(sid, transcript, where)
     if counters:
         session = status_block("Session in/out")
@@ -658,11 +662,18 @@ def telegram_spawn_flusher():
 
 
 def telegram_pinned_due(pinned, cfg, t=None):
-    """A pinned status may be sent: none yet, another chat, or the last update is pinned_min minutes old."""
+    """A pinned status may be sent: none yet, another chat, or the last update is pinned_min minutes old (or in the
+    future: the clock was set back)."""
     if not isinstance(pinned, dict) or not pinned.get("id") or str(pinned.get("chat")) != str(cfg.get("chat")):
         return True
     at = parse_iso(str(pinned.get("at") or ""))
-    return at is None or ((t or now()) - at).total_seconds() >= int(cfg.get("pinned_min") or 5) * 60
+    return at is None or not 0 <= ((t or now()) - at).total_seconds() < int(cfg.get("pinned_min") or 5) * 60
+
+
+def telegram_stop_passes(e, pinned):
+    """The status of a turn's end does not wait for pinned_min when the last update was a tool call's (midturn): the
+    refresh during the turn must not hold it back. Once: the update it makes is no tool call's."""
+    return bool(e.get("stop") and isinstance(pinned, dict) and pinned.get("midturn"))
 
 
 def telegram_enqueue(key, cfg, entries, sid=None, mark_reply=False, stop=False, digest=None):
@@ -688,8 +699,10 @@ def telegram_enqueue(key, cfg, entries, sid=None, mark_reply=False, stop=False, 
         for e in entries:
             if e["kind"] == "pinned":
                 old = [x for x in state["outbox"] if x.get("kind") == "pinned" and x.get("project") == key]
-                if old:
-                    old[0].update({k: e[k] for k in ("sid", "transcript", "dir") if e.get(k)})
+                if old:                   # `rev`: a flusher that is sending it now must send it again (telegram_apply)
+                    old[0].update({k: e[k] for k in ("sid", "transcript", "dir", "stop") if e.get(k)},
+                                  rev=int(old[0].get("rev") or 0) + 1)
+                    old[0].pop("midturn", None)
                 else:
                     state["outbox"].append(e)
                 due = True
@@ -701,6 +714,43 @@ def telegram_enqueue(key, cfg, entries, sid=None, mark_reply=False, stop=False, 
             return
         write_json(TELEGRAM_STATE_FILE, state)
         spawn = due and not telegram_flusher_running()
+    if spawn:
+        telegram_spawn_flusher()
+
+
+def telegram_midturn_due(state, key, cfg, t):
+    """What a tool call may do for the pinned status: "queue" it (none of the project's waits and the pinned message is
+    due), "wake" a flusher for the one that waits, or None. Either at most every pinned_min minutes, by the time kept
+    when a tool call last did so: a status that comes out unchanged, or fails to send, leaves the pinned message due and
+    must not start a flusher at every call."""
+    proj = state["projects"].get(key) or {}
+    last = parse_iso(str(proj.get("midturn") or ""))
+    if last is not None and 0 <= (t - last).total_seconds() < int(cfg.get("pinned_min") or 5) * 60:
+        return None
+    if any(e.get("kind") == "pinned" and e.get("project") == key for e in state["outbox"]):
+        return "wake"
+    return "queue" if telegram_pinned_due(proj.get("pinned"), cfg, t) else None
+
+
+def telegram_midturn(key, root, cfg, sid, transcript):
+    """A tool call during a turn: queue the pinned status when it is due, so a long turn does not leave it at what was
+    known when the prompt was sent; for one that waits with no flusher left to send it (it was killed, or the computer
+    restarted), start one. Decided from a read without the lock; the lock is taken only when there is something to do,
+    and the decision made again under it. A busy lock raises: the next tool call tries again."""
+    if "pinned" not in telegram_status_modes(cfg) or not telegram_midturn_due(telegram_state(), key, cfg, now()):
+        return
+    with state_lock(ORCH_HOME / ".state.lock", wait=QUIET_LOCK_WAIT):
+        state, t = telegram_state(), now()
+        todo = telegram_midturn_due(state, key, cfg, t)
+        if not todo:
+            return
+        if todo == "queue":
+            entry = telegram_entry("pinned", key, root, sid=sid, transcript=transcript)
+            state["outbox"].append(dict(entry, midturn=True))
+            state["outbox"] = state["outbox"][-TELEGRAM_OUTBOX_CAP:]
+        state["projects"][key] = dict(state["projects"].get(key) or {}, midturn=iso(t))
+        write_json(TELEGRAM_STATE_FILE, state)
+        spawn = not telegram_flusher_running()
     if spawn:
         telegram_spawn_flusher()
 
@@ -732,26 +782,27 @@ def telegram_question_text(data):
 
 
 def telegram_hook(event, data, sid):
-    """Right after the activity line: a reply-tool mark (post-tool), the turn digest and the pinned status (stop), a
-    question dialog (pre-tool), a permission prompt or an idle session (notification). Never raises, prints nothing."""
+    """Right after the activity line: a reply-tool mark and the pinned status of a long turn (post-tool), the turn
+    digest and the pinned status (stop), a question dialog (pre-tool), a permission prompt or an idle session
+    (notification). Never raises, prints nothing."""
     try:
         if not isinstance(data, dict):
             return
         name = str(data.get("tool_name") or "")
-        if event == "post-tool":
-            if not TELEGRAM_REPLY_TOOL.match(name):
-                return
-        elif event == "pre-tool":
+        if event == "pre-tool":
             if name != "AskUserQuestion":
                 return
-        elif event not in ("stop", "notification"):
+        elif event not in ("post-tool", "stop", "notification"):
             return
         conf = telegram_hook_config()
         if conf is None:
             return
         key, root, cfg = conf
         if event == "post-tool":
-            telegram_enqueue(key, cfg, [], sid=sid, mark_reply=True)
+            if TELEGRAM_REPLY_TOOL.match(name):
+                telegram_enqueue(key, cfg, [], sid=sid, mark_reply=True)
+            else:                      # not with a reply, which mostly ends the turn: Stop then queues the status itself
+                telegram_midturn(key, root, cfg, sid, data.get("transcript_path"))
             return
         if event == "stop":
             msg = data.get("last_assistant_message")
@@ -759,8 +810,10 @@ def telegram_hook(event, data, sid):
             if cfg["digest"] and isinstance(msg, str) and msg.strip():
                 text = telegram_cut(telegram_mask(msg.strip(), root=root), int(cfg["digest_max"]), TELEGRAM_DIGEST_MORE)
                 digest = telegram_entry("digest", key, root, text, sid=sid)
-            pinned = [telegram_entry("pinned", key, root, sid=sid, transcript=data.get("transcript_path"))] \
-                if "pinned" in telegram_status_modes(cfg) else []
+            pinned = []
+            if "pinned" in telegram_status_modes(cfg):
+                entry = telegram_entry("pinned", key, root, sid=sid, transcript=data.get("transcript_path"))
+                pinned = [dict(entry, stop=True)]
             telegram_enqueue(key, cfg, pinned, sid=sid, stop=True, digest=digest)
             return
         waiting = telegram_waiting_modes(cfg)
@@ -853,12 +906,7 @@ def telegram_session_warning(sid):
     for k, v in (data.items() if isinstance(data, dict) else []):
         if k == sid or not isinstance(v, dict) or v.get("telegram") != mine:
             continue
-        seen = parse_iso(str(v.get("seen") or ""))
-        live = seen is not None and (t - seen).total_seconds() < ACTIVE_MIN * 60
-        if not live:
-            path = activity_path(k)
-            live = bool(path is not None and path.exists() and activity_maybe_live(k, path))
-        if live:
+        if session_live(k, v, t):
             return ("⚠ Telegram: another live session uses this project's bot (%s); one bot serves one session — close "
                     "one or give it its own bot (orch guide telegram)." % (mine.rstrip("/").rsplit("/", 1)[-1] or mine))
     return None
@@ -901,7 +949,8 @@ def telegram_plan(state, settings, attempted, report, t):
             if attempted[e["id"]] is not None:
                 report["waiting"] += 1
             continue
-        if e["kind"] == "pinned" and not telegram_pinned_due(proj.get("pinned"), cfg, t):
+        if e["kind"] == "pinned" and not telegram_pinned_due(proj.get("pinned"), cfg, t) \
+                and not telegram_stop_passes(e, proj.get("pinned")):
             report["waiting"] += 1                        # throttled: a later flush sends it
             continue
         attempted[e["id"]] = None
@@ -988,7 +1037,9 @@ def telegram_deliver(e, cfg, token, pinned):
 
 
 def telegram_apply(state, results, report, t):
-    """Under the home lock: record what the sends did; a failed entry stays for the next flush until its limit."""
+    """Under the home lock: record what the sends did; a failed entry stays for the next flush until its limit. An
+    entry another request was merged into while it was being sent (`rev`) stays in any case: what went out, or was
+    refused, was built before that request."""
     by_id = {e["id"]: e for e in state["outbox"]}
     gone = set()
     for e, out in results:
@@ -996,14 +1047,19 @@ def telegram_apply(state, results, report, t):
         proj = state["projects"].setdefault(key, {})
         cur = by_id.get(e["id"])
         r = out["result"]
+        again = cur is not None and cur.get("rev") != e.get("rev")
         if r in ("sent", "unchanged"):
-            gone.add(e["id"])
+            if again:
+                cur["attempts"] = 0
+                cur.pop("error", None)
+            else:
+                gone.add(e["id"])
             if r == "sent":
                 report["sent"] += 1
                 proj["last"] = {"at": iso(t), "ok": True, "kind": e["kind"]}
                 proj.pop("last_error", None)          # an older failure is over
             if out.get("pinned"):
-                proj["pinned"] = out["pinned"]
+                proj["pinned"] = dict(out["pinned"], midturn=True) if e.get("midturn") else out["pinned"]
             if out.get("warning"):
                 proj["last_error"] = {"at": iso(t), "message": out["warning"]}
             continue
@@ -1014,7 +1070,9 @@ def telegram_apply(state, results, report, t):
             cur["attempts"] = int(cur.get("attempts") or 0) + 1
             cur["error"] = out.get("error")
             refused = out.get("status") in (400, 401, 403, 404)     # a retry cannot help
-            if cur["attempts"] >= TELEGRAM_ATTEMPTS or refused:
+            if again and (cur["attempts"] >= TELEGRAM_ATTEMPTS or refused):
+                cur["attempts"] = 0
+            elif cur["attempts"] >= TELEGRAM_ATTEMPTS or refused:
                 gone.add(e["id"])
                 report["dropped"] += 1
                 why = "refused, not retried" if refused else "after %d attempts" % cur["attempts"]
@@ -1060,12 +1118,15 @@ def telegram_flush(wait=False):
                 state = telegram_state()
                 t = now()
                 telegram_apply(state, results, report, t)
+                remaining = {e["id"]: e for e in state["outbox"]}
+                for e, out in results:
+                    if out["result"] != "failed" and e["id"] in remaining:
+                        attempted.pop(e["id"], None)          # changed while it was sent: planned again
                 if wait:
-                    remaining = {e["id"]: e for e in state["outbox"]}
                     for e, out in results:
                         cur = remaining.get(e["id"])
                         if out["result"] == "failed" and cur is not None:
-                            delay = TELEGRAM_RETRY_DELAYS[min(cur["attempts"] - 1, len(TELEGRAM_RETRY_DELAYS) - 1)]
+                            delay = TELEGRAM_RETRY_DELAYS[max(0, min(cur["attempts"], len(TELEGRAM_RETRY_DELAYS)) - 1)]
                             if out.get("status") == 429 and out.get("retry_after") is not None:
                                 delay = out["retry_after"]
                             attempted[e["id"]] = t + dt.timedelta(seconds=delay)

@@ -58,7 +58,7 @@ The maintainer works with coding agents, orchestrated by the plugin itself. The 
 4. **Hand it to an executor.** The plugin's routing picks it (`orch status`, `orch registry show`, the `orchestrate`
    skill): a Claude subagent, Codex or DeepSeek. The executor neither commits nor runs the whole self-test.
 5. **Review.** Read the whole diff, then fix it or send it back.
-   - Code that matters gets a review from another model family.
+   - Code that matters gets a review from another model family, by the questions under [Reviews](#reviews).
    - Behaviour that changed gets checks in its section of `tests/sections/`.
    - Bump the version in `plugin.json` and add an entry to `CHANGELOG.md`.
 6. **Test.** Run the self-test in WSL (or on Linux or macOS) and `claude plugin validate`, as above. The self-test
@@ -69,6 +69,32 @@ The maintainer works with coding agents, orchestrated by the plugin itself. The 
    - Watch CI on `main`.
    - Remove the worktree and the branch.
    - Delete the item from ROADMAP.md.
+
+## Reviews
+
+Tests, and reviews that start from the code, share its assumptions, so they cannot see a fault of the design itself.
+These rules are for that kind of fault.
+
+**Start from the promises.** Before a release that touches limits, money, keys, private files, the deletion of data or
+what the status shows, a strong model reviews from [dev/promises.md](dev/promises.md), in two steps. First, with the
+code still closed, it writes down how each promise the change touches could break for the user. Then it opens the code
+and answers each of these ways: it cannot happen (where that is ensured), it can (a finding), or it is not known.
+
+**Ask of every outside source** the change reads ([dev/assumptions.md](dev/assumptions.md)):
+- Which answer of it does this code take for "all is well" though it is not: old, empty, partial, in another form, or
+  true a moment ago?
+- With which settings does that meet: a profile, a reserve, a reset, a second account, a private session?
+- How does the user find out? If they would not, that is a finding too.
+
+**One case found: first the rule, then the cure.** Write down which rule was broken and look for every other place and
+case where it can break; then fix them together. A fix of the one case shown leaves its siblings for the next review.
+
+**A fault found late** (by a user, or after a review had passed) gets one more question: which check should have caught
+it? Add that check, or say why there is none.
+
+**A fault left as it is** is told to the maintainer, who decides, with its risk: what the user loses, for how long, how
+often, and whether they would notice. "Rare" alone is not a reason. If it stays, it goes to ROADMAP.md with that risk;
+an open security weakness goes to a private advisory instead ([SECURITY.md](SECURITY.md)).
 
 Section 46 (`docs-facts`) keeps the public documents' facts tied to the code: a new network import or URL, a new
 file in `~/.lanewise/`, or a version bumped in only one place fails it. Before a release, compare the CHANGELOG entry

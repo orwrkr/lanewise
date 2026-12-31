@@ -13,6 +13,15 @@ quietly crowd out the product, and this rule keeps it in view.
 
 ## Next
 
+- **Promises, assumptions and tests with misbehaving sources.** *process* In progress. The promises, the register of
+  assumptions and the review questions are in place ([CONTRIBUTING.md](CONTRIBUTING.md#reviews)). Open:
+  - tests in which the fake Codex, DeepSeek and Telegram change state in any order, with one rule after each step: the
+    figure is right, or it is marked as old or unknown;
+  - a first review from the promises.
+
+  Benefit: faults of the design itself, which tests and reviews built on the same assumptions cannot see. Cost limit:
+  one executor run for the tests and one review.
+
 - **An Astra cross-review of 0.55–0.60.** *process* Those versions went out on DeepSeek reviews. When the Codex limits
   allow, Astra reviews their changes; each finding becomes a patch version, and the parked low findings of the 0.58.0
   cross-check are fixed along with them. Benefit: a second model's view of the released code. Cost limit: one review

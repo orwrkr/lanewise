@@ -35,7 +35,8 @@ be in the user's language; whatever goes into the repository is English.
   `lib.sh`, then `sections/NN-<slug>.sh`; `--list` names them, `run_tests.sh <sel>…` runs some alone
 - `install.sh` / `uninstall.sh` — plugin install and uninstall (the standard way, via `claude plugin`)
 - `.github/workflows/tests.yml` — CI: the self-test on Ubuntu and Windows, Python 3.8 compatibility
-- `ROADMAP.md` — open work, marked product or process; `CONTRIBUTING.md` — how a change ships
+- `ROADMAP.md` — open work, marked product or process; `CONTRIBUTING.md` — how a change ships and is reviewed: from
+  `dev/promises.md`; code that reads an outside source updates `dev/assumptions.md`
 
 ## Before committing
 
